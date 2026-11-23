@@ -1907,41 +1907,6 @@
     if (!options || options.algorithm !== "FSRS-6" || options.enable_fuzz !== false || !Number.isFinite(options.desired_retention) || options.desired_retention <= 0 || options.desired_retention >= 1 || !Number.isInteger(options.maximum_interval) || options.maximum_interval < 1 || options.maximum_interval > 36500 ||
         (requireDailyLimit || options.new_cards_per_day !== undefined) && (!Number.isInteger(options.new_cards_per_day) || options.new_cards_per_day < 0)) throw Error("Unsupported scheduler configuration");
   }
-  function scheduler(options) {
-    validateOptions(options);
-    return fsrs({ request_retention: options.desired_retention, maximum_interval: options.maximum_interval, enable_fuzz: false });
-  }
-  function serialize(state) {
-    const result = { ...state, due: state.due.getTime() };
-    if (state.last_review) result.last_review = state.last_review.getTime();
-    return result;
-  }
-  function hydrate(state) {
-    const result = { ...state, due: new Date(state.due) };
-    if (state.last_review !== void 0) result.last_review = new Date(state.last_review);
-    return result;
-  }
-  function initialState(card, engine, now = Date.now()) {
-    let state = createEmptyCard(new Date(now));
-    if (card.queue === 0) return serialize(state);
-    let count = 0;
-    for (const event of [...card.history].sort((a, b) => a.review_time_ms - b.review_time_ms || a.id.localeCompare(b.id))) {
-      if (![0, 1, 2, 3].includes(event.review_type) || ![1, 2, 3, 4].includes(event.rating)) continue;
-      state = engine.next(state, new Date(event.review_time_ms), event.rating).card;
-      count++;
-    }
-    if (!count || !Number.isFinite(card.due_ms)) throw Error(`Cannot initialize card ${card.id}: missing review history or due date`);
-    state.due = new Date(card.due_ms);
-    state.state = card.card_type === 3 ? State.Relearning : card.queue === 2 ? State.Review : State.Learning;
-    return serialize(state);
-  }
-  function validateState(state) {
-    if (!state || ![0, 1, 2, 3].includes(state.state)) throw Error("Invalid scheduler state");
-    for (const key of ["due", "stability", "difficulty", "elapsed_days", "scheduled_days", "reps", "lapses", "learning_steps"]) {
-      if (!Number.isFinite(state[key]) || key !== "due" && state[key] < 0) throw Error(`Invalid state field ${key}`);
-    }
-    if (state.last_review !== void 0 && !Number.isFinite(state.last_review)) throw Error("Invalid last_review");
-  }
   function validateEvent(event, importId) {
     if (event?.format_version === 2 && event.kind === "card_settings") {
       if (!UUID.test(event.id) || !DEVICE.test(event.device_id) || typeof event.card_id !== "string" || !event.card_id ||
@@ -2159,8 +2124,9 @@
     return document;
   }
   async function saveSchedulerConfig(store,directory,settings,schedulerVersion=SCHEDULER_VERSION) {
-    // Daily allowances and preset labels do not affect an answer's calculation.
-    const {new_cards_per_day,preset_id,...parameters}=settings;
+    const adapter = typeof settings?.archiveSettings === "function" ? settings : null;
+    const parameters = adapter ? adapter.archiveSettings() : archiveFSRSSettings(settings);
+    if (adapter) schedulerVersion = adapter.version;
     const document=JSON.parse(JSON.stringify({scheduler_version:schedulerVersion,settings:parameters}));
     validateSchedulerConfig(document);
     const text=canonical(document), id=await hash(text), path=`${directory}/${id}.json`;

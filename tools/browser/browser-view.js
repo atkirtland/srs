@@ -422,10 +422,7 @@
       let state=await index.get("baselines",key);
       if(!state) {
         const history=card.history || (card.history_path ? (await json(`${dataRoot}/${card.history_path}`))[card.id] : await index.historyFor(card.id));
-        state=initialState({...card,history},schedulerV2(options));
-        if(card.scheduling)Object.assign(state,{reps:card.scheduling.reps,lapses:card.scheduling.lapses,
-          scheduled_days:card.scheduling.ivl,queue:card.queue,anki_due:card.anki_due,
-          learning_steps:Math.max(0,(card.card_type===3?options.relearning_steps:options.learning_steps).length-card.scheduling.left%1000)});
+        state=createScheduler(options).initialize({card,history});
         await index.put("baselines",key,state);
       }
       return state;
@@ -957,8 +954,8 @@
       if(card.source?.path)source.createEl("button",{text:"Sync source file"}).onclick=()=>{cardMenu.open=false;runMaintenance(false,card.source.path);};
       if(card.content_error){front.textContent=card.content_error;actions.createEl("button",{text:"Rating unavailable"}).disabled=true;return;}
       displayCardContent(front,card.frontText);
-      let options;
-      try {options=effectiveSettings(card,manifest);schedulerV2(options);if(!snapshot.latest.has(card.id)){const value=current(card,await baseline(card));states.set(card.id,value);if(!card.baseline)schedulingIndex?.update(card,value);}}
+      let adapter;
+      try {adapter=createScheduler(effectiveSettings(card,manifest));if(!snapshot.latest.has(card.id)){const value=current(card,await baseline(card));states.set(card.id,value);if(!card.baseline)schedulingIndex?.update(card,value);}}
       catch(e){message(e);actions.createEl("button",{text:"Rating unavailable"}).disabled=true;return;}
       const reveal=actions.createEl("button",{text:"Show answer",cls:"mod-cta"});
       swipeAction=direction=>{if(direction==="left")reveal.onclick();};
@@ -972,7 +969,7 @@
           swipeAction=direction=>answer(card,direction==="left"?3:1);
           for(const [i,label]of["Again","Hard","Good","Easy"].entries()) {
             const now=Date.now();
-            const preview=nextStateV2(card,states.get(card.id).state,options,manifest,now,i+1);
+            const preview=adapter.nextState({card,state:states.get(card.id).state,manifest,now,rating:i+1});
             actions.createEl("button",{text:`${label} (${reviewIntervalLabel(preview,now,manifest.timing)})`}).onclick=()=>answer(card,i+1);
           }
         }catch(e){swipeAction=null;message(e);actions.empty();}
@@ -992,9 +989,9 @@
           if(value.parent!==states.get(card.id).parent)return "Card reviewed on another device. Queue refreshed.";
           const live=await resolveSource(card);
           if(canonical(live.fields)!==canonical(card.fields))return "Source changed. Queue refreshed.";
-          const now=Date.now(),options=effectiveSettings(card,manifest);
-          const next=nextStateV2(card,value.state,options,manifest,now,rating);
-          const schedulerConfigId=await saveSchedulerConfig(store,`${dataRoot}/scheduler-configs`,options);
+          const now=Date.now(),adapter=createScheduler(effectiveSettings(card,manifest));
+          const next=adapter.nextState({card,state:value.state,manifest,now,rating});
+          const schedulerConfigId=await saveSchedulerConfig(store,`${dataRoot}/scheduler-configs`,adapter);
           const event={format_version:2,kind:"answer",id:crypto.randomUUID(),device_id:deviceId,card_id:card.id,
             deck_id:card.original_deck_id||card.deck_id,...(studyConfig?{profile_id:studyProfileId(card,studyConfig,manifest)}:{}),import_id:manifest.import_id,parent:value.parent,
             review_time_ms:now,duration_ms:Math.max(0,now-started),rating,was_new:value.state.state===State.New,

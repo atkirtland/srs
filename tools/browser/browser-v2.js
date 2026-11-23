@@ -22,27 +22,6 @@ function effectiveSettings(card, manifest) {
     short_term_with_steps: Boolean(meta.collection.fsrsShortTermWithStepsEnabled)
   };
 }
-function schedulerV2(options) {
-  validateOptions(options);
-  if (options.weights) {
-    if (!options.parameter_policy) throw Error("Source Anki version is unconfirmed. Run desktop verification before rating.");
-    if (![17, 19, 21].includes(options.weights.length) || options.weights.some(x => !Number.isFinite(x)))
-      throw Error("Unsupported trained scheduler parameters");
-  }
-  const engine = fsrs({request_retention: options.desired_retention, maximum_interval: options.maximum_interval,
-    enable_fuzz: false, w: options.weights,
-    ...(options.learning_steps ? {learning_steps: options.learning_steps.map(x => `${x}m`)} : {}),
-    ...(options.relearning_steps ? {relearning_steps: options.relearning_steps.map(x => `${x}m`)} : {})});
-  // Anki permits initial stability below the bundled library's 0.1 floor.
-  engine.init_stability = rating => engine.param.w[rating - 1];
-  // The native short-term model prevents Hard from reducing stability too.
-  engine.next_short_term_stability = (s, rating) => {
-    const w = engine.param.w;
-    const growth = Math.pow(s, -w[19]) * Math.exp(w[17] * (rating - 3 + w[18]));
-    return Math.min(36500, Math.max(.001, s * (rating >= 2 ? Math.max(1, growth) : growth)));
-  };
-  return engine;
-}
 function renderV2(template, fields, ordinal = 0, answer = false, options = {}) {
   if (options.allow_javascript !== true && /<script\b|\bon\w+\s*=|javascript:/i.test(template)) throw Error("Unsupported template operation: JavaScript (enable allow_javascript in config/cards.json)");
   const token = /{{([#/^]?)([^{}]+)}}/g;
@@ -336,73 +315,6 @@ function reviewIntervalLabel(state, now, timing) {
   if (state.queue === 3) return `${state.anki_due - dayNumber(now, timing)}d`;
   const minutes = Math.max(0, Math.round((state.due - now) / 60000));
   return minutes < 1440 ? `${minutes}m` : `${Math.round(minutes / 1440)}d`;
-}
-function nextStateV2(card, current, options, manifest, now, rating) {
-  if (![1,2,3,4].includes(rating)) throw Error("Invalid rating");
-  if (current.last_review !== undefined && now < current.last_review) throw Error("Device clock precedes last review");
-  if (manifest.scheduling?.decks[card.deck_id]?.filtered) throw Error("Filtered-deck answering requires returning cards to their original deck in Anki before migration");
-  const engine = schedulerV2(options);
-  // Anki measures whole 24-hour periods back from the next cutoff, using
-  // today's UTC offset. Counting historical local dates differs across DST.
-  const clock = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {timeZone:manifest.timing.timezone,
-    hour:"numeric", minute:"numeric", second:"numeric", hourCycle:"h23"})
-    .formatToParts(new Date(now)).map(p => [p.type,p.value]));
-  const sinceMidnight = +clock.hour * 3600 + +clock.minute * 60 + +clock.second;
-  const untilRollover = (manifest.timing.rollover_hour * 3600 - sinceMidnight + 86400) % 86400 || 86400;
-  const nextCutoff = Math.floor(now / 1000) + untilRollover;
-  const elapsed = current.last_review === undefined ? 0 :
-    Math.max(0, Math.floor((nextCutoff - Math.floor(current.last_review / 1000)) / 86400));
-  const memories = [1,2,3,4].map(r => engine.next_state(current.state===State.New ? null : {stability:current.stability,difficulty:current.difficulty},elapsed,r));
-  const interval = m => m.stability * engine.intervalModifier;
-  const capped = (value,min=1) => Math.min(options.maximum_interval,Math.max(min,Math.round(value)));
-  const memory = memories[rating-1];
-  const state = {...current,stability:memory.stability,difficulty:memory.difficulty,elapsed_days:elapsed,
-    last_review:now,reps:current.reps+1,lapses:current.lapses,queue:2,state:State.Review,
-    learning_steps:0,remaining_steps:0};
-  let seconds, remaining = 0;
-  let days = capped(interval(memory));
-  const relearning = current.state===State.Relearning || current.state===State.Review && rating===1;
-  const steps = relearning ? options.relearning_steps || [10] : options.learning_steps || [1,10];
-  if (current.state!==State.Review || rating===1) {
-    const total=steps.length;
-    const originalRemaining = current.state===State.New || current.state===State.Review ? total :
-      current.remaining_steps ?? Math.max(0,total-current.learning_steps);
-    const position=Math.max(0,Math.min(total-1,total-originalRemaining));
-    if(rating===1 && total) {seconds=Math.trunc(steps[0]*60);remaining=total;}
-    else if(rating===2 && total) {
-      const delay=Math.trunc(steps[position]*60);
-      seconds=position===0 ? total>1 ? Math.trunc((delay+Math.trunc(steps[1]*60))/2) : Math.min(Math.trunc(delay*1.5),delay+86400) : delay;
-      if(seconds>86400)seconds=Math.round(seconds/86400)*86400;
-      remaining=originalRemaining;
-    } else if(rating===3 && position+1<total) {seconds=Math.trunc(steps[position+1]*60);remaining=total-position-1;}
-    if(rating===4)days=capped(interval(memory),capped(interval(memories[2]))+1);
-    if(seconds===undefined && rating!==4 && (total===0 || options.short_term_with_steps) && interval(memory)<.5) {
-      seconds=Math.max(1,Math.trunc(interval(memory)*86400));remaining=originalRemaining;
-    }
-    if(current.state===State.Review && rating===1)state.lapses++;
-  } else {
-    const hard=capped(interval(memories[1]));
-    const good=capped(interval(memories[2]),hard+1);
-    const easy=capped(interval(memories[3]),good+1);
-    days=[days,hard,good,easy][rating-1];
-  }
-  if(seconds!==undefined) {
-    state.scheduled_secs=seconds;
-    state.state=relearning?State.Relearning:State.Learning;
-    state.scheduled_days=relearning ? rating===1?days:current.scheduled_days : 0;
-    state.remaining_steps=remaining;state.learning_steps=Math.max(0,steps.length-remaining);
-    state.due=now+seconds*1000;
-    state.queue=state.due>=studyDayStart(dayNumber(now,manifest.timing)+1,manifest.timing)?3:1;
-    if(state.queue===3) {
-      state.anki_due=dayNumber(now,manifest.timing)+Math.max(1,Math.round(seconds/86400));
-      state.due=studyDayStart(state.anki_due,manifest.timing);
-    } else delete state.anki_due;
-  } else {
-    delete state.scheduled_secs;
-    state.scheduled_days=days;state.anki_due=dayNumber(now,manifest.timing)+days;
-    state.due=studyDayStart(state.anki_due,manifest.timing);
-  }
-  return state;
 }
 function studyDayStart(day, timing) {
   const target = Date.parse(timing.day_zero) + day * 86400000 + timing.rollover_hour * 3600000;

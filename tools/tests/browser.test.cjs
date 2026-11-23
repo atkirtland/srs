@@ -294,6 +294,7 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   }
   const root=new Element(), files=new Map(), cleanups=[];
   const m=manifest(), cs=cards([0,0,0]);m.partition_count=1;m.revision='r';
+  delete cs[1].baseline; // Exercise lazy initialization through the scheduler adapter.
   m.scheduling.decks.other={id:'other',name:'Other',parent_id:null,normal:{config_id:'1'},common:{}};
   cs[2].deck_id='other';
   const config={format_version:1,scheduler:options,groups:{test:{templates:[{key:'recognition',enabled:true,anki_notetype:'vocab',anki_ordinal:0,required_fields:['word','definition'],front:'{{word}}',back:'{{definition}}'}]}}};
@@ -388,6 +389,9 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.equal(logs.length,1);const event=JSON.parse(logs[0].text);
   assert.match(logs[0].path,/\/computer-2026-11.jsonl$/);assert.equal(event.device_id,'computer');
   assert.equal(event.card_id,'card-1');assert.equal(event.kind,'answer');
+  const adapter=SRS.createScheduler(SRS.effectiveSettings(cs[1],m));
+  const initial=adapter.initialize({card:cs[1],history:[],now});
+  assert.deepEqual(event.state,adapter.nextState({card:cs[1],state:initial,manifest:m,now,rating:3}));
   assert.match(event.scheduler_config_id,/^[0-9a-f]{64}$/);
   assert.ok(!('scheduler_config' in event));assert.ok(!('scheduler_version' in event));
   const savedConfig=JSON.parse(files.get(`srs/data/scheduler-configs/${event.scheduler_config_id}.json`).text);
@@ -1298,4 +1302,95 @@ test('analytics scans deduplicated imported and local attempts, and history excl
   assert.equal(report.cards.get('card-0').attempts,2);
   const history=await index.reviewsFor('card-0');assert.equal(history.length,2);assert.equal(history[0].kind,'answer');
   assert.deepEqual(await index.reviewsFor('absent'),[]);index.close();
+});
+
+// These digests were captured from the bundle before scheduler extraction.
+function schedulerParityCases() {
+  const clocks=[now,Date.parse('2026-03-08T08:59:00Z'),Date.parse('2026-03-09T16:00:00Z'),
+    Date.parse('2026-11-01T08:59:00Z'),Date.parse('2026-11-01T09:00:00Z')];
+  const settings=[options,{...options,maximum_interval:1},{...options,maximum_interval:7},
+    {...options,learning_steps:[],relearning_steps:[]},
+    {...options,short_term_with_steps:true,learning_steps:[.01],relearning_steps:[.01]},
+    {...options,learning_steps:[1440,2880],relearning_steps:[2880]},
+    {...options,weights:undefined}, {...options,weights:options.weights.slice(0,17)},
+    {...options,weights:[...options.weights,0,.1542]}];
+  const transitions=[];
+  for(const stamp of clocks)for(const opts of settings)for(const variant of [0,1,2,3,4,5])for(const rating of [1,2,3,4]) {
+    const previous=variant===0?state(0):{...state(variant===2?2:1),
+      last_review:stamp-(variant===5?1000:5*86400000),
+      ...(variant===3?{state:3,lapses:2}:{}),
+      ...(variant===4?{remaining_steps:1,learning_steps:1}:{}),
+      ...(variant===5?{stability:.01}: {})};
+    transitions.push({card:{deck_id:'a'},state:previous,settings:opts,manifest:manifest(),now:stamp,rating});
+  }
+  const history=[{id:'b',review_time_ms:now-3*86400000,rating:1,review_type:1},
+    {id:'a',review_time_ms:now-5*86400000,rating:3,review_type:0},
+    {id:'c',review_time_ms:now-3*86400000,rating:2,review_type:2},
+    {id:'ignored',review_time_ms:now-2*86400000,rating:0,review_type:4}];
+  const initializations=[{card:{id:'fresh',queue:0},history:[],now}];
+  for(const [queue,card_type] of [[1,1],[2,2],[3,1],[1,3]]) {
+    const card={id:'imported',queue,card_type,due_ms:now,anki_due:day};
+    initializations.push({card,history,now});
+    initializations.push({card:{...card,scheduling:{reps:42,lapses:3,ivl:8,left:1001}},history,now});
+  }
+  initializations.push({card:{id:'saved',baseline:state(2)},now});
+  return {transitions,initializations};
+}
+const schedulerDigest=values=>require('node:crypto').createHash('sha256').update(JSON.stringify(values)).digest('hex');
+test('scheduler adapter exactly preserves pre-extraction transitions and initialization',()=>{
+  const cases=schedulerParityCases();
+  const expected=require('./fixtures/scheduler-parity.json');
+  const transitions=cases.transitions.map(({settings,...input})=>SRS.createScheduler(settings).nextState(input));
+  assert.equal(transitions.length,1080);
+  assert.equal(schedulerDigest(transitions),expected.transitions);
+  const initializations=cases.initializations.map(input=>SRS.createScheduler(options).initialize(input));
+  assert.equal(schedulerDigest(initializations),expected.initializations);
+});
+test('scheduler adapter snapshots settings and leaves all inputs untouched',()=>{
+  const settings=JSON.parse(JSON.stringify(options)),adapter=SRS.createScheduler(settings);
+  const input=schedulerParityCases().transitions[0];
+  const before=JSON.stringify(input),first=adapter.nextState(input);
+  const freeze=value=>{if(value&&typeof value==='object'){Object.values(value).forEach(freeze);Object.freeze(value);}return value;};
+  freeze(input);
+  assert.deepEqual(adapter.nextState(input),first);
+  assert.equal(JSON.stringify(input),before);
+  settings.weights[0]=9;settings.learning_steps[0]=90;settings.desired_retention=.99;
+  assert.deepEqual(adapter.nextState(input),first);
+  const archived=adapter.archiveSettings();archived.weights[0]=10;archived.learning_steps.push(100);
+  assert.deepEqual(adapter.archiveSettings().weights,options.weights);
+  assert.deepEqual(adapter.archiveSettings().learning_steps,options.learning_steps);
+  for(const initialization of schedulerParityCases().initializations){
+    const original=JSON.stringify(initialization);freeze(initialization);
+    const result=adapter.initialize(initialization);adapter.validateState(result);
+    assert.equal(JSON.stringify(initialization),original);
+    if(initialization.card.baseline)assert.notEqual(result,initialization.card.baseline);
+  }
+});
+test('scheduler registry and adapter preserve parameter and state validation',()=>{
+  assert.throws(()=>SRS.createScheduler({...options,algorithm:'RWKV'}),/Unsupported scheduler algorithm/);
+  assert.throws(()=>SRS.createScheduler(null),/Unsupported scheduler algorithm/);
+  for(const change of [{enable_fuzz:true},{desired_retention:1},{maximum_interval:0},{new_cards_per_day:-1},
+    {weights:[1],parameter_policy:'confirmed'},{weights:[...options.weights.slice(1),NaN]}]) {
+    assert.throws(()=>SRS.createScheduler({...options,...change}),/Unsupported/);
+  }
+  assert.throws(()=>SRS.createScheduler({...options,parameter_policy:null}),/unconfirmed/);
+  const adapter=SRS.createScheduler(options);
+  assert.equal(adapter.version,'ts-fsrs@5.2.3/FSRS-6');
+  assert.throws(()=>adapter.validateState({...state(2),stability:-1}),/Invalid state field stability/);
+  assert.throws(()=>adapter.initialize({card:{id:'missing',queue:2,due_ms:now},history:[],now}),/missing review history/);
+  const input=schedulerParityCases().transitions[0];
+  assert.throws(()=>adapter.nextState({...input,rating:0}),/Invalid rating/);
+  assert.throws(()=>adapter.nextState({...input,state:{...input.state,last_review:now+1}}),/Device clock/);
+  const filtered=manifest();filtered.scheduling.decks.a.filtered=true;
+  assert.throws(()=>adapter.nextState({...input,manifest:filtered}),/Filtered-deck/);
+});
+test('adapter archives preserve exact pre-extraction configuration bytes and hash',async()=>{
+  const files=new Map(),store={read:async p=>files.get(p)??null,create:async(p,t)=>files.set(p,t)};
+  const expected=require('./fixtures/scheduler-parity.json');
+  const id=await SRS.saveSchedulerConfig(store,'configs',SRS.createScheduler({...options,preset_id:'label',new_cards_per_day:99}));
+  assert.equal(id,expected.archiveId);
+  assert.equal(files.get(`configs/${id}.json`),expected.archiveBytes);
+  assert.equal(await SRS.saveSchedulerConfig(store,'configs',options),id);
+  const invalid={...SRS.createScheduler(options),version:'unsupported'};
+  await assert.rejects(()=>SRS.saveSchedulerConfig(store,'configs',invalid),/Unsupported scheduler version/);
 });

@@ -158,6 +158,29 @@ source rule does not change an existing card's identity or history. Template
 keys and source-rule keys are identity-bearing names; keep them stable when
 editing presentation.
 
+## Browser scheduler
+
+`tools/browser/browser-scheduler.js` owns the synchronous scheduling boundary.
+`createScheduler(settings)` selects an internal adapter by algorithm; only
+`FSRS-6` is registered, and unsupported algorithms fail explicitly. The adapter
+exposes `version`, `initialize({card, history, now})`,
+`nextState({card, state, manifest, now, rating})`, `validateState(state)`, and
+`archiveSettings()`. Initialization accepts saved baselines or reconstructs
+history and applies imported scheduling overrides. Transitions return serialized
+states without mutating their inputs. FSRS construction, Anki compatibility
+adjustments, learning steps, interval limits, and cutoff arithmetic stay inside
+this module. Compatibility helpers remain available for tests and desktop
+transition verification.
+
+The reviewer uses adapters for baseline reconstruction, rating availability,
+interval previews, and answers. Answer submission creates an adapter from current
+effective settings inside the existing store lock, after configuration and remote
+review checks. Configuration archives use its version and settings, excluding
+daily allowances and preset labels. Canonical archive bytes, hashes, event
+formats, and state schemas are unchanged; no stored data is migrated. The build
+includes this module in standalone `view.js`. Alternate algorithms, model loading,
+asynchronous inference, and switching schedulers are deferred.
+
 ## Profile training
 
 Training runs through `tools/srs.py train` using the standalone Rust FSRS optimizer.
