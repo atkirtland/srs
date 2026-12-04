@@ -2376,6 +2376,41 @@
         }
       });
     }
+    /** Remove the final answer of one log without rebuilding the index.
+     * `before`/`after` are the log text with and without that answer. Returns the
+     * card's new latest event (or null), or false when the stored checkpoint does
+     * not describe `before`; the caller then falls back to a full sync.
+     */
+    async retract(event, path, before, after, stat, candidates = []) {
+      if (event.kind !== "answer" || !before.endsWith("\n") || before.slice(0, after.length) !== after) return false;
+      try {if (JSON.parse(before.slice(after.length)).id !== event.id) return false;} catch {return false;}
+      const beforeHash = await hash(before), afterHash = await hash(after);
+      return transaction(this.database, ["files", "seen", "latest", "introduced", "activity"], "readwrite", async (tx) => {
+        const files = tx.objectStore("files"), latest = tx.objectStore("latest"), activity = tx.objectStore("activity");
+        const old = await request(files.get(path));
+        if (!old || old.complete === false || old.length !== before.length || old.hash !== beforeHash) return false;
+        await request(tx.objectStore("seen").delete(event.id));
+        await request(activity.delete(event.id));
+        if (event.was_new) await request(tx.objectStore("introduced").delete([studyDay(event.review_time_ms, this.timing), event.card_id]));
+        let winner = (await request(latest.get(event.card_id))) || null;
+        if (winner?.id === event.id) {
+          winner = null;
+          const others = await new Promise((resolve, reject) => {
+            const found = [], cursor = activity.openCursor();
+            cursor.onerror = () => reject(cursor.error);
+            cursor.onsuccess = () => {const row = cursor.result;if (!row) {resolve(found);return;}if (row.value.card_id === event.card_id) found.push(row.value);row.continue();};
+          });
+          for (const candidate of [...candidates, ...others]) {
+            if (!candidate || candidate.id === event.id || candidate.card_id !== event.card_id) continue;
+            if (!winner || compare(candidate, winner) > 0) winner = candidate;
+          }
+          if (winner) {const {day, ...stored} = winner;winner = stored;await request(latest.put(winner, event.card_id));}
+          else await request(latest.delete(event.card_id));
+        }
+        await request(files.put({ mtime: stat?.mtime, size: stat?.size, length: after.length, hash: afterHash }, path));
+        return winner;
+      });
+    }
     /** Fingerprint unchanged files; parse only appended lines when prefix matches.
      * A replaced/deleted log triggers a full rebuild so no stale states survive.
      * Partial checkpoints follow committed batches, allowing interrupted resumes.

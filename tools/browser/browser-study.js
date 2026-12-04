@@ -1,20 +1,28 @@
 // One unowned runtime per vault/root, kept only for this app session. Ownership is
 // transferred on reopen so two reviewer views never mutate the same indexes.
+// Vault changes made while no view owns the runtime are recorded, not treated as
+// invalidation: the next owner replays them through its own incremental checks.
 class ReviewerSessionCache {
   static forVault(vault,metadataCache) {
-    const stores=globalThis.__srsReviewerSessionsV1||(globalThis.__srsReviewerSessionsV1=new WeakMap());
+    const stores=globalThis.__srsReviewerSessionsV2||(globalThis.__srsReviewerSessionsV2=new WeakMap());
     if(!stores.has(vault)){
       const cache=new ReviewerSessionCache();stores.set(vault,cache);
-      const invalidate=()=>cache.invalidate();
-      for(const event of ["create","modify","delete","rename"])vault.on(event,invalidate);
-      metadataCache?.on("changed",invalidate);
+      for(const event of ["create","modify","delete","rename"])vault.on(event,(file,oldPath)=>cache.touch(file?.path,typeof oldPath==="string"?oldPath:null));
+      metadataCache?.on("changed",file=>cache.touch(file?.path));
     }
     return stores.get(vault);
   }
-  constructor(){this.epoch=0;this.entries=new Map();}
+  constructor(limit=5000){this.epoch=0;this.entries=new Map();this.limit=limit;}
   invalidate(){this.epoch++;this.entries.clear();}
-  save(key,epoch,value){if(epoch===this.epoch)this.entries.set(key,value);}
-  take(key){const value=this.entries.get(key);this.entries.delete(key);return value;}
+  touch(...paths){
+    for(const [key,entry] of this.entries){
+      for(const path of paths)if(path)entry.changes.add(path);
+      if(entry.changes.size>this.limit)this.entries.delete(key);
+    }
+  }
+  save(key,epoch,value){if(epoch===this.epoch)this.entries.set(key,{value,changes:new Set()});}
+  /** Returns {value, changes} or undefined; changes lists paths touched since save. */
+  take(key){const entry=this.entries.get(key);this.entries.delete(key);return entry;}
 }
 // Disposable device-local metadata cache. Vault files remain authoritative.
 class CatalogCache {

@@ -289,6 +289,7 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
     createEl(tag,options){const e=new Element(tag,options);this.children.push(e);return e;}
     setAttribute(key,value){this.attr[key]=value;}
     createDiv(options){return this.createEl('div',options);}
+    appendChild(e){this.children.push(e);return e;}
     empty(){this.children=[];this.textContent='';}
     querySelectorAll(tag){return this.children.flatMap(e=>[...(e.tag===tag?[e]:[]),...e.querySelectorAll(tag)]);}
   }
@@ -399,7 +400,9 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.equal(savedConfig.scheduler_version,'ts-fsrs@5.2.3/FSRS-6');
   assert.ok(!('preset_id' in savedConfig.settings));assert.ok(!('new_cards_per_day' in savedConfig.settings));
   assert.equal(button('Undo review').disabled,false);
+  const beforeUndo=performanceCounts();
   await button('Undo').onclick();
+  assert.equal(performanceCounts().cardPreparations,beforeUndo.cardPreparations,'undo retracts the answer without rebuilding the review index');
   assert.ok(!root.querySelectorAll('span').some(e=>e.textContent==='Saved: Good'));
   assert.equal(files.get(logs[0].path).text,'','undo removes the answer rather than introducing a training observation');
   assert.ok(button('Show answer'),'undone card is available again');
@@ -418,6 +421,11 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   const logBeforeRefusedUndo=logs[0].text;
   await button('Undo review').onclick();
   assert.equal(logs[0].text,logBeforeRefusedUndo,'undo preserves a log with a subsequent event');
+  assert.equal(button('Undo review').disabled,true,'a refused undo drops older answers too, since they are no longer at the end of the log');
+  const liveHost=root.children[0],restoresBefore=performanceCounts().sessionRestores;root.empty();
+  vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname,'../../view.js'),'utf8'),context);
+  assert.deepEqual(root.children,[liveHost],'a Dataview re-run on the same component reattaches the live reviewer');
+  assert.equal(performanceCounts().sessionRestores,restoresBefore,'reattaching does not reload the runtime');
   button('Analytics').onclick();
   for(let i=0;i<200&&!root.querySelectorAll('h2').some(e=>e.textContent==='Review analytics');i++)await tick();
   assert.ok(root.querySelectorAll('h2').some(e=>e.textContent==='Review analytics'),JSON.stringify(root.querySelectorAll('div').map(e=>e.textContent).filter(Boolean)));
@@ -896,17 +904,42 @@ test('catalog cache survives reopening, invalidates changed files, and tolerates
  await noStats.read('cards',null,load);await noStats.read('cards',null,load);assert.equal(reads,7);noStats.close();
 });
 
-test('session cache transfers ownership and invalidates on every vault/metadata change',()=>{
+test('session cache transfers ownership and records vault/metadata changes for the next owner',()=>{
  const events=new Map(),metadataEvents=new Map();
  const vault={on:(event,fn)=>events.set(event,fn)},metadata={on:(event,fn)=>metadataEvents.set(event,fn)};
  const cache=SRS.ReviewerSessionCache.forVault(vault,metadata);
  assert.equal(SRS.ReviewerSessionCache.forVault(vault,metadata),cache);
  const value={index:'prepared'};cache.save('srs',cache.epoch,value);
- assert.equal(cache.take('srs'),value);assert.equal(cache.take('srs'),undefined);
- for(const notify of [...events.values(),...metadataEvents.values()]){
-  const old=cache.epoch;cache.save('srs',old,value);notify({path:'changed'});
-  assert.equal(cache.take('srs'),undefined);cache.save('srs',old,value);assert.equal(cache.take('srs'),undefined);
- }
+ assert.equal(cache.take('srs').value,value);assert.equal(cache.take('srs'),undefined);
+ cache.save('srs',cache.epoch,value);
+ events.get('modify')({path:'a.md'});events.get('rename')({path:'b.md'},'old.md');
+ metadataEvents.get('changed')({path:'c.md'},'file text is not a path');
+ assert.deepEqual([...cache.take('srs').changes].sort(),['a.md','b.md','c.md','old.md']);
+ const stale=cache.epoch;cache.invalidate();cache.save('srs',stale,value);
+ assert.equal(cache.take('srs'),undefined,'explicit invalidation still discards saved runtimes');
+ const small=new SRS.ReviewerSessionCache(2);small.save('srs',small.epoch,value);
+ small.touch('1');small.touch('2');small.touch('3');
+ assert.equal(small.take('srs'),undefined,'too many changes discard the runtime');
+});
+
+test('retracting the final answer keeps the index and restores the previous latest state',async()=>{
+ const index=await SRS.ReviewIndex.open(`retract-${crypto.randomUUID()}`,'import',timing,indexedDB);
+ const first=answer('11111111-1111-4111-8111-111111111111',now-1000);
+ const second={...answer('22222222-2222-4222-8222-222222222222',now),was_new:false,parent:first.id};
+ const path='reviews/computer-2026-11.jsonl',one=JSON.stringify(first)+'\n',both=one+JSON.stringify(second)+'\n';
+ await index.sync([{path,stat:{mtime:1,size:both.length}}],()=>both,new Set(['card-0']));
+ assert.equal((await index.latest()).get('card-0').id,second.id);
+ assert.equal(await index.retract(second,path,one+JSON.stringify({...second,rating:1})+'\n',one,{mtime:2,size:one.length}),false,'refuses a log the index does not describe');
+ const latest=await index.retract(second,path,both,one,{mtime:2,size:one.length});
+ assert.equal(latest.id,first.id);assert.equal(latest.day,undefined);
+ assert.equal((await index.latest()).get('card-0').id,first.id);
+ assert.deepEqual((await index.activityToday(now)).map(e=>e.id),[first.id]);
+ const resync=await index.sync([{path,stat:{mtime:2,size:one.length}}],()=>{throw Error('unchanged log reread');},new Set(['card-0']));
+ assert.equal(resync.rebuilt,false);assert.equal(resync.readFiles,0);
+ assert.equal(await index.retract(first,path,one,'',{mtime:3,size:0}),null);
+ assert.equal((await index.latest()).has('card-0'),false);
+ assert.equal(await index.introducedToday(now),0);
+ index.close();
 });
 
 test('reused scheduling index advances learning availability and clears session buries',()=>{

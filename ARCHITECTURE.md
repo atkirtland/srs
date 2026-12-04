@@ -283,9 +283,19 @@ changes can rebuild them. Learning queues advance as cards become available.
 
 IndexedDB stores disposable catalog and review indexes. Review indexing checkpoints
 every 500 events, verifies appended log prefixes, and resumes interrupted scans.
-Replaced or deleted logs trigger reconstruction. Closing and reopening an unchanged
-view in the same Obsidian session can reuse its prepared runtime; restarting
-Obsidian discards that runtime.
+Replaced or deleted logs trigger reconstruction, except that **Undo review**
+retracts its own final answer from the index without a rebuild. Undo keeps the
+last 50 answers of the session and takes them back newest first, each one only
+while it is still the final line of its log. When Dataview
+re-runs the block on the same component (for example, a tab shown again after any
+note changed), the live reviewer is reattached rather than reloaded. Closing and
+reopening the view in the same Obsidian session reuses its prepared runtime; vault
+changes made in between are replayed through the usual incremental invalidation.
+Restarting Obsidian discards that runtime.
+
+While reviewing, the reviewer sizes itself to the visible part of the note's scroll
+container and stops that container from scrolling, so the toolbar and answer
+buttons stay fixed and only the card content scrolls.
 
 Questions and answers render when opened. Content checks run in cancellable
 batches, with results retained until the view closes or dependencies change.

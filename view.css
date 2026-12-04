@@ -72,12 +72,16 @@
 .ankobs-srs .srs-profile pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ankobs-srs .srs-profile button { margin: .3rem .5rem .3rem 0; }
 
-/* Keep review actions outside the scrolling card, within this Obsidian pane. */
+/* Keep review actions outside the scrolling card, within this Obsidian pane.
+   --srs-height is measured from the note's scroll container (view.js); the
+   viewport-based heights are fallbacks when it cannot be measured. */
 .ankobs-srs[data-reviewing="true"] {
   display: flex;
   flex-direction: column;
   height: calc(100vh - var(--srs-top, 6rem) - 1rem);
   height: calc(100dvh - var(--srs-top, 6rem) - 1rem);
+  height: var(--srs-height, calc(100dvh - var(--srs-top, 6rem) - 1rem));
+  margin-block: 0;
   min-height: 0;
   overflow: hidden;
 }
@@ -126,7 +130,6 @@
 .ankobs-srs[data-reviewing="true"] > .srs-actions { padding-bottom: .4rem; }
 .ankobs-srs .srs-front[hidden], .ankobs-srs .srs-front [hidden] { display: none !important; }
 @media (max-width: 700px) {
-  .ankobs-srs[data-reviewing="true"] { margin-block: .25rem; }
   .ankobs-srs[data-reviewing="true"] .srs-toolbar { gap: .25rem; padding-bottom: .25rem; margin-bottom: .25rem; }
   .ankobs-srs[data-reviewing="true"] .srs-toolbar button { padding-inline: .5rem; }
   .ankobs-srs[data-reviewing="true"] .srs-toolbar > select { flex: 1; min-width: 0; max-width: 9rem; }

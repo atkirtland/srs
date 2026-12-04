@@ -2376,6 +2376,41 @@
         }
       });
     }
+    /** Remove the final answer of one log without rebuilding the index.
+     * `before`/`after` are the log text with and without that answer. Returns the
+     * card's new latest event (or null), or false when the stored checkpoint does
+     * not describe `before`; the caller then falls back to a full sync.
+     */
+    async retract(event, path, before, after, stat, candidates = []) {
+      if (event.kind !== "answer" || !before.endsWith("\n") || before.slice(0, after.length) !== after) return false;
+      try {if (JSON.parse(before.slice(after.length)).id !== event.id) return false;} catch {return false;}
+      const beforeHash = await hash(before), afterHash = await hash(after);
+      return transaction(this.database, ["files", "seen", "latest", "introduced", "activity"], "readwrite", async (tx) => {
+        const files = tx.objectStore("files"), latest = tx.objectStore("latest"), activity = tx.objectStore("activity");
+        const old = await request(files.get(path));
+        if (!old || old.complete === false || old.length !== before.length || old.hash !== beforeHash) return false;
+        await request(tx.objectStore("seen").delete(event.id));
+        await request(activity.delete(event.id));
+        if (event.was_new) await request(tx.objectStore("introduced").delete([studyDay(event.review_time_ms, this.timing), event.card_id]));
+        let winner = (await request(latest.get(event.card_id))) || null;
+        if (winner?.id === event.id) {
+          winner = null;
+          const others = await new Promise((resolve, reject) => {
+            const found = [], cursor = activity.openCursor();
+            cursor.onerror = () => reject(cursor.error);
+            cursor.onsuccess = () => {const row = cursor.result;if (!row) {resolve(found);return;}if (row.value.card_id === event.card_id) found.push(row.value);row.continue();};
+          });
+          for (const candidate of [...candidates, ...others]) {
+            if (!candidate || candidate.id === event.id || candidate.card_id !== event.card_id) continue;
+            if (!winner || compare(candidate, winner) > 0) winner = candidate;
+          }
+          if (winner) {const {day, ...stored} = winner;winner = stored;await request(latest.put(winner, event.card_id));}
+          else await request(latest.delete(event.card_id));
+        }
+        await request(files.put({ mtime: stat?.mtime, size: stat?.size, length: after.length, hash: afterHash }, path));
+        return winner;
+      });
+    }
     /** Fingerprint unchanged files; parse only appended lines when prefix matches.
      * A replaced/deleted log triggers a full rebuild so no stale states survive.
      * Partial checkpoints follow committed batches, allowing interrupted resumes.
@@ -3033,21 +3068,29 @@ function reviewAnalytics(now,days,timing){
 }
 // One unowned runtime per vault/root, kept only for this app session. Ownership is
 // transferred on reopen so two reviewer views never mutate the same indexes.
+// Vault changes made while no view owns the runtime are recorded, not treated as
+// invalidation: the next owner replays them through its own incremental checks.
 class ReviewerSessionCache {
   static forVault(vault,metadataCache) {
-    const stores=globalThis.__srsReviewerSessionsV1||(globalThis.__srsReviewerSessionsV1=new WeakMap());
+    const stores=globalThis.__srsReviewerSessionsV2||(globalThis.__srsReviewerSessionsV2=new WeakMap());
     if(!stores.has(vault)){
       const cache=new ReviewerSessionCache();stores.set(vault,cache);
-      const invalidate=()=>cache.invalidate();
-      for(const event of ["create","modify","delete","rename"])vault.on(event,invalidate);
-      metadataCache?.on("changed",invalidate);
+      for(const event of ["create","modify","delete","rename"])vault.on(event,(file,oldPath)=>cache.touch(file?.path,typeof oldPath==="string"?oldPath:null));
+      metadataCache?.on("changed",file=>cache.touch(file?.path));
     }
     return stores.get(vault);
   }
-  constructor(){this.epoch=0;this.entries=new Map();}
+  constructor(limit=5000){this.epoch=0;this.entries=new Map();this.limit=limit;}
   invalidate(){this.epoch++;this.entries.clear();}
-  save(key,epoch,value){if(epoch===this.epoch)this.entries.set(key,value);}
-  take(key){const value=this.entries.get(key);this.entries.delete(key);return value;}
+  touch(...paths){
+    for(const [key,entry] of this.entries){
+      for(const path of paths)if(path)entry.changes.add(path);
+      if(entry.changes.size>this.limit)this.entries.delete(key);
+    }
+  }
+  save(key,epoch,value){if(epoch===this.epoch)this.entries.set(key,{value,changes:new Set()});}
+  /** Returns {value, changes} or undefined; changes lists paths touched since save. */
+  take(key){const entry=this.entries.get(key);this.entries.delete(key);return entry;}
 }
 // Disposable device-local metadata cache. Vault files remain authoritative.
 class CatalogCache {
@@ -3855,10 +3898,22 @@ function maintenanceFileChoices(rules,io){
     const api = dv.app, component = dv.component;
     const root = input?.root || "ankobs-srs", dataRoot = `${root}/data`;
     const identity = `ankobs-srs:${api.vault.getName()}:${root}`;
+    // Dataview re-runs this script on the same component when a hidden view is shown
+    // after any indexed file changed, after emptying the container but without
+    // unloading the previous run. Reattach that live reviewer instead of loading a
+    // second copy; only a run that failed to start is replaced.
+    const liveViews=component.__srsLiveViews||(component.__srsLiveViews=new Map());
+    const liveKey=`${identity}:${input?.group||""}`;
+    const previousView=liveViews.get(liveKey);
+    if(previousView?.reusable()){dv.container.appendChild(previousView.host);previousView.resume();return;}
+    previousView?.dispose();
     const host = dv.container.createDiv({cls:"ankobs-srs"});
     const notice = host.createDiv({cls:"srs-notice",attr:{role:"status","aria-live":"polite"}}), controls = host.createDiv({cls:"srs-toolbar"});
     const home = controls.createEl("button",{text:"Decks"});
-    let undoReview=null;
+    // Answers this session can still take back, newest last. Each undo removes the
+    // newest log line, so they come off strictly in reverse order.
+    const undoStack=[],UNDO_LIMIT=50;
+    const undoReview=()=>undoStack[undoStack.length-1];
     const manage = controls.createEl("button",{text:"Cards"});
     const analyticsButton=controls.createEl("button",{text:"Analytics"});
     const profilesButton=controls.createEl("button",{text:"Profiles"});
@@ -3908,16 +3963,59 @@ function maintenanceFileChoices(rules,io){
     undoButton.disabled=true;
     cardMenu.hidden=true;
     cardHeader.hidden=true;
-    function sizeReviewer(){
-      const top=Math.max(0,host.getBoundingClientRect?.().top??0);
-      host.style?.setProperty("--srs-top",`${top}px`);
+    // While reviewing, the reviewer fills the visible part of the note's own scroll
+    // container (reading view or Live Preview) and that container stops scrolling,
+    // so the toolbar and answer buttons stay put and only the card scrolls. Sizing
+    // from the container, not the window, keeps the buttons above Obsidian's mobile
+    // navigation bar and header.
+    let lockedScroller=null,lockedOverflow="",scrollerObserver=null;
+    function unlockScroller(){
+      if(!lockedScroller)return;
+      lockedScroller.style.overflowY=lockedOverflow;scrollerObserver?.disconnect();lockedScroller=null;
     }
+    function sizeReviewer(){
+      if(disposed||host.isConnected===false||!host.getBoundingClientRect)return;
+      const top=Math.max(0,host.getBoundingClientRect().top);
+      host.style?.setProperty("--srs-top",`${top}px`);
+      if(host.getAttribute?.("data-reviewing")!=="true"){unlockScroller();host.style?.removeProperty?.("--srs-height");return;}
+      const scroller=host.closest?.(".markdown-preview-view, .cm-scroller")||host.closest?.(".view-content");
+      if(scroller!==lockedScroller){
+        unlockScroller();
+        if(scroller){
+          lockedScroller=scroller;lockedOverflow=scroller.style.overflowY;
+          if(globalThis.ResizeObserver){scrollerObserver??=new ResizeObserver(()=>sizeReviewer());scrollerObserver.observe(scroller);}
+        }
+      }
+      if(scroller)scroller.style.overflowY="hidden";
+      // A hidden tab measures as zero; its observer re-sizes once it is shown.
+      const box=host.getBoundingClientRect();if(!box.width&&!box.height)return;
+      let bottom=Infinity;
+      if(scroller){
+        const frame=scroller.getBoundingClientRect();
+        if(frame.height>0){
+          scroller.scrollTop+=host.getBoundingClientRect().top-frame.top;
+          bottom=frame.bottom;
+        }
+      }
+      const viewport=globalThis.visualViewport;
+      bottom=Math.min(bottom,viewport?viewport.offsetTop+viewport.height:(globalThis.innerHeight||Infinity));
+      const height=Math.floor(bottom-host.getBoundingClientRect().top);
+      if(Number.isFinite(height)&&height>=200)host.style.setProperty("--srs-height",`${height}px`);
+      else host.style?.removeProperty?.("--srs-height");
+    }
+    const onVisible=()=>{if(globalThis.document?.visibilityState!=="hidden")sizeReviewer();};
     globalThis.addEventListener?.("resize",sizeReviewer);
     globalThis.visualViewport?.addEventListener("resize",sizeReviewer);
-    component.register(()=>{globalThis.removeEventListener?.("resize",sizeReviewer);globalThis.visualViewport?.removeEventListener("resize",sizeReviewer);});
+    globalThis.document?.addEventListener?.("visibilitychange",onVisible);
+    if(api.workspace?.on)component.registerEvent(api.workspace.on("resize",sizeReviewer));
+    function removeSizeListeners(){
+      globalThis.removeEventListener?.("resize",sizeReviewer);globalThis.visualViewport?.removeEventListener("resize",sizeReviewer);
+      globalThis.document?.removeEventListener?.("visibilitychange",onVisible);
+      unlockScroller();
+    }
     const sessionCache=ReviewerSessionCache.forVault(api.vault,api.metadataCache);
     let readyEpoch=-1;
-    const dirty = new Set(), cache = new Map(), skipped = new Set();
+    const dirty = new Set(), cache = new Map(), skipped = new Set(), indexedStats = new Map();
     let taxonomy, presidents;
     let progressStorage;try{progressStorage=globalThis.sessionStorage;}catch{}
     const scanProgress=new ContentCheckProgress(progressStorage,`${identity}:content-check:${input?.group||""}`);
@@ -4010,7 +4108,22 @@ function maintenanceFileChoices(rules,io){
     deviceSelect.value=deviceId;
     localStorage.setItem(`${identity}:device-name`,deviceId);
     deviceSelect.onchange=()=>{deviceId=deviceSelect.value;localStorage.setItem(`${identity}:device-name`,deviceId);};
-    component.register(() => {saveRuntime();scanProgress.save();disposed=true;operation++;clearTimeout(refreshTimer);index?.close();catalogCache?.close();});
+    let startFailed=false;
+    const liveView={host,
+      reusable:()=>!disposed&&!startFailed,
+      // It kept receiving vault events while detached, so only the layout is stale.
+      resume:()=>sizeReviewer(),
+      dispose};
+    liveViews.set(liveKey,liveView);
+    function dispose(){
+      if(disposed)return;
+      saveRuntime();scanProgress.save();disposed=true;operation++;clearTimeout(refreshTimer);
+      maintenanceCancelled=true;maintenanceDialogCancel?.();
+      removeSizeListeners();host.remove?.();
+      if(liveViews.get(liveKey)===liveView)liveViews.delete(liveKey);
+      index?.close();catalogCache?.close();
+    }
+    component.register(dispose);
     const store = {
       async list(directory) {return directory===`${dataRoot}/reviews`?[...reviewFileMap().values()]:api.vault.getFiles().filter(f=>f.path.startsWith(directory+"/"));},
       async read(path) {counters.fileReads++;const f=api.vault.getAbstractFileByPath(path);return f ? api.vault.read(f) : null;},
@@ -4035,7 +4148,6 @@ function maintenanceFileChoices(rules,io){
     const pruneSourcesButton=toolBody.createEl('button',{text:'Prune missing sources'});
     const cancelMaintenanceButton=toolBody.createEl('button',{text:'Cancel maintenance'});cancelMaintenanceButton.hidden=true;
     cancelMaintenanceButton.onclick=()=>{maintenanceCancelled=true;maintenanceDialogCancel?.();};
-    component.register(()=>{maintenanceCancelled=true;maintenanceDialogCancel?.();});
     async function maintenanceDialog(title,render){
       if(disposed||maintenanceCancelled)return null;
       const dialog=host.createDiv({cls:'srs-maintenance-dialog',attr:{role:'dialog','aria-modal':'true','aria-label':title}});
@@ -4116,14 +4228,15 @@ function maintenanceFileChoices(rules,io){
     async function syncIndex() {
       counters.indexSyncs++;
       const force=new Set([...dirty].filter(p=>p.startsWith(`${dataRoot}/reviews/`)));
-      const changes=[];
-      const result=await index.sync(logFiles(),async f=>{const t=await store.read(f.path);if(t===null)throw Error(`Log disappeared: ${f.path}`);return t;},knownCardIds,{
+      const changes=[],files=logFiles();
+      const result=await index.sync(files,async f=>{const t=await store.read(f.path);if(t===null)throw Error(`Log disappeared: ${f.path}`);return t;},knownCardIds,{
         force, shouldStop:()=>disposed, readSchedulerConfig:id=>store.read(`${dataRoot}/scheduler-configs/${id}.json`),
         onEvents:snapshotCache?batch=>changes.push(...batch):undefined,
         progress:n=>{if(!disposed && n>=500)notice.textContent=`Indexing reviews: ${n.toLocaleString()}…`;}
       });
       if(result.parsed||result.rebuilt)analytics=null;
       for(const path of force)dirty.delete(path);
+      for(const f of files)if(f.stat)indexedStats.set(f.path,`${f.stat.mtime}:${f.stat.size}`);
       if(snapshotCache){
         if(result.rebuilt||changes.some(e=>e.kind==='card_settings')){snapshotCache=null;runtimeCards=null;schedulingIndex=null;indexDirty=true;}
         else {
@@ -4705,9 +4818,9 @@ function maintenanceFileChoices(rules,io){
       clearCard();counts.empty();notice.textContent="";
       host.setAttribute("data-reviewing",String(reviewing&&!managing&&!panel));
       answerFeedback.empty();
-      if(reviewing&&!managing&&!panel&&undoReview){
-        const label=["Again","Hard","Good","Easy"][undoReview.event.rating-1];
-        answerFeedback.createEl("span",{text:`Saved: ${label}`,attr:{"data-rating":String(undoReview.event.rating)}});
+      if(reviewing&&!managing&&!panel&&undoReview()){
+        const last=undoReview(),label=["Again","Hard","Good","Easy"][last.event.rating-1];
+        answerFeedback.createEl("span",{text:`Saved: ${label}`,attr:{"data-rating":String(last.event.rating)}});
         answerFeedback.createEl("button",{text:"Undo"}).onclick=()=>undoButton.onclick();
       }
       sizeReviewer();
@@ -4793,7 +4906,7 @@ function maintenanceFileChoices(rules,io){
       showCounts(counts,{...queue,errors:schedulingIndex?.counts(selectedDeck,select.value).errors??contentProblems(available).length});showErrors(available);
       if(!card){
         front.textContent="No cards ready for review in this session.";
-        if(undoReview){cardHeader.hidden=false;cardMenu.hidden=false;cardName.textContent="Review complete";}
+        if(undoReview()){cardHeader.hidden=false;cardMenu.hidden=false;cardName.textContent="Review complete";}
         return;
       }
       shown=card;started=Date.now();
@@ -4838,8 +4951,9 @@ function maintenanceFileChoices(rules,io){
           if(canonical({templates:latestConfig.templates,study:latestConfig.study})!==configKey)return "Configuration changed. Queue refreshed.";
           await syncIndex();
           if(canonical(await index.cardSettingsFor(card.id))!==canonical(card.card_settings))return "Card settings changed. Queue refreshed.";
-          const value=current(card,states.get(card.id).state,await index.get("latest",card.id));
-          if(value.parent!==states.get(card.id).parent)return "Card reviewed on another device. Queue refreshed.";
+          const priorLatest=await index.get("latest",card.id),previousState=states.get(card.id);
+          const value=current(card,previousState.state,priorLatest);
+          if(value.parent!==previousState.parent)return "Card reviewed on another device. Queue refreshed.";
           const live=await resolveSource(card);
           if(canonical(live.fields)!==canonical(card.fields))return "Source changed. Queue refreshed.";
           const now=Date.now(),adapter=createScheduler(effectiveSettings(card,manifest));
@@ -4851,7 +4965,8 @@ function maintenanceFileChoices(rules,io){
             was_review:value.state.state===State.Review,scheduler_config_id:schedulerConfigId,state:next};
           validateEvent(event,manifest.import_id);
           const logPath=await appendReview(store,`${dataRoot}/reviews`,event);
-          undoReview={event,path:logPath,deck:selectedDeck,group:activeGroup};undoButton.disabled=false;
+          undoStack.push({event,path:logPath,deck:selectedDeck,group:activeGroup,priorLatest,previousState});
+          if(undoStack.length>UNDO_LIMIT)undoStack.shift();undoButton.disabled=false;
           reviewFileMap().set(logPath,api.vault.getAbstractFileByPath(logPath));
           dirty.add(logPath);await syncIndex();return null;
         });
@@ -4859,60 +4974,99 @@ function maintenanceFileChoices(rules,io){
       }catch(e){clearCard();message(e);notice.textContent+=" — review paused. Refresh to retry.";}
       finally{busy=false;if(pending){pending=false;scheduleRefresh();}}
     }
+    // Dirty flags travel with the runtime, so a view closed right after an answer or
+    // a sync still hands over its prepared state; the next owner redoes only that work.
     function saveRuntime(){
-      if(disposed||busy||checking||pending||runtimeDirty||indexDirty||catalogDirty||!schedulingIndex)return;
-      sessionCache.save(identity,readyEpoch,{baseManifest,rawCards,noteBindings,cards,knownCardIds,
+      if(disposed||busy||checking||!schedulingIndex)return;
+      sessionCache.save(identity,readyEpoch,{runtimeDirty,catalogDirty,dirty:[...dirty],sourceFiles:cache,
+        baseManifest,rawCards,noteBindings,cards,knownCardIds,
         runtimeCache,snapshotCache,hydrationKey,statesSnapshot,statesRevision,states,
         runtimeLoaded,runtimeBase,studyConfig,studyParts,studyKey,manifest,config,configKey,
         resolvedCards,resolvedConfig,resolvedGeneration,sourceGeneration,
         runtimeCards,runtimeSources,runtimeSnapshot,runtimePositions,knownErrors,
         membershipCache,profileCache,schedulingIndex,contentCache,metadataCache,scanSignature});
     }
-    function restoreRuntime(saved){
+    function restoreRuntime({value:saved,changes}){
       ({baseManifest,rawCards,noteBindings,cards,knownCardIds,
         runtimeCache,snapshotCache,hydrationKey,statesSnapshot,statesRevision,states,
         runtimeLoaded,runtimeBase,studyConfig,studyParts,studyKey,manifest,config,configKey,
         resolvedCards,resolvedConfig,resolvedGeneration,sourceGeneration,
         runtimeCards,runtimeSources,runtimeSnapshot,runtimePositions,knownErrors,
         membershipCache,profileCache,schedulingIndex,contentCache,metadataCache,scanSignature}=saved);
-      runtimeDirty=false;catalogDirty=false;indexDirty=true;
+      runtimeDirty=saved.runtimeDirty;catalogDirty=saved.catalogDirty;indexDirty=true;
+      for(const path of saved.dirty)dirty.add(path);
+      for(const [path,note] of saved.sourceFiles)cache.set(path,note);
       schedulingIndex.clearBuried();counters.sessionRestores++;
+      for(const path of changes)markChanged([path]);
     }
     async function guardedDraw(){if(disposed)return;if(checking || busy || managerDirty){pending=true;return;}busy=true;try{await draw();}catch(e){clearCard();message(e);}finally{busy=false;if(pending){pending=false;scheduleRefresh();}}}
+    // A tap that lands during the redraw after an answer waits instead of vanishing.
+    async function whenIdle(){for(let i=0;i<200&&busy&&!disposed;i++)await new Promise(resolve=>setTimeout(resolve,50));return !busy&&!disposed;}
+    // Remove an undone answer from the in-memory snapshot. The answer was the card's
+    // latest event, so its previous state is either `latest` or the state before it.
+    function forgetAnswer(target,latest){
+      const id=target.event.card_id;analytics=null;
+      if(!snapshotCache)return;
+      if(latest)snapshotCache.latest.set(id,latest);else snapshotCache.latest.delete(id);
+      snapshotCache.activity=snapshotCache.activity.filter(event=>event.id!==target.event.id);
+      snapshotCache.activityIds?.delete(target.event.id);
+      const card=runtimeCards?.[runtimePositions.get(id)];
+      if(card&&states)states.set(id,latest?current(card,target.previousState?.state,latest):target.previousState);
+      schedulingIndex=null;
+    }
     undoButton.onclick=async()=>{
-      if(busy||!undoReview)return;
+      if(!undoReview())return;
       if(!leaveEditor())return;
       cardMenu.open=false;
+      if(!await whenIdle()){notice.textContent="Still saving; try Undo again in a moment.";return;}
+      if(!undoReview())return;
       busy=true;undoButton.disabled=true;
       try{
-        const target=undoReview;
+        const target=undoReview();
         await withStoreLock(identity,async()=>{
           await syncIndex();
           if((await index.get("latest",target.event.card_id))?.id!==target.event.id)throw Error("This card has another review now; undo is unavailable.");
           const text=await store.read(target.path);
           if(!text?.endsWith("\n"))throw Error("Review log changed; undo is unavailable.");
-          const end=text.length-1,start=text.lastIndexOf("\n",end-1)+1;
+          const end=text.length-1,start=text.lastIndexOf("\n",end-1)+1,remaining=text.slice(0,start);
           if(JSON.parse(text.slice(start,end)).id!==target.event.id)throw Error("Another event was saved after this review; undo is unavailable.");
-          const file=api.vault.getAbstractFileByPath(target.path);
-          await api.vault.modify(file,text.slice(0,start));
-          if(await store.read(target.path)!==text.slice(0,start))throw Error("Could not verify undo; refresh the reviewer.");
-          reviewFileMap().set(target.path,api.vault.getAbstractFileByPath(target.path));
-          dirty.add(target.path);indexDirty=true;await syncIndex();
+          await api.vault.modify(api.vault.getAbstractFileByPath(target.path),remaining);
+          if(await store.read(target.path)!==remaining)throw Error("Could not verify undo; refresh the reviewer.");
+          const updated=api.vault.getAbstractFileByPath(target.path);
+          reviewFileMap().set(target.path,updated);
+          // Retracting keeps the index; a shortened log would otherwise force a full rebuild.
+          const latest=await index.retract(target.event,target.path,text,remaining,updated?.stat,[target.priorLatest]);
+          if(latest===false){dirty.add(target.path);indexDirty=true;await syncIndex();}
+          else{
+            if(updated?.stat)indexedStats.set(target.path,`${updated.stat.mtime}:${updated.stat.size}`);
+            dirty.delete(target.path);forgetAnswer(target,latest);
+          }
         });
-        undoReview=null;selectedDeck=target.deck;activeGroup=target.group;select.value=activeGroup;
+        undoStack.pop();selectedDeck=target.deck;activeGroup=target.group;select.value=activeGroup;
         panel="";managing=false;reviewing=true;skipped.delete(target.event.card_id);
         await draw();notice.textContent="Last review undone.";
-      }catch(error){message(error);}
-      finally{busy=false;undoButton.disabled=!undoReview;if(pending){pending=false;scheduleRefresh();}}
+      }catch(error){
+        // The log moved past this answer, so every older one is out of reach too.
+        undoStack.length=0;message(error);
+      }
+      finally{busy=false;undoButton.disabled=!undoReview();if(pending){pending=false;scheduleRefresh();}}
     };
     function scheduleRefresh(file,oldPath){
       if(disposed)return;
-      if(file){
-        const paths=[file.path,oldPath].filter(Boolean);
+      if(file&&!markChanged([file.path,typeof oldPath==="string"?oldPath:null]))return;
+      if(!file)indexDirty=true;
+      clearTimeout(refreshTimer);refreshTimer=setTimeout(guardedDraw,400);
+    }
+    // Record the effect of changed vault paths on cached state; true when relevant.
+    function markChanged(changedPaths){
+        const paths=changedPaths.filter(Boolean);
         let relevant=false;
         for(const path of paths){
           if(path.startsWith(`${dataRoot}/reviews/`)){
-            if(reviewFiles){const f=api.vault.getAbstractFileByPath(path);if(f)reviewFiles.set(path,f);else reviewFiles.delete(path);}
+            const f=api.vault.getAbstractFileByPath(path);
+            if(reviewFiles){if(f)reviewFiles.set(path,f);else reviewFiles.delete(path);}
+            // This reviewer's own append or undo, already reflected in the index.
+            if(f?.stat&&indexedStats.get(path)===`${f.stat.mtime}:${f.stat.size}`&&!dirty.has(path))continue;
             dirty.add(path);indexDirty=true;relevant=true;continue;
           }
           if(path===`${dataRoot}/manifest.json`||path===`${dataRoot}/catalog.pending.json`||path.startsWith(`${dataRoot}/cards/`)||path.startsWith(`${dataRoot}/notes/`)){catalogDirty=true;indexDirty=true;relevant=true;}
@@ -4922,10 +5076,9 @@ function maintenanceFileChoices(rules,io){
             if(dependent){contentCache.delete(card.id);metadataCache.delete(card.id);dirty.add(path);relevant=true;resolvedCards=null;}
           }
         }
-        if(!relevant)return;
+        if(!relevant)return false;
         if(paths.some(path=>!path.startsWith(`${dataRoot}/reviews/`))){invalidateScanProgress();sourceGeneration++;operation++;checking=false;candidateSources.clear();taxonomy=null;presidents=null;resetQueues();}
-      }else{indexDirty=true;}
-      clearTimeout(refreshTimer);refreshTimer=setTimeout(guardedDraw,400);
+        return true;
     }
     home.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;panel="";managing=false;managerDirty=false;reviewing=false;selectedDeck=null;guardedDraw();};
     manage.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;panel="";managing=true;managerMetric="all";managerDirty=false;guardedDraw();};
@@ -4964,20 +5117,20 @@ function maintenanceFileChoices(rules,io){
       catalogCache=await CatalogCache.open(identity);
       if(disposed){catalogCache.close();return;}
       const saved=sessionCache.take(identity);
-      if(saved&&canonical(saved.baseManifest)===canonical(manifest))restoreRuntime(saved);
+      if(saved&&canonical(saved.value.baseManifest)===canonical(manifest))restoreRuntime(saved);
       else await loadCatalog(manifest);
       index=await ReviewIndex.open(identity,manifest.import_id,manifest.timing);if(disposed){index.close();return;}
       select.createEl("option",{text:"All template groups",value:""});
       for(const group of [...new Set(cards.map(c=>c.group).filter(Boolean))].sort())select.createEl("option",{text:group,value:group});
       if(activeGroup)select.value=activeGroup;
       for(const name of ["create","modify","delete","rename"])component.registerEvent(api.vault.on(name,scheduleRefresh));
-      component.registerEvent(api.metadataCache.on("changed",scheduleRefresh));
+      component.registerEvent(api.metadataCache.on("changed",file=>scheduleRefresh(file)));
       component.registerInterval(setInterval(()=>{if(manifest&&!shown&&!checking&&!busy&&!managerDirty&&(Date.now()>=nextWake||timeKey!==String(dayNumber(Date.now(),manifest.timing)))){nextWake=Infinity;guardedDraw();}},1000));await guardedDraw();
       if(scanProgress.active&&!disposed){
         select.value=scanProgress.group;activeGroup=select.value;
         await checkContent(scanProgress.deck);
       }
-    }catch(e){message(e);}
+    }catch(e){startFailed=true;message(e);}
   })();
 
 })();
