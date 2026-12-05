@@ -303,6 +303,9 @@ Unchecked cards still count toward scheduling totals. Analytics scans the review
 index on demand, once per period and study day; answers and undos in the open view
 update that result in place, and only a rebuilt index or a restored session rescans.
 The card manager renders before the scan and fills in statistics when it finishes.
+Card-settings events update the cached snapshot, runtime cards, and scheduling index
+in place, like answers. A profile change, or a tag change that moves a card between
+study decks or profiles, falls back to a full rebuild.
 Scheduled review attempts determine recall; learning attempts contribute time and
 failures. Manual/rescheduling records and state snapshots are excluded.
 

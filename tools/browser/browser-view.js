@@ -168,7 +168,7 @@
     function invalidateScanProgress(){scanSignature=undefined;scanProgress.invalidate();}
 
     let contentCache=new Map(), metadataCache=new Map();const metrics=[];
-    const counters={fileReads:0,sourceReads:0,renders:0,indexSyncs:0,schedulingBuilds:0,cardPreparations:0,sessionRestores:0};
+    const counters={fileReads:0,sourceReads:0,renders:0,indexSyncs:0,schedulingBuilds:0,cardPreparations:0,sessionRestores:0,settingsUpdates:0};
     let hydrationKey, statesSnapshot, statesRevision;
     let profileCache=new Map();
     let runtimeCache, snapshotCache, runtimeDirty=true, indexDirty=true, catalogDirty=true;
@@ -363,6 +363,31 @@
       return reviewFiles;
     }
     function logFiles(){return [...reviewFileMap().values()].map(f=>({path:f.path,stat:f.stat?{...f.stat}:undefined}));}
+    // Apply settings events to the cached snapshot, runtime cards and scheduling index in
+    // place. Returns false, changing nothing, when a change needs the full rebuild: a profile
+    // change (scheduler and limits) or one that moves the card between decks or profiles
+    // (tag filters), since the index's deck keys are fixed at construction.
+    async function applyCardSettings(events) {
+      if(!events.length)return true;
+      if(events.some(event=>Object.hasOwn(event.changes,"profile")))return false;
+      const profileOf=card=>{try{return studyProfileId(card,studyConfig,manifest);}catch(e){return `error:${e.message}`;}};
+      const decksOf=card=>[...studyMemberships([card],studyConfig,manifest)].filter(([,ids])=>ids.has(card.id)).map(([id])=>id).join("\n");
+      const updates=[];
+      for(const id of new Set(events.map(event=>event.card_id))){
+        const settings=await index.cardSettingsFor(id),position=runtimePositions.get(id),card=runtimeCards?.[position];
+        const next=card&&{...card,card_settings:settings};
+        if(next&&studyConfig&&(decksOf(card)!==decksOf(next)||profileOf(card)!==profileOf(next)))return false;
+        updates.push({id,settings,position,next});
+      }
+      for(const {id,settings,position,next} of updates){
+        snapshotCache.settings.set(id,settings);
+        if(!next)continue;
+        runtimeCards[position]=next;if(next.content_error)knownErrors.set(id,next);
+        schedulingIndex?.update(next,states.get(id));
+      }
+      counters.settingsUpdates++;
+      return true;
+    }
     async function syncIndex() {
       counters.indexSyncs++;
       const force=new Set([...dirty].filter(p=>p.startsWith(`${dataRoot}/reviews/`)));
@@ -376,12 +401,12 @@
       for(const path of force)dirty.delete(path);
       for(const f of files)if(f.stat)indexedStats.set(f.path,`${f.stat.mtime}:${f.stat.size}`);
       if(snapshotCache){
-        if(result.rebuilt||changes.some(e=>e.kind==='card_settings')){snapshotCache=null;runtimeCards=null;schedulingIndex=null;indexDirty=true;}
+        if(result.rebuilt||!await applyCardSettings(changes.filter(e=>e.kind==='card_settings'))){snapshotCache=null;runtimeCards=null;schedulingIndex=null;indexDirty=true;}
         else {
           snapshotCache.activityIds??=new Set(snapshotCache.activity.map(e=>e.id));
           const touched=new Set();
           for(const event of changes){
-            if(event.kind==='historical_review'||event.kind==='scheduling_baseline')continue;
+            if(event.kind==='historical_review'||event.kind==='scheduling_baseline'||event.kind==='card_settings')continue;
             touched.add(event.card_id);
             if(event.kind!=='anki_state'&&!snapshotCache.activityIds.has(event.id)&&studyDay(event.review_time_ms,manifest.timing)===studyDay(Date.now(),manifest.timing)){
               snapshotCache.activityIds.add(event.id);snapshotCache.activity.push(event);schedulingIndex?.addActivity(event);
@@ -956,7 +981,11 @@
       return withStoreLock(identity,async()=>{
         if((await json(`${dataRoot}/manifest.json`)).revision!==manifest.revision)throw Error("Catalog changed; reopen the view");
         await syncIndex();
-        const event={format_version:2,kind:"card_settings",id:crypto.randomUUID(),device_id:deviceId,card_id:card.id,time_ms:Date.now(),changes};
+        // Settings merge last-writer-wins by time_ms, so stamp a change after every value it
+        // replaces; a slower clock here (or a second change in the same millisecond) must not lose.
+        const row=await index.get("card_settings",card.id);
+        const newest=Math.max(0,...Object.values(row?.fields||{}).map(field=>field.time_ms));
+        const event={format_version:2,kind:"card_settings",id:crypto.randomUUID(),device_id:deviceId,card_id:card.id,time_ms:Math.max(Date.now(),newest+1),changes};
         validateEvent(event,manifest.import_id);
         const logPath=await appendReview(store,`${dataRoot}/reviews`,event);
         reviewFileMap().set(logPath,api.vault.getAbstractFileByPath(logPath));

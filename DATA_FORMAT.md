@@ -407,6 +407,9 @@ with answers, using `time_ms` to choose the UTC month and the same 32 MiB rollov
 There is no separate mutable settings file. The greatest `(time_ms, id)` wins
 **per field**: an offline tag edit and a suspension edit combine, while conflicting
 edits to the same field resolve deterministically. Each tag list is one field.
+Writers stamp `time_ms` after every value currently stored for the card (the
+wall clock, or one past the newest field if that is later), so an edit always
+supersedes the values it was made against, even across devices whose clocks differ.
 
 Settings events have no `import_id`, scheduler configuration, or resulting state.
 They follow the card UID across reimports, do not compete with answers, and do

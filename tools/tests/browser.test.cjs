@@ -527,8 +527,12 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   // Suspending from the review screen stays in the session and can be undone.
   await reviewVocabulary();
   const reviewLog=()=>[...files.values()].filter(f=>f.path.endsWith('.jsonl')).flatMap(f=>f.text.trim().split('\n')).filter(Boolean).map(JSON.parse);
-  const beforeSuspend=reviewLog().length;
+  const beforeSuspend=reviewLog().length,countsBeforeSuspend=performanceCounts();
   await button('Suspend').onclick();
+  const countsAfterSuspend=performanceCounts();
+  assert.equal(countsAfterSuspend.settingsUpdates,countsBeforeSuspend.settingsUpdates+1);
+  assert.equal(countsAfterSuspend.schedulingBuilds,countsBeforeSuspend.schedulingBuilds,'suspending updates the existing scheduling index');
+  assert.equal(countsAfterSuspend.cardPreparations,countsBeforeSuspend.cardPreparations,'suspending does not prepare the catalog again');
   let settingsEvent=reviewLog().at(-1);
   assert.equal(reviewLog().length,beforeSuspend+1);
   assert.equal(settingsEvent.kind,'card_settings');assert.deepEqual(settingsEvent.changes,{suspended:true});
@@ -539,8 +543,45 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   settingsEvent=reviewLog().at(-1);
   assert.equal(reviewLog().length,beforeSuspend+2);
   assert.equal(settingsEvent.card_id,suspendedId);assert.deepEqual(settingsEvent.changes,{suspended:null},'undo restores the imported default');
+  assert.ok(settingsEvent.time_ms>reviewLog().at(-2).time_ms,'undo is stamped after the suspension even when the clock has not moved');
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='Suspension undone.'));
   assert.ok(!root.querySelectorAll('span').some(e=>e.textContent==='Card suspended'));
+  assert.equal(performanceCounts().schedulingBuilds,countsBeforeSuspend.schedulingBuilds,'undoing a suspension updates the index in place');
+  const openCards=async()=>{
+    button('Cards').onclick();for(let i=0;i<100&&!root.querySelectorAll('input').some(e=>e.type==='search');i++)await tick();
+    for(const [label,value] of [['Card status','all'],['Card deck',''],['Review filter','all']]){const select=root.querySelectorAll('select').find(e=>e.attr['aria-label']===label);select.value=value;select.onchange();}
+    const search=root.querySelectorAll('input').find(e=>e.type==='search');search.value='';search.oninput();
+  };
+  await openCards();
+  const statusFilter=root.querySelectorAll('select').find(e=>e.attr['aria-label']==='Card status');statusFilter.value='suspended';statusFilter.onchange();
+  assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='0 matching cards'),'every suspension in this test was undone, whatever the event ids');
+  // Tag edits stay incremental unless they move a card into or out of a deck.
+  button('Decks').onclick();for(let i=0;i<100&&!button('New deck');i++)await tick();
+  button('New deck').onclick();for(let i=0;i<100&&!button('Save deck');i++)await tick();
+  const focusName=root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Deck name');focusName.value='Focus';focusName.oninput();
+  const focusTags=root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Deck required tags');focusTags.value='focus';focusTags.oninput();
+  await button('Save deck').onclick();
+  await openCards();
+  const tagCard=async tags=>{
+    const search=root.querySelectorAll('input').find(e=>e.type==='search');search.value='card-1';search.oninput();
+    const rows=root.querySelectorAll('button').filter(b=>b.attr['aria-label']?.startsWith('Edit '));
+    assert.equal(rows.length,1);await rows[0].onclick();
+    for(let i=0;i<100&&!button('Save card settings');i++)await tick();
+    const input=root.querySelectorAll('input').find(e=>e.type==='text');input.value=tags;input.oninput();
+    const before=performanceCounts();await button('Save card settings').onclick();return [before,performanceCounts()];
+  };
+  let [beforeTag,afterTag]=await tagCard('unrelated');
+  assert.deepEqual(reviewLog().at(-1).changes,{tags:['unrelated']});
+  assert.equal(afterTag.schedulingBuilds,beforeTag.schedulingBuilds,'a tag outside every deck filter updates in place');
+  assert.equal(afterTag.settingsUpdates,beforeTag.settingsUpdates+1);
+  [beforeTag,afterTag]=await tagCard('focus');
+  assert.equal(afterTag.schedulingBuilds,beforeTag.schedulingBuilds+1,'a tag that changes deck membership rebuilds the index');
+  assert.equal(afterTag.settingsUpdates,beforeTag.settingsUpdates,'the rebuild replaces the in-place update');
+  button('Decks').onclick();
+  for(let i=0;i<100&&!root.querySelectorAll('button').some(b=>b.attr['aria-label']==='Browse cards in Focus');i++)await tick();
+  root.querySelectorAll('button').find(b=>b.attr['aria-label']==='Browse cards in Focus').onclick({preventDefault(){}});
+  for(let i=0;i<100&&!root.querySelectorAll('div').some(e=>/^\d+ matching cards$/.test(e.textContent));i++)await tick();
+  assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='1 matching cards'),'the newly tagged card joins the tag-filtered deck');
   cleanups.forEach(f=>f());
 });
 
