@@ -511,6 +511,36 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.deepEqual(JSON.parse(files.get('srs/config/decks.json').text).decks['vocabulary-practice'].filter,{paths:['vocab.csv']});
   assert.equal(files.has('srs/study.json'),false,'UI saves never recreate the legacy combined configuration');
   assert.ok(root.querySelectorAll('summary').some(e=>e.attr['aria-label']==='Vocabulary practice'),root.querySelectorAll('div').map(e=>e.textContent).join(' | '));
+  const reviewVocabulary=async()=>{
+    const deck=()=>root.querySelectorAll('button').find(b=>b.attr['aria-label']==='Review Vocabulary practice');
+    button('Decks').onclick();for(let i=0;i<100&&!deck();i++)await tick();
+    deck().onclick({preventDefault(){}});for(let i=0;i<100&&!button('Suspend');i++)await tick();
+  };
+  // Card settings opens the editor at once; review statistics fill in afterwards.
+  await reviewVocabulary();
+  button('Card settings').onclick();
+  for(let i=0;i<100&&!button('Save card settings');i++)await tick();
+  assert.ok(button('Save card settings'));
+  const statsReady=()=>root.querySelectorAll('span').some(e=>/^Review statistics: last 30/.test(e.textContent));
+  for(let i=0;i<100&&!statsReady();i++)await tick();
+  assert.ok(statsReady(),'statistics arrive in the background');
+  // Suspending from the review screen stays in the session and can be undone.
+  await reviewVocabulary();
+  const reviewLog=()=>[...files.values()].filter(f=>f.path.endsWith('.jsonl')).flatMap(f=>f.text.trim().split('\n')).filter(Boolean).map(JSON.parse);
+  const beforeSuspend=reviewLog().length;
+  await button('Suspend').onclick();
+  let settingsEvent=reviewLog().at(-1);
+  assert.equal(reviewLog().length,beforeSuspend+1);
+  assert.equal(settingsEvent.kind,'card_settings');assert.deepEqual(settingsEvent.changes,{suspended:true});
+  const suspendedId=settingsEvent.card_id;
+  assert.ok(root.querySelectorAll('span').some(e=>e.textContent==='Card suspended'));
+  assert.ok(!button('Save card settings'),'suspending stays on the review screen');
+  await button('Undo').onclick();
+  settingsEvent=reviewLog().at(-1);
+  assert.equal(reviewLog().length,beforeSuspend+2);
+  assert.equal(settingsEvent.card_id,suspendedId);assert.deepEqual(settingsEvent.changes,{suspended:null},'undo restores the imported default');
+  assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='Suspension undone.'));
+  assert.ok(!root.querySelectorAll('span').some(e=>e.textContent==='Card suspended'));
   cleanups.forEach(f=>f());
 });
 
@@ -1326,6 +1356,25 @@ test('analytics separates recall from learning, excludes snapshots/manual change
   assert.deepEqual(report.cards.get('card-1'),{attempts:1,again:0,duration:700,recallAttempts:1,recalled:1});
   assert.equal(report.weekCards.get(0).size,2);
   assert.equal(report.daily.size,2);
+});
+test('analytics reports stay current as answers are added and undone',()=>{
+  const report=SRS.reviewAnalytics(now,30,timing);
+  const first={...answer(),id:'first',was_review:true,was_new:false,rating:1,duration_ms:1000};
+  report.visit(first);report.visit(first);
+  assert.equal(report.cards.get('card-0').attempts,1,'an event is counted once');
+  const later={...answer(),id:'later',was_review:true,was_new:false,rating:3,duration_ms:500,review_time_ms:now+60000};
+  report.visit(later);
+  assert.equal(report.cards.get('card-0').attempts,1,'a scan ignores events after its clock');
+  report.add(later,now+60000);
+  assert.deepEqual(report.cards.get('card-0'),{attempts:2,again:1,duration:1500,recallAttempts:2,recalled:1});
+  report.add({...answer(),id:'tomorrow',review_time_ms:now+2*86400000},now+2*86400000);
+  assert.equal(report.cards.get('card-0').attempts,2,'events after the report day wait for a new report');
+  report.remove(later);report.remove(later);
+  assert.deepEqual(report.cards.get('card-0'),{attempts:1,again:1,duration:1000,recallAttempts:1,recalled:0});
+  assert.ok(report.weekCards.get(0).has('card-0'),'the card keeps its remaining attempt this week');
+  report.remove(first);
+  assert.equal(report.cards.size,0);assert.equal(report.daily.size,0);assert.equal(report.weekCards.size,0);
+  report.add(first);assert.equal(report.cards.get('card-0').attempts,1,'a removed event can be added again');
 });
 test('analytics scans deduplicated imported and local attempts, and history excludes state snapshots',async()=>{
   const index=await SRS.ReviewIndex.open('analytics-index','import',timing,indexedDB),known=new Set(['card-0']);

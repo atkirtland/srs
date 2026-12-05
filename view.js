@@ -3053,18 +3053,34 @@ function reviewObservation(event){
   return (event.kind==="answer" || event.kind==="historical_review" && [0,1,2].includes(event.review_type)) &&
     [1,2,3,4].includes(event.rating) && Number.isFinite(event.review_time_ms);
 }
+// Events are counted once by id, so a report built by a full scan can be kept current
+// with `add` (answers saved later the same study day) and `remove` (undone answers).
+// weekCards maps week -> card id -> attempt count; `.has(id)` and `.size` read as a set.
 function reviewAnalytics(now,days,timing){
-  const cards=new Map(), daily=new Map(), weekCards=new Map(), today=dayNumber(now,timing), start=today-days+1;
-  return {cards,daily,weekCards,visit(event){
-    if(!reviewObservation(event)||event.review_time_ms>now||event.review_time_ms<now-(days+2)*86400000)return;
-    const day=dayNumber(event.review_time_ms,timing);if(day<start)return;
-    const week=Math.floor((today-day)/7);if(!weekCards.has(week))weekCards.set(week,new Set());weekCards.get(week).add(event.card_id);
-    const metric=map=>{let m=map.get(map===cards?event.card_id:day);if(!m){m={attempts:0,again:0,duration:0,recallAttempts:0,recalled:0};map.set(map===cards?event.card_id:day,m);}return m;};
-    for(const m of [metric(cards),metric(daily)]){
-      m.attempts++;m.again+=event.rating===1?1:0;m.duration+=Math.max(0,Number(event.duration_ms)||0);
-      if(event.kind==="historical_review"?event.review_type===1:event.was_review===true){m.recallAttempts++;m.recalled+=event.rating>1?1:0;}
+  const cards=new Map(), daily=new Map(), weekCards=new Map(), ids=new Set(), today=dayNumber(now,timing), start=today-days+1;
+  let limit=now;
+  const apply=(event,sign)=>{
+    const day=dayNumber(event.review_time_ms,timing),week=Math.floor((today-day)/7);
+    if(!weekCards.has(week))weekCards.set(week,new Map());
+    const weekly=weekCards.get(week),count=(weekly.get(event.card_id)||0)+sign;
+    if(count>0)weekly.set(event.card_id,count);else weekly.delete(event.card_id);
+    if(!weekly.size)weekCards.delete(week);
+    for(const [map,key] of [[cards,event.card_id],[daily,day]]){
+      let m=map.get(key);if(!m){m={attempts:0,again:0,duration:0,recallAttempts:0,recalled:0};map.set(key,m);}
+      m.attempts+=sign;m.again+=event.rating===1?sign:0;m.duration+=sign*Math.max(0,Number(event.duration_ms)||0);
+      if(event.kind==="historical_review"?event.review_type===1:event.was_review===true){m.recallAttempts+=sign;m.recalled+=event.rating>1?sign:0;}
+      if(m.attempts<=0)map.delete(key);
     }
-  }};
+  };
+  const visit=event=>{
+    if(!reviewObservation(event)||event.review_time_ms>limit||event.review_time_ms<now-(days+2)*86400000)return;
+    const day=dayNumber(event.review_time_ms,timing);
+    if(day<start||day>today||ids.has(event.id))return;
+    ids.add(event.id);apply(event,1);
+  };
+  return {cards,daily,weekCards,visit,
+    add(event,at=Date.now()){limit=Math.max(limit,at);visit(event);},
+    remove(event){if(ids.delete(event.id))apply(event,-1);}};
 }
 // One unowned runtime per vault/root, kept only for this app session. Ownership is
 // transferred on reopen so two reviewer views never mutate the same indexes.
@@ -4265,10 +4281,10 @@ function maintenanceFileChoices(rules,io){
       const changes=[],files=logFiles();
       const result=await index.sync(files,async f=>{const t=await store.read(f.path);if(t===null)throw Error(`Log disappeared: ${f.path}`);return t;},knownCardIds,{
         force, shouldStop:()=>disposed, readSchedulerConfig:id=>store.read(`${dataRoot}/scheduler-configs/${id}.json`),
-        onEvents:snapshotCache?batch=>changes.push(...batch):undefined,
+        onEvents:batch=>changes.push(...batch),
         progress:n=>{if(!disposed && n>=500)notice.textContent=`Indexing reviews: ${n.toLocaleString()}…`;}
       });
-      if(result.parsed||result.rebuilt)analytics=null;
+      if(result.rebuilt)invalidateAnalytics();else recordAnalytics(changes);
       for(const path of force)dirty.delete(path);
       for(const f of files)if(f.stat)indexedStats.set(f.path,`${f.stat.mtime}:${f.stat.size}`);
       if(snapshotCache){
@@ -4514,14 +4530,27 @@ function maintenanceFileChoices(rules,io){
       collapse.onclick=()=>{expandedDecks.clear();deckQuery="";search.value="";render();};
       render();showErrors(available);
     }
-    let analytics=null, analyticsDays=30, managerMetric="all", managerSort="again", analyticsSnapshot=null;
-    async function loadAnalytics(){
-      if(analytics&&analyticsSnapshot===snapshotCache&&analytics.days===analyticsDays&&analytics.day===dayNumber(Date.now(),manifest.timing))return;
-      const result=reviewAnalytics(Date.now(),analyticsDays,manifest.timing);
-      notice.textContent="Analyzing review history…";
-      await index.scanReviews(result.visit);
-      analytics={...result,days:analyticsDays,day:dayNumber(Date.now(),manifest.timing)};analyticsSnapshot=snapshotCache;
-      notice.textContent="";
+    // One full scan per period and study day. Answers and undos saved by this view update
+    // the report in place (see syncIndex and forgetAnswer); only a rebuilt index rescans.
+    let analytics=null, analyticsLoad=null, analyticsGeneration=0, analyticsDays=30, managerMetric="all", managerSort="again";
+    const analyticsCurrent=()=>analytics&&analytics.days===analyticsDays&&analytics.day===dayNumber(Date.now(),manifest.timing)?analytics:null;
+    function invalidateAnalytics(){analytics=null;analyticsLoad=null;analyticsGeneration++;}
+    function recordAnalytics(events){for(const event of events){analytics?.add(event);analyticsLoad?.result.add(event);}}
+    function loadAnalytics({quiet=false}={}){
+      if(analyticsCurrent())return Promise.resolve(analytics);
+      const day=dayNumber(Date.now(),manifest.timing);
+      if(analyticsLoad?.days===analyticsDays&&analyticsLoad.day===day)return analyticsLoad.promise;
+      const generation=++analyticsGeneration;
+      const result=Object.assign(reviewAnalytics(Date.now(),analyticsDays,manifest.timing),{days:analyticsDays,day});
+      if(!quiet)notice.textContent="Analyzing review history…";
+      const promise=index.scanReviews(result.visit).then(()=>{
+        if(!quiet&&notice.textContent==="Analyzing review history…")notice.textContent="";
+        // A rebuilt index or an undo during the scan makes this result unreliable.
+        if(generation!==analyticsGeneration)return loadAnalytics({quiet});
+        analytics=result;analyticsLoad=null;return result;
+      },error=>{if(generation===analyticsGeneration)analyticsLoad=null;throw error;});
+      analyticsLoad={days:analyticsDays,day,result,promise};
+      return promise;
     }
     function openAnalyzedCards(metric="all"){
       panel="";managing=true;managerMetric=metric;managerSort=metric==="time"?"duration":"again";
@@ -4531,7 +4560,7 @@ function maintenanceFileChoices(rules,io){
       homepage.createEl("h2",{text:"Review analytics"});
       const period=homepage.createEl("select",{attr:{"aria-label":"Analytics period"}});
       for(const days of [30,90,365])period.createEl("option",{value:String(days),text:`Last ${days} study days`});
-      period.value=String(analyticsDays);period.onchange=()=>{analyticsDays=Number(period.value);analytics=null;guardedDraw();};
+      period.value=String(analyticsDays);period.onchange=()=>{analyticsDays=Number(period.value);invalidateAnalytics();guardedDraw();};
       homepage.createEl("p",{text:"Includes imported Anki and local attempts. Recall measures scheduled review attempts (Hard, Good, or Easy count as recalled); learning attempts count toward time and failures. Manual scheduling entries are excluded.",cls:"srs-muted"});
       const total=[...analytics.cards.values()].reduce((a,m)=>{for(const k of Object.keys(a))a[k]+=m[k];return a;},{attempts:0,again:0,duration:0,recallAttempts:0,recalled:0});
       homepage.createEl("p",{text:`${total.attempts.toLocaleString()} attempts · ${Math.round(total.duration/60000)} minutes · ${total.recallAttempts?(100*total.recalled/total.recallAttempts).toFixed(1)+"% review recall":"No scheduled review attempts"}`});
@@ -4568,7 +4597,12 @@ function maintenanceFileChoices(rules,io){
       const sort=filters.createEl("select",{attr:{"aria-label":"Sort cards"}});
       for(const [value,text] of [["again","Most Again answers"],["duration","Most time spent"],["attempts","Most attempts"],["lapses","Most lifetime lapses"],["name","Card name"]])sort.createEl("option",{value,text});
       sort.value=managerSort;
-      filters.createEl("span",{text:`Review statistics: last ${analyticsDays} study days`,cls:"srs-muted"});
+      // Statistics load in the background so the editor opens at once (e.g. from Card settings).
+      let report=analyticsCurrent(),reportError=null,editorStats=null;
+      const statsStatus=filters.createEl("span",{cls:"srs-muted"});
+      const showStatsStatus=()=>{statsStatus.textContent=reportError?`Review statistics unavailable: ${reportError.message}`:
+        report?`Review statistics: last ${analyticsDays} study days`:`Loading review statistics for the last ${analyticsDays} study days…`;};
+      showStatsStatus();
       const summary=homepage.createDiv({cls:"srs-card-summary",attr:{role:"status","aria-live":"polite"}});
       const browser=homepage.createDiv({cls:"srs-card-browser"});
       const list=browser.createDiv({cls:"srs-card-list"}), editor=browser.createDiv({cls:"srs-card-editor"});
@@ -4600,8 +4634,10 @@ function maintenanceFileChoices(rules,io){
         metadata.createEl("p",{text:`Card ID: ${card.id}`});
         if(card.source?.path)editor.createEl("a",{text:"Open source"}).onclick=()=>api.workspace.openLinkText(card.source.path,"","tab");
         if(card.content_error)editor.createEl("p",{text:card.content_error,cls:"srs-errors"});
-        const stats=analytics.cards.get(card.id);
-        editor.createEl("p",{text:`${stats?.attempts||0} attempts · ${stats?.again||0} Again · ${((stats?.duration||0)/60000).toFixed(1)} min in period · ${states.get(card.id)?.state?.lapses||0} lifetime lapses`});
+        const statsLine=editor.createEl("p");
+        editorStats=()=>{const stats=report?.cards.get(card.id),lapses=`${states.get(card.id)?.state?.lapses||0} lifetime lapses`;
+          statsLine.textContent=report?`${stats?.attempts||0} attempts · ${stats?.again||0} Again · ${((stats?.duration||0)/60000).toFixed(1)} min in period · ${lapses}`:lapses;};
+        editorStats();
         const history=editor.createEl("details");history.createEl("summary",{text:"Review history"});
         let historyLoaded=false;history.ontoggle=async()=>{if(!history.open||historyLoaded)return;historyLoaded=true;
           try{const events=await index.reviewsFor(card.id);history.createEl("p",{text:`${events.length} attempts (latest 100 shown)`});
@@ -4639,21 +4675,21 @@ function maintenanceFileChoices(rules,io){
         const terms=managerQuery.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
         const deckName=manifest.scheduling?.decks[managerDeck]?.name;
         const selectedMetric=card=>{
-          const m=analytics.cards.get(card.id);
-          if(managerMetric==="all")return true;if(!m)return false;
+          if(managerMetric==="all")return true;
+          const m=report?.cards.get(card.id);if(!m)return false;
           if(managerMetric==="reviewed")return true;if(managerMetric==="difficult")return m.again>=3;if(managerMetric==="time")return m.duration>0;
           if(managerMetric.startsWith("source:"))return (card.source_id||card.group||card.anki_notetype||"Other")===managerMetric.slice(7);
           if(managerMetric.startsWith("fail:")){const [,min,max]=managerMetric.split(":");return m.again>=Number(min)&&m.again<=Number(max);}
-          if(managerMetric.startsWith("week:"))return analytics.weekCards?.get(Number(managerMetric.slice(5)))?.has(card.id)||false;
+          if(managerMetric.startsWith("week:"))return report.weekCards.get(Number(managerMetric.slice(5)))?.has(card.id)||false;
           return false;
         };
         const matches=entries.filter(({card,text})=>selectedMetric(card)&&!card.retired && terms.every(term=>text.includes(term)) &&
           (managerStatus==="all" || (managerStatus==="errors" ? Boolean(card.content_error) : cardSuspended(card,states.get(card.id))===(managerStatus==="suspended"))) &&
           (studyConfig ? !managerDeck || deckMatches(card,managerDeck) : !deckName || manifest.scheduling.decks[card.deck_id]?.name===deckName || manifest.scheduling.decks[card.deck_id]?.name.startsWith(deckName+"::")));
         matches.sort((a,b)=>managerSort==="name"?label(a.card).localeCompare(label(b.card)):
-          ((managerSort==="lapses"?states.get(b.card.id)?.state?.lapses:analytics.cards.get(b.card.id)?.[managerSort])||0)-((managerSort==="lapses"?states.get(a.card.id)?.state?.lapses:analytics.cards.get(a.card.id)?.[managerSort])||0)||a.card.id.localeCompare(b.card.id));
-        summary.textContent=`${matches.length.toLocaleString()} matching cards`;
-        if(!matches.length)list.createEl("p",{text:"No cards match these filters. Try a different search or deck.",cls:"srs-empty"});
+          ((managerSort==="lapses"?states.get(b.card.id)?.state?.lapses:report?.cards.get(b.card.id)?.[managerSort])||0)-((managerSort==="lapses"?states.get(a.card.id)?.state?.lapses:report?.cards.get(a.card.id)?.[managerSort])||0)||a.card.id.localeCompare(b.card.id));
+        summary.textContent=!report&&managerMetric!=="all"?"Loading review statistics…":`${matches.length.toLocaleString()} matching cards`;
+        if(!matches.length&&(report||managerMetric==="all"))list.createEl("p",{text:"No cards match these filters. Try a different search or deck.",cls:"srs-empty"});
         let offset=0, more;
         const page=()=>{
           if(more)more.remove();
@@ -4661,8 +4697,8 @@ function maintenanceFileChoices(rules,io){
             const row=list.createDiv({cls:"srs-card-row"});
             const button=row.createEl("button",{text:label(card),attr:{"aria-label":`Edit ${label(card)}`,"aria-pressed":String(editedCardId===card.id)}});
             rowButtons.set(card.id,button);button.onclick=()=>edit(card);
-            const stats=analytics.cards.get(card.id);
-            row.createEl("small",{text:`${stats?.attempts||0} attempts · ${stats?.again||0} Again · ${((stats?.duration||0)/60000).toFixed(1)} min`});
+            const stats=report?.cards.get(card.id);
+            if(report)row.createEl("small",{text:`${stats?.attempts||0} attempts · ${stats?.again||0} Again · ${((stats?.duration||0)/60000).toFixed(1)} min`});
             if(card.content_error)row.createEl("small",{text:"Content error",cls:"srs-error-badge"});
             row.createEl("span",{text:`${cardSuspended(card,states.get(card.id))?"Suspended":"Active"} · ${card.template_key||card.anki_ordinal} · ${manifest.scheduling?.decks[card.deck_id]?.name||""}${card.card_settings?.tags?.length?" · "+card.card_settings.tags.join(", "):""}`});
           }
@@ -4676,6 +4712,10 @@ function maintenanceFileChoices(rules,io){
       deck.onchange=()=>{managerDeck=deck.value;renderList();};
       renderList();
       const selected=available.find(card=>card.id===editedCardId);if(selected)edit(selected);
+      if(!report)loadAnalytics({quiet:true}).then(loaded=>{
+        if(!list.isConnected)return;
+        report=loaded;showStatsStatus();renderList();editorStats?.();
+      },error=>{if(list.isConnected){reportError=error;showStatsStatus();}});
     }
     let sourceSearchQuery="";const expandedSources=new Set();
     function showConfiguration(section){
@@ -4824,23 +4864,53 @@ function maintenanceFileChoices(rules,io){
       };
       form.createEl("button",{text:"Discard deck changes"}).onclick=()=>{managerDirty=false;panel="";guardedDraw();};
     }
+    function writeCardSettings(card,changes) {
+      return withStoreLock(identity,async()=>{
+        if((await json(`${dataRoot}/manifest.json`)).revision!==manifest.revision)throw Error("Catalog changed; reopen the view");
+        await syncIndex();
+        const event={format_version:2,kind:"card_settings",id:crypto.randomUUID(),device_id:deviceId,card_id:card.id,time_ms:Date.now(),changes};
+        validateEvent(event,manifest.import_id);
+        const logPath=await appendReview(store,`${dataRoot}/reviews`,event);
+        reviewFileMap().set(logPath,api.vault.getAbstractFileByPath(logPath));
+        dirty.add(logPath);await syncIndex();
+      });
+    }
     async function saveCardSettings(card,changes) {
       if(busy)return;
       if(!Object.keys(changes).length){managerDirty=false;notice.textContent="No settings changed.";return;}
       busy=true;homepage.querySelectorAll("button").forEach(button=>button.disabled=true);
       try {
-        await withStoreLock(identity,async()=>{
-          if((await json(`${dataRoot}/manifest.json`)).revision!==manifest.revision)throw Error("Catalog changed; reopen the view");
-          await syncIndex();
-          const event={format_version:2,kind:"card_settings",id:crypto.randomUUID(),device_id:deviceId,card_id:card.id,time_ms:Date.now(),changes};
-          validateEvent(event,manifest.import_id);
-          const logPath=await appendReview(store,`${dataRoot}/reviews`,event);
-          reviewFileMap().set(logPath,api.vault.getAbstractFileByPath(logPath));
-          dirty.add(logPath);await syncIndex();
-        });
+        await writeCardSettings(card,changes);
         managerDirty=false;await draw();notice.textContent="Card settings saved.";
       }catch(e){message(e);homepage.querySelectorAll("button").forEach(button=>button.disabled=false);}
       finally{busy=false;if(pending && !managerDirty){pending=false;scheduleRefresh();}}
+    }
+    // Suspending from the review screen keeps the session going; Undo restores the
+    // card's previous explicit setting (null returns it to the imported default).
+    let lastSuspension=null;
+    async function suspendFromReview(card) {
+      // Like Undo, a tap during the redraw after an answer waits rather than vanishing.
+      if(!await whenIdle()||shown!==card)return;
+      busy=true;actions.querySelectorAll("button").forEach(b=>b.disabled=true);secondaryActions.querySelectorAll("button").forEach(b=>b.disabled=true);
+      try {
+        const previous=card.card_settings?.suspended??null;
+        await writeCardSettings(card,{suspended:true});
+        lastSuspension={card,previous,deck:selectedDeck,group:activeGroup};
+        await draw();
+      }catch(e){clearCard();message(e);notice.textContent+=" — review paused. Refresh to retry.";}
+      finally{busy=false;if(pending){pending=false;scheduleRefresh();}}
+    }
+    async function undoSuspension() {
+      const target=lastSuspension;
+      if(!target||!await whenIdle()||lastSuspension!==target)return;
+      busy=true;
+      try {
+        await writeCardSettings(target.card,{suspended:target.previous});
+        lastSuspension=null;selectedDeck=target.deck;activeGroup=target.group;select.value=activeGroup;
+        panel="";managing=false;reviewing=true;
+        await draw();notice.textContent="Suspension undone.";
+      }catch(e){message(e);}
+      finally{busy=false;if(pending){pending=false;scheduleRefresh();}}
     }
     async function draw(){
       const epoch=sessionCache.epoch;readyEpoch=-1;
@@ -4852,7 +4922,11 @@ function maintenanceFileChoices(rules,io){
       clearCard();counts.empty();notice.textContent="";
       host.setAttribute("data-reviewing",String(reviewing&&!managing&&!panel));
       answerFeedback.empty();
-      if(reviewing&&!managing&&!panel&&undoReview()){
+      if(!(reviewing&&!managing&&!panel))lastSuspension=null;
+      if(lastSuspension){
+        answerFeedback.createEl("span",{text:"Card suspended"});
+        answerFeedback.createEl("button",{text:"Undo"}).onclick=undoSuspension;
+      }else if(reviewing&&!managing&&!panel&&undoReview()){
         const last=undoReview(),label=["Again","Hard","Good","Easy"][last.event.rating-1];
         answerFeedback.createEl("span",{text:`Saved: ${label}`,attr:{"data-rating":String(last.event.rating)}});
         answerFeedback.createEl("button",{text:"Undo"}).onclick=()=>undoButton.onclick();
@@ -4919,7 +4993,7 @@ function maintenanceFileChoices(rules,io){
       if(manifest.scheduling&&!schedulingIndex){counters.schedulingBuilds++;schedulingIndex=await measure("Scheduling index",()=>new SchedulingIndex(available,states,manifest,snapshot.activity,clockNow,studyConfig?membershipCache:null));for(const id of skipped)schedulingIndex.bury(id);}
       nextWake=schedulingIndex?.nextWake??Infinity;
       timeKey=String(schedulingIndex?.today??today);
-      if(panel==="analytics"||managing)await loadAnalytics();
+      if(panel==="analytics")await loadAnalytics();
       if(panel==="analytics"){showAnalytics(available);return;}
       if(panel){showConfiguration(panel);return;}
       if(managing){await showCardManager(available);return;}
@@ -4948,6 +5022,7 @@ function maintenanceFileChoices(rules,io){
       cardName.textContent=card.template?.name||`${card.anki_notetype||card.group||"Card"} · Card ${(card.anki_ordinal??0)+1}`;
       const skip=()=>{skipped.add(card.id);schedulingIndex?.bury(card.id);guardedDraw();};
       secondaryActions.createEl("button",{text:"Bury"}).onclick=skip;
+      secondaryActions.createEl("button",{text:"Suspend",attr:{title:"Suspend this card until you unsuspend it in Cards"}}).onclick=()=>suspendFromReview(card);
       cardMenu.hidden=false;
       source.createEl("button",{text:"Card settings"}).onclick=()=>{cardMenu.open=false;openCardSettings(card);};
       if(card.source?.path)source.createEl("button",{text:"Open source"}).onclick=()=>{cardMenu.open=false;api.workspace.openLinkText(card.source.path,"","tab");};
@@ -5000,7 +5075,7 @@ function maintenanceFileChoices(rules,io){
           validateEvent(event,manifest.import_id);
           const logPath=await appendReview(store,`${dataRoot}/reviews`,event);
           undoStack.push({event,path:logPath,deck:selectedDeck,group:activeGroup,priorLatest,previousState});
-          if(undoStack.length>UNDO_LIMIT)undoStack.shift();undoButton.disabled=false;
+          if(undoStack.length>UNDO_LIMIT)undoStack.shift();undoButton.disabled=false;lastSuspension=null;
           reviewFileMap().set(logPath,api.vault.getAbstractFileByPath(logPath));
           dirty.add(logPath);await syncIndex();return null;
         });
@@ -5030,7 +5105,7 @@ function maintenanceFileChoices(rules,io){
       runtimeDirty=saved.runtimeDirty;catalogDirty=saved.catalogDirty;indexDirty=true;
       for(const path of saved.dirty)dirty.add(path);
       for(const [path,note] of saved.sourceFiles)cache.set(path,note);
-      schedulingIndex.clearBuried();counters.sessionRestores++;
+      schedulingIndex.clearBuried();invalidateAnalytics();counters.sessionRestores++;
       for(const path of changes)markChanged([path]);
     }
     async function guardedDraw(){if(disposed)return;if(checking || busy || managerDirty){pending=true;return;}busy=true;try{await draw();}catch(e){clearCard();message(e);}finally{busy=false;if(pending){pending=false;scheduleRefresh();}}}
@@ -5039,7 +5114,10 @@ function maintenanceFileChoices(rules,io){
     // Remove an undone answer from the in-memory snapshot. The answer was the card's
     // latest event, so its previous state is either `latest` or the state before it.
     function forgetAnswer(target,latest){
-      const id=target.event.card_id;analytics=null;
+      const id=target.event.card_id;
+      analytics?.remove(target.event);
+      // A scan still in flight may visit the retracted answer after this point.
+      if(analyticsLoad){analyticsLoad=null;analyticsGeneration++;}
       if(!snapshotCache)return;
       if(latest)snapshotCache.latest.set(id,latest);else snapshotCache.latest.delete(id);
       snapshotCache.activity=snapshotCache.activity.filter(event=>event.id!==target.event.id);

@@ -15,7 +15,8 @@ await dv.view("srs", { root: "srs" });
 ````
 
 Use your folder name for both paths. Select a deck to study.
-**Bury** skips a card for the session; **Undo review** reverses the latest answer
+**Bury** skips a card for the session; **Suspend** removes it from review until
+unsuspended in **Cards** (Undo appears right after); **Undo review** reverses the latest answer
 when it is still the card's latest state and the last event in that device's log.
 **Cards** provides search, previews, suspension, tags, and review history.
 **Analytics** shows recall, time spent, and repeated Again answers.

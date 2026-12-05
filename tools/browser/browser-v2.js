@@ -392,16 +392,32 @@ function reviewObservation(event){
   return (event.kind==="answer" || event.kind==="historical_review" && [0,1,2].includes(event.review_type)) &&
     [1,2,3,4].includes(event.rating) && Number.isFinite(event.review_time_ms);
 }
+// Events are counted once by id, so a report built by a full scan can be kept current
+// with `add` (answers saved later the same study day) and `remove` (undone answers).
+// weekCards maps week -> card id -> attempt count; `.has(id)` and `.size` read as a set.
 function reviewAnalytics(now,days,timing){
-  const cards=new Map(), daily=new Map(), weekCards=new Map(), today=dayNumber(now,timing), start=today-days+1;
-  return {cards,daily,weekCards,visit(event){
-    if(!reviewObservation(event)||event.review_time_ms>now||event.review_time_ms<now-(days+2)*86400000)return;
-    const day=dayNumber(event.review_time_ms,timing);if(day<start)return;
-    const week=Math.floor((today-day)/7);if(!weekCards.has(week))weekCards.set(week,new Set());weekCards.get(week).add(event.card_id);
-    const metric=map=>{let m=map.get(map===cards?event.card_id:day);if(!m){m={attempts:0,again:0,duration:0,recallAttempts:0,recalled:0};map.set(map===cards?event.card_id:day,m);}return m;};
-    for(const m of [metric(cards),metric(daily)]){
-      m.attempts++;m.again+=event.rating===1?1:0;m.duration+=Math.max(0,Number(event.duration_ms)||0);
-      if(event.kind==="historical_review"?event.review_type===1:event.was_review===true){m.recallAttempts++;m.recalled+=event.rating>1?1:0;}
+  const cards=new Map(), daily=new Map(), weekCards=new Map(), ids=new Set(), today=dayNumber(now,timing), start=today-days+1;
+  let limit=now;
+  const apply=(event,sign)=>{
+    const day=dayNumber(event.review_time_ms,timing),week=Math.floor((today-day)/7);
+    if(!weekCards.has(week))weekCards.set(week,new Map());
+    const weekly=weekCards.get(week),count=(weekly.get(event.card_id)||0)+sign;
+    if(count>0)weekly.set(event.card_id,count);else weekly.delete(event.card_id);
+    if(!weekly.size)weekCards.delete(week);
+    for(const [map,key] of [[cards,event.card_id],[daily,day]]){
+      let m=map.get(key);if(!m){m={attempts:0,again:0,duration:0,recallAttempts:0,recalled:0};map.set(key,m);}
+      m.attempts+=sign;m.again+=event.rating===1?sign:0;m.duration+=sign*Math.max(0,Number(event.duration_ms)||0);
+      if(event.kind==="historical_review"?event.review_type===1:event.was_review===true){m.recallAttempts+=sign;m.recalled+=event.rating>1?sign:0;}
+      if(m.attempts<=0)map.delete(key);
     }
-  }};
+  };
+  const visit=event=>{
+    if(!reviewObservation(event)||event.review_time_ms>limit||event.review_time_ms<now-(days+2)*86400000)return;
+    const day=dayNumber(event.review_time_ms,timing);
+    if(day<start||day>today||ids.has(event.id))return;
+    ids.add(event.id);apply(event,1);
+  };
+  return {cards,daily,weekCards,visit,
+    add(event,at=Date.now()){limit=Math.max(limit,at);visit(event);},
+    remove(event){if(ids.delete(event.id))apply(event,-1);}};
 }

@@ -300,7 +300,9 @@ buttons stay fixed and only the card content scrolls.
 Questions and answers render when opened. Content checks run in cancellable
 batches, with results retained until the view closes or dependencies change.
 Unchecked cards still count toward scheduling totals. Analytics scans the review
-index on demand and caches results until reviews, period, or study day change.
+index on demand, once per period and study day; answers and undos in the open view
+update that result in place, and only a rebuilt index or a restored session rescans.
+The card manager renders before the scan and fills in statistics when it finishes.
 Scheduled review attempts determine recall; learning attempts contribute time and
 failures. Manual/rescheduling records and state snapshots are excluded.
 
