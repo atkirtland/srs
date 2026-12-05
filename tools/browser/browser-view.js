@@ -72,7 +72,7 @@
     // so the toolbar and answer buttons stay put and only the card scrolls. Sizing
     // from the container, not the window, keeps the buttons above Obsidian's mobile
     // navigation bar and header.
-    let lockedScroller=null,lockedOverflow="",scrollerObserver=null;
+    let lockedScroller=null,lockedOverflow="",scrollerObserver=null,topGap=0;
     function unlockScroller(){
       if(!lockedScroller)return;
       lockedScroller.style.overflowY=lockedOverflow;scrollerObserver?.disconnect();lockedScroller=null;
@@ -81,7 +81,11 @@
       if(disposed||host.isConnected===false||!host.getBoundingClientRect)return;
       const top=Math.max(0,host.getBoundingClientRect().top);
       host.style?.setProperty("--srs-top",`${top}px`);
-      if(host.getAttribute?.("data-reviewing")!=="true"){unlockScroller();host.style?.removeProperty?.("--srs-height");return;}
+      if(host.getAttribute?.("data-reviewing")!=="true"){
+        unlockScroller();host.style?.removeProperty?.("--srs-height");
+        if(topGap){topGap=0;host.style.marginTop="";}
+        return;
+      }
       const scroller=host.closest?.(".markdown-preview-view, .cm-scroller")||host.closest?.(".view-content");
       if(scroller!==lockedScroller){
         unlockScroller();
@@ -93,19 +97,49 @@
       if(scroller)scroller.style.overflowY="hidden";
       // A hidden tab measures as zero; its observer re-sizes once it is shown.
       const box=host.getBoundingClientRect();if(!box.width&&!box.height)return;
-      let bottom=Infinity;
-      if(scroller){
-        const frame=scroller.getBoundingClientRect();
-        if(frame.height>0){
-          scroller.scrollTop+=host.getBoundingClientRect().top-frame.top;
-          bottom=frame.bottom;
-        }
-      }
-      const viewport=globalThis.visualViewport;
-      bottom=Math.min(bottom,viewport?viewport.offsetTop+viewport.height:(globalThis.innerHeight||Infinity));
-      const height=Math.floor(bottom-host.getBoundingClientRect().top);
+      const band=visibleBand(scroller);
+      if(scroller&&Number.isFinite(band.top))scroller.scrollTop+=host.getBoundingClientRect().top-band.top;
+      // A reviewer at the very top of the note cannot scroll any lower, so it is
+      // pushed below whatever covers the top instead.
+      const natural=host.getBoundingClientRect().top-topGap;
+      topGap=Number.isFinite(band.top)?Math.max(0,Math.ceil(band.top-natural)):0;
+      host.style.marginTop=topGap?`${topGap}px`:"";
+      const height=Math.floor(band.bottom-(natural+topGap));
       if(Number.isFinite(height)&&height>=200)host.style.setProperty("--srs-height",`${height}px`);
       else host.style?.removeProperty?.("--srs-height");
+    }
+    // The part of the screen the reviewer can use. On mobile the note's scroll area
+    // runs under the status bar and camera cutout, and Obsidian's header, bottom bar
+    // and editing toolbar float over it, so each of those is cut off the top or bottom.
+    function visibleBand(scroller){
+      const viewport=globalThis.visualViewport,screenHeight=globalThis.innerHeight||Infinity;
+      let top=viewport?viewport.offsetTop:0,bottom=viewport?viewport.offsetTop+viewport.height:screenHeight;
+      if(scroller){
+        const frame=scroller.getBoundingClientRect();
+        if(frame.height>0){top=Math.max(top,frame.top);bottom=Math.min(bottom,frame.bottom);}
+      }
+      const inset=safeInsets();
+      top=Math.max(top,inset.top);bottom=Math.min(bottom,screenHeight-inset.bottom);
+      const header=host.closest?.(".workspace-leaf-content")?.querySelector?.(".view-header");
+      const bars=[header,...(globalThis.document?.querySelectorAll?.(".mobile-navbar, .mobile-toolbar")||[])];
+      for(const bar of bars){
+        if(!bar?.getBoundingClientRect||host.contains?.(bar))continue;
+        const box=bar.getBoundingClientRect(),style=globalThis.getComputedStyle?.(bar);
+        if(box.width<=0||box.height<=0||box.bottom<=top||box.top>=bottom)continue;
+        if(style&&(style.visibility==="hidden"||style.display==="none"||Number(style.opacity)===0))continue;
+        if((box.top+box.bottom)/2<(top+bottom)/2)top=box.bottom;else bottom=box.top;
+      }
+      return {top:top+4,bottom:bottom-4};
+    }
+    // Reads the phone's camera-cutout and gesture-bar insets, which only CSS exposes.
+    let insetProbe=null;
+    function safeInsets(){
+      const doc=globalThis.document;
+      if(!insetProbe&&doc?.createElement&&doc.body?.appendChild){
+        insetProbe=doc.createElement("div");insetProbe.className="srs-inset-probe";doc.body.appendChild(insetProbe);
+      }
+      const style=insetProbe&&globalThis.getComputedStyle?.(insetProbe);
+      return {top:parseFloat(style?.paddingTop)||0,bottom:parseFloat(style?.paddingBottom)||0};
     }
     const onVisible=()=>{if(globalThis.document?.visibilityState!=="hidden")sizeReviewer();};
     globalThis.addEventListener?.("resize",sizeReviewer);
@@ -115,7 +149,7 @@
     function removeSizeListeners(){
       globalThis.removeEventListener?.("resize",sizeReviewer);globalThis.visualViewport?.removeEventListener("resize",sizeReviewer);
       globalThis.document?.removeEventListener?.("visibilitychange",onVisible);
-      unlockScroller();
+      unlockScroller();insetProbe?.remove?.();insetProbe=null;
     }
     const sessionCache=ReviewerSessionCache.forVault(api.vault,api.metadataCache);
     let readyEpoch=-1;

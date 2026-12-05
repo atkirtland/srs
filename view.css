@@ -97,7 +97,7 @@
 .ankobs-srs[data-reviewing="true"] > .srs-actions {
   flex-shrink: 0;
   margin-top: .5rem;
-  padding: .75rem .5rem max(.75rem, env(safe-area-inset-bottom));
+  padding: .75rem .5rem;
   border-top: 1px solid var(--srs-border);
   background: var(--background-primary);
 }
@@ -125,7 +125,7 @@
   flex-shrink: 0;
   display: flex;
   justify-content: center;
-  padding: 0 .5rem max(.25rem, env(safe-area-inset-bottom));
+  padding: 0 .5rem .25rem;
 }
 .ankobs-srs[data-reviewing="true"] > .srs-actions { padding-bottom: .4rem; }
 .ankobs-srs .srs-front[hidden], .ankobs-srs .srs-front [hidden] { display: none !important; }
@@ -167,4 +167,13 @@
 .ankobs-srs .srs-chart-bar { display: block; background: var(--interactive-accent); height: 100%; }
 @media (max-width: 700px) {
   .ankobs-srs .srs-chart-row { font-size: .85em; grid-template-columns: minmax(5rem, 1fr) minmax(2rem, 1fr) auto; gap: .3rem; }
+}
+
+/* Measured by view.js: the phone's camera-cutout and gesture-bar insets. The review
+   frame is kept inside them, so its own padding does not add them again. */
+.srs-inset-probe {
+  position: fixed; top: 0; left: 0; width: 0; height: 0;
+  visibility: hidden; pointer-events: none;
+  padding-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
 }
