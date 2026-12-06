@@ -6,7 +6,6 @@
 .ankobs-srs .srs-notice:empty { display: none; }
 .ankobs-srs .srs-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; border-bottom: 1px solid var(--srs-border); padding-bottom: .8rem; margin-bottom: 1rem; }
 .ankobs-srs .srs-toolbar button[aria-pressed="true"] { background: var(--interactive-accent); color: var(--text-on-accent); }
-.ankobs-srs .srs-toolbar > select { max-width: 18rem; margin-left: auto; }
 .ankobs-srs .srs-tools { position: relative; }
 .ankobs-srs .srs-card-menu { margin-left: auto; }
 .ankobs-srs .srs-card-menu > div > div { display: grid; gap: .5rem; }
@@ -23,6 +22,9 @@
 .ankobs-srs .srs-counts .srs-active { font-weight: 700; padding: 0 .3em; border-radius: .3em; background: color-mix(in srgb, currentColor 15%, transparent); }
 .ankobs-srs .srs-deck-filters, .ankobs-srs .srs-card-filters { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; }
 .ankobs-srs .srs-deck-filters input, .ankobs-srs .srs-card-filters input { flex: 1 1 18rem; min-width: 0; }
+.ankobs-srs .srs-card-filters .srs-due-range { display: flex; align-items: center; gap: .3rem; }
+.ankobs-srs .srs-card-filters .srs-due-range[hidden] { display: none; }
+.ankobs-srs .srs-card-filters .srs-due-range input { flex: 0 1 auto; }
 .ankobs-srs .srs-deck-list { border: 1px solid var(--srs-border); border-radius: .6rem; overflow: hidden; margin-bottom: 1rem; }
 .ankobs-srs .srs-deck + .srs-deck { border-top: 1px solid var(--srs-border); }
 .ankobs-srs .srs-deck > summary { display: grid; grid-template-columns: minmax(8rem, 1fr) auto auto; gap: .8rem; align-items: center; padding: .7rem; list-style: none; }
@@ -64,7 +66,6 @@
   .ankobs-srs .srs-card-list { max-height: 45vh; }
   .ankobs-srs .srs-deck > summary { grid-template-columns: 1fr; gap: .4rem; }
   .ankobs-srs .srs-deck-counts, .ankobs-srs .srs-deck-actions { padding-left: 1.2rem; }
-  .ankobs-srs .srs-toolbar > select { margin-left: 0; max-width: 100%; }
   .ankobs-srs .srs-subdecks { margin-left: .4rem; padding-left: .4rem; }
 }
 .ankobs-srs .srs-profile { border: 1px solid var(--srs-border); border-radius: .5rem; padding: .8rem; margin: .8rem 0; }
@@ -133,7 +134,6 @@
 @media (max-width: 700px) {
   .ankobs-srs[data-reviewing="true"] .srs-toolbar { gap: .25rem; padding-bottom: .25rem; margin-bottom: .25rem; }
   .ankobs-srs[data-reviewing="true"] .srs-toolbar button { padding-inline: .5rem; }
-  .ankobs-srs[data-reviewing="true"] .srs-toolbar > select { flex: 1; min-width: 0; max-width: 9rem; }
   .ankobs-srs[data-reviewing="true"] .srs-context h2 { font-size: 1rem; margin: .2rem 0; }
   .ankobs-srs[data-reviewing="true"] .srs-counts { font-size: .85em; margin-bottom: .25rem; }
   .ankobs-srs[data-reviewing="true"] .srs-card-name { font-size: 1rem; margin: .25rem 0; }

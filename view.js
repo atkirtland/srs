@@ -3934,7 +3934,6 @@ function maintenanceFileChoices(rules,io){
     const analyticsButton=controls.createEl("button",{text:"Analytics"});
     const profilesButton=controls.createEl("button",{text:"Profiles"});
     const sourcesButton=controls.createEl("button",{text:"Sources"});
-    const select = controls.createEl("select",{attr:{"aria-label":"Template group"}});
     const tools = controls.createEl("details",{cls:"srs-tools"});
     tools.createEl("summary",{text:"Tools"});
     const toolBody = tools.createDiv();
@@ -4098,7 +4097,7 @@ function maintenanceFileChoices(rules,io){
     cancelCheck.onclick=()=>{scanProgress.active=false;scanProgress.save();operation++;checking=false;notice.textContent="Content check cancelled; completed results retained.";};
     function resetQueues(){membershipCache.clear();profileCache.clear();schedulingIndex=null;runtimeCards=null;}
     function deckMatches(card,id){return membershipCache.get(id)?.has(card.id)??studyDeckMatches(card,id,studyConfig,manifest);}
-    function inScope(card,deck=selectedDeck){return !card.retired && (!select.value||card.group===select.value) && (!deck || (studyConfig?deckMatches(card,deck):manifest.scheduling.decks[card.deck_id]?.name===manifest.scheduling.decks[deck]?.name||manifest.scheduling.decks[card.deck_id]?.name.startsWith(manifest.scheduling.decks[deck]?.name+"::")));}
+    function inScope(card,deck=selectedDeck){return !card.retired && (!activeGroup||card.group===activeGroup) && (!deck || (studyConfig?deckMatches(card,deck):manifest.scheduling.decks[card.deck_id]?.name===manifest.scheduling.decks[deck]?.name||manifest.scheduling.decks[card.deck_id]?.name.startsWith(manifest.scheduling.decks[deck]?.name+"::")));}
     async function rendered(card){
       if(contentCache.has(card.id))return {...card,...contentCache.get(card.id),card_settings:card.card_settings};
       counters.renders++;const generation=sourceGeneration,key=configKey;
@@ -4110,7 +4109,7 @@ function maintenanceFileChoices(rules,io){
     }
     async function checkContent(deck=selectedDeck){
       if(checking||busy||managerDirty)return;
-      bindScanProgress();scanProgress.active=true;scanProgress.deck=deck;scanProgress.group=select.value;scanProgress.save();
+      bindScanProgress();scanProgress.active=true;scanProgress.deck=deck;scanProgress.group=activeGroup;scanProgress.save();
       checking=true;const token=++operation;
       try{const all=(await readSources()).filter(c=>inScope(c,deck));
         for(let i=0;i<all.length;i++){
@@ -4137,21 +4136,22 @@ function maintenanceFileChoices(rules,io){
     let rawCards=[], noteBindings=[], studyParts=null;
     let timeKey="", nextWake=Infinity;
     let busy = false, disposed = false, refreshTimer, pending = false, selectedDeck = null;
-    let reviewing = Boolean(input?.group), activeGroup=input?.group||"";
+    let reviewing = Boolean(input?.group);
+    // The template group comes only from the embedding note's `group` input.
+    const activeGroup=input?.group||"";
     const positionKey=`${identity}:position:${input?.group||""}`;
     try {
       const saved=JSON.parse(localStorage.getItem(positionKey)||"null");
       if(saved&&typeof saved.reviewing==="boolean"){
         reviewing=saved.reviewing;
         selectedDeck=typeof saved.deck==="string"?saved.deck:null;
-        activeGroup=typeof saved.group==="string"?saved.group:activeGroup;
       }
     }catch{}
     function savePosition(){
       try{localStorage.setItem(positionKey,JSON.stringify({reviewing,deck:selectedDeck,group:activeGroup}));}catch{}
     }
     let deckQuery="", expandedDecks=new Set(), editingDeckId=null;
-    let managing=false, managerQuery="", managerStatus="all", managerDeck="", editedCardId=null, managerDirty=false;
+    let managing=false, managerQuery="", managerStatus="all", managerDeck="", managerGroup="", managerDue="all", managerDueFrom="", managerDueTo="", editedCardId=null, managerDirty=false;
     let deviceId = input?.device || localStorage.getItem(`${identity}:device-name`);
     if (!["computer","android"].includes(deviceId))deviceId=/Android/i.test(globalThis.navigator?.userAgent||"")?"android":"computer";
     for(const name of ["computer","android"])deviceSelect.createEl("option",{value:name,text:`Device: ${name}`});
@@ -4484,12 +4484,12 @@ function maintenanceFileChoices(rules,io){
       if(n.errors)el.createEl("span",{text:` · ${n.errors} content errors`,cls:"srs-errors"});
     }
     function contentProblems(available) {
-      return [...knownErrors.values()].filter(c=>c.content_error && (!select.value || c.group===select.value) &&
+      return [...knownErrors.values()].filter(c=>c.content_error && (!activeGroup || c.group===activeGroup) &&
         (studyConfig ? !selectedDeck || deckMatches(c,selectedDeck) : !selectedDeck || manifest.scheduling.decks[c.deck_id]?.name===manifest.scheduling.decks[selectedDeck]?.name ||
           manifest.scheduling.decks[c.deck_id]?.name.startsWith(manifest.scheduling.decks[selectedDeck]?.name+"::")));
     }
     function showErrors(available) {
-      const count=schedulingIndex?.counts(selectedDeck,select.value).errors??contentProblems(available).length;
+      const count=schedulingIndex?.counts(selectedDeck,activeGroup).errors??contentProblems(available).length;
       if(!count)return;
       const details=homepage.createEl("details");details.createEl("summary",{text:`Inspect ${count} content errors`});
       let loaded=false;
@@ -4545,7 +4545,7 @@ function maintenanceFileChoices(rules,io){
           const buttons=summary.createDiv({cls:"srs-deck-actions"});
           buttons.createEl("button",{text:"Review",attr:{"aria-label":`Review ${n.name}`}}).onclick=e=>{e.preventDefault();selectedDeck=n.id;reviewing=true;guardedDraw();};
           buttons.createEl("button",{text:"Browse cards",attr:{"aria-label":`Browse cards in ${n.name}`}}).onclick=e=>{
-            e.preventDefault();managerDeck=n.id;managerMetric="all";managerQuery="";managerStatus="all";editedCardId=null;managing=true;guardedDraw();
+            e.preventDefault();managerDeck=n.id;managerMetric="all";managerQuery="";managerStatus="all";managerGroup="";managerDue="all";managerDueFrom="";managerDueTo="";editedCardId=null;managing=true;guardedDraw();
           };
           if(studyConfig)buttons.createEl("button",{text:"Edit",attr:{"aria-label":`Edit deck ${n.name}`}}).onclick=e=>{e.preventDefault();editingDeckId=n.id;panel="deck";guardedDraw();};
           const children=details.createDiv({cls:"srs-subdecks"});build(n.children,children);
@@ -4582,7 +4582,7 @@ function maintenanceFileChoices(rules,io){
     }
     function openAnalyzedCards(metric="all"){
       panel="";managing=true;managerMetric=metric;managerSort=metric==="time"?"duration":"again";
-      managerQuery="";managerStatus="all";managerDeck="";editedCardId=null;guardedDraw();
+      managerQuery="";managerStatus="all";managerGroup="";managerDue="all";managerDueFrom="";managerDueTo="";managerDeck="";editedCardId=null;guardedDraw();
     }
     function showAnalytics(available){
       homepage.createEl("h2",{text:"Review analytics"});
@@ -4619,11 +4619,23 @@ function maintenanceFileChoices(rules,io){
       deck.createEl("option",{value:"",text:"All decks"});
       for(const [id,d] of Object.entries(studyConfig?.decks||manifest.scheduling?.decks||{}).sort(([,a],[,b])=>a.name.localeCompare(b.name)))deck.createEl("option",{value:id,text:d.name});
       deck.value=managerDeck;
+      const group=filters.createEl("select",{attr:{"aria-label":"Template group"}});
+      group.createEl("option",{value:"",text:"All template groups"});
+      for(const name of [...new Set(available.map(c=>c.group).filter(Boolean))].sort())group.createEl("option",{value:name,text:name});
+      group.value=managerGroup;
+      const due=filters.createEl("select",{attr:{"aria-label":"Due date"}});
+      for(const [value,text] of [["all","Any due date"],["overdue","Overdue"],["today","Due today or earlier"],["tomorrow","Due tomorrow"],["week","Due within 7 days"],["month","Due within 30 days"],["new","New (not yet scheduled)"],["range","Due between dates…"]])due.createEl("option",{value,text});
+      due.value=managerDue;
+      const dueRange=filters.createSpan({cls:"srs-due-range"});
+      const dueFrom=dueRange.createEl("input",{type:"date",value:managerDueFrom,attr:{"aria-label":"Due on or after"}});
+      dueRange.createSpan({text:"–"});
+      const dueTo=dueRange.createEl("input",{type:"date",value:managerDueTo,attr:{"aria-label":"Due on or before"}});
+      dueRange.hidden=managerDue!=="range";
       const metric=filters.createEl("select",{attr:{"aria-label":"Review filter"}});
       for(const [value,text] of [["all","All cards"],["reviewed","Reviewed in period"],["difficult","3+ Again answers"],["time","Has recorded review time"],...(!["all","reviewed","difficult","time"].includes(managerMetric)?[[managerMetric,"Chart selection"]]:[])])metric.createEl("option",{value,text});
       metric.value=managerMetric;
       const sort=filters.createEl("select",{attr:{"aria-label":"Sort cards"}});
-      for(const [value,text] of [["again","Most Again answers"],["duration","Most time spent"],["attempts","Most attempts"],["lapses","Most lifetime lapses"],["name","Card name"]])sort.createEl("option",{value,text});
+      for(const [value,text] of [["again","Most Again answers"],["due","Due date (soonest first)"],["duration","Most time spent"],["attempts","Most attempts"],["lapses","Most lifetime lapses"],["name","Card name"]])sort.createEl("option",{value,text});
       sort.value=managerSort;
       // Statistics load in the background so the editor opens at once (e.g. from Card settings).
       let report=analyticsCurrent(),reportError=null,editorStats=null;
@@ -4636,13 +4648,25 @@ function maintenanceFileChoices(rules,io){
       const list=browser.createDiv({cls:"srs-card-list"}), editor=browser.createDiv({cls:"srs-card-editor"});
       const emptyEditor=()=>{editor.empty();editor.createEl("p",{text:"Select a card to preview its question and answer, suspend it, or edit its tags.",cls:"srs-empty"});};
       emptyEditor();
-      const entries=available.map(card=>({card,text:[card.id,card.note_uid,card.anki_notetype,card.template_key,card.source?.path,...(card.source?.candidates||[]),
+      const entries=available.map(card=>({card,text:[card.id,card.note_uid,card.group,card.anki_notetype,card.template_key,card.source?.path,...(card.source?.candidates||[]),
         manifest.scheduling?.decks[card.deck_id]?.name,card.frontText,card.backText,card.content_error,...(card.card_settings?.tags||[])].join(" ").toLocaleLowerCase()}));
       const searchContent=homepage.createEl("button",{text:"Search card content"});
       searchContent.onclick=()=>checkContent(managerDeck);
       const unchecked=available.filter(c=>inScope(c,managerDeck)&&!contentCache.has(c.id)).length;
       if(unchecked)homepage.createEl("p",{text:`${unchecked} unchecked cards; content search and error results are incomplete until you check content.`,cls:"srs-muted"});
       const rowButtons=new Map();
+      // Study day the card is next due, or null for new cards. Day-based reviews keep
+      // Anki's day number; learning and FSRS-scheduled cards carry a timestamp.
+      const dueDay=card=>{
+        const state=states.get(card.id)?.state,q=state?.queue??card.queue;
+        if(q===0)return null;
+        const day=state?.anki_due??card.anki_due;
+        if(day!==undefined&&q!==1&&q!==4)return day;
+        const time=state?.due??card.due_ms;
+        return Number.isFinite(time)?dayNumber(time,manifest.timing):null;
+      };
+      const dateDay=date=>date?Math.round((Date.parse(date)-Date.parse(manifest.timing.day_zero))/86400000):null;
+      const dayDate=day=>new Date(Date.parse(manifest.timing.day_zero)+day*86400000).toISOString().slice(0,10);
       const label=card=>(card.frontText||card.note_uid||card.id).replace(/<[^>]*>/g," ").replace(/\s+/g," ").trim().slice(0,140);
       async function edit(card) {
         const token=operation;editedCardId=card.id;card=await rendered(card);if(disposed||token!==operation||editedCardId!==card.id)return;
@@ -4702,6 +4726,16 @@ function maintenanceFileChoices(rules,io){
         list.empty();rowButtons.clear();
         const terms=managerQuery.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
         const deckName=manifest.scheduling?.decks[managerDeck]?.name;
+        const today=dayNumber(Date.now(),manifest.timing),from=dateDay(managerDueFrom),to=dateDay(managerDueTo);
+        const selectedDue=card=>{
+          if(managerDue==="all")return true;
+          const day=dueDay(card);
+          if(managerDue==="new")return day===null;
+          if(day===null)return false;
+          if(managerDue==="overdue")return day<today;if(managerDue==="today")return day<=today;if(managerDue==="tomorrow")return day===today+1;
+          if(managerDue==="week")return day<=today+7;if(managerDue==="month")return day<=today+30;
+          return (from===null||day>=from)&&(to===null||day<=to);
+        };
         const selectedMetric=card=>{
           if(managerMetric==="all")return true;
           const m=report?.cards.get(card.id);if(!m)return false;
@@ -4711,10 +4745,12 @@ function maintenanceFileChoices(rules,io){
           if(managerMetric.startsWith("week:"))return report.weekCards.get(Number(managerMetric.slice(5)))?.has(card.id)||false;
           return false;
         };
-        const matches=entries.filter(({card,text})=>selectedMetric(card)&&!card.retired && terms.every(term=>text.includes(term)) &&
+        const matches=entries.filter(({card,text})=>selectedMetric(card)&&selectedDue(card)&&!card.retired && (!managerGroup||card.group===managerGroup) && terms.every(term=>text.includes(term)) &&
           (managerStatus==="all" || (managerStatus==="errors" ? Boolean(card.content_error) : cardSuspended(card,states.get(card.id))===(managerStatus==="suspended"))) &&
           (studyConfig ? !managerDeck || deckMatches(card,managerDeck) : !deckName || manifest.scheduling.decks[card.deck_id]?.name===deckName || manifest.scheduling.decks[card.deck_id]?.name.startsWith(deckName+"::")));
+        const dueOrder=card=>dueDay(card)??Infinity;
         matches.sort((a,b)=>managerSort==="name"?label(a.card).localeCompare(label(b.card)):
+          managerSort==="due"?dueOrder(a.card)-dueOrder(b.card)||a.card.id.localeCompare(b.card.id):
           ((managerSort==="lapses"?states.get(b.card.id)?.state?.lapses:report?.cards.get(b.card.id)?.[managerSort])||0)-((managerSort==="lapses"?states.get(a.card.id)?.state?.lapses:report?.cards.get(a.card.id)?.[managerSort])||0)||a.card.id.localeCompare(b.card.id));
         summary.textContent=!report&&managerMetric!=="all"?"Loading review statistics…":`${matches.length.toLocaleString()} matching cards`;
         if(!matches.length&&(report||managerMetric==="all"))list.createEl("p",{text:"No cards match these filters. Try a different search or deck.",cls:"srs-empty"});
@@ -4728,7 +4764,8 @@ function maintenanceFileChoices(rules,io){
             const stats=report?.cards.get(card.id);
             if(report)row.createEl("small",{text:`${stats?.attempts||0} attempts · ${stats?.again||0} Again · ${((stats?.duration||0)/60000).toFixed(1)} min`});
             if(card.content_error)row.createEl("small",{text:"Content error",cls:"srs-error-badge"});
-            row.createEl("span",{text:`${cardSuspended(card,states.get(card.id))?"Suspended":"Active"} · ${card.template_key||card.anki_ordinal} · ${manifest.scheduling?.decks[card.deck_id]?.name||""}${card.card_settings?.tags?.length?" · "+card.card_settings.tags.join(", "):""}`});
+            const day=dueDay(card);
+            row.createEl("span",{text:`${cardSuspended(card,states.get(card.id))?"Suspended":"Active"} · ${day===null?"New":`Due ${dayDate(day)}`} · ${card.group?card.group+"/":""}${card.template_key||card.anki_ordinal} · ${manifest.scheduling?.decks[card.deck_id]?.name||""}${card.card_settings?.tags?.length?" · "+card.card_settings.tags.join(", "):""}`});
           }
           offset+=50;
           if(offset<matches.length){more=list.createEl("button",{text:"Show more cards"});more.onclick=page;}
@@ -4738,6 +4775,10 @@ function maintenanceFileChoices(rules,io){
       metric.onchange=()=>{managerMetric=metric.value;renderList();};sort.onchange=()=>{managerSort=sort.value;renderList();};
       status.onchange=()=>{managerStatus=status.value;renderList();};
       deck.onchange=()=>{managerDeck=deck.value;renderList();};
+      group.onchange=()=>{managerGroup=group.value;renderList();};
+      due.onchange=()=>{managerDue=due.value;dueRange.hidden=managerDue!=="range";renderList();};
+      dueFrom.onchange=()=>{managerDueFrom=dueFrom.value;renderList();};
+      dueTo.onchange=()=>{managerDueTo=dueTo.value;renderList();};
       renderList();
       const selected=available.find(card=>card.id===editedCardId);if(selected)edit(selected);
       if(!report)loadAnalytics({quiet:true}).then(loaded=>{
@@ -4938,7 +4979,7 @@ function maintenanceFileChoices(rules,io){
       busy=true;
       try {
         await writeCardSettings(target.card,{suspended:target.previous});
-        lastSuspension=null;selectedDeck=target.deck;activeGroup=target.group;select.value=activeGroup;
+        lastSuspension=null;selectedDeck=target.deck;
         panel="";managing=false;reviewing=true;
         await draw();notice.textContent="Suspension undone.";
       }catch(e){message(e);}
@@ -5030,13 +5071,13 @@ function maintenanceFileChoices(rules,io){
       if(panel){showConfiguration(panel);return;}
       if(managing){await showCardManager(available);return;}
       if(!reviewing && manifest.scheduling) {
-        const queue={tree:await measure("Deck screen",()=>schedulingIndex.tree(select.value))};
+        const queue={tree:await measure("Deck screen",()=>schedulingIndex.tree(activeGroup))};
         showDecks(queue,available);notice.textContent=`${cards.length.toLocaleString()} cards · ${knownErrors.size.toLocaleString()} known content errors · ${(Math.max(0,schedulingIndex.counts().total-new Set([...contentCache.keys(),...scanProgress.results.keys()]).size)).toLocaleString()} unchecked`;
         return;
       }
-      const queue=await measure("Selected queue",()=>schedulingIndex?schedulingIndex.queue(selectedDeck,select.value):reviewQueueV2(available,states,snapshot.activity,manifest,Date.now(),select.value));
-      context.createEl("h2",{text:studyConfig?.decks[selectedDeck]?.name||manifest.scheduling?.decks[selectedDeck]?.name||select.value||"All decks"});
-      context.createEl("button",{text:"Browse cards"}).onclick=()=>{managerDeck=selectedDeck||"";managerMetric="all";managerQuery="";managerStatus="all";editedCardId=null;managing=true;guardedDraw();};
+      const queue=await measure("Selected queue",()=>schedulingIndex?schedulingIndex.queue(selectedDeck,activeGroup):reviewQueueV2(available,states,snapshot.activity,manifest,Date.now(),activeGroup));
+      context.createEl("h2",{text:studyConfig?.decks[selectedDeck]?.name||manifest.scheduling?.decks[selectedDeck]?.name||activeGroup||"All decks"});
+      context.createEl("button",{text:"Browse cards"}).onclick=()=>{managerDeck=selectedDeck||"";managerMetric="all";managerQuery="";managerStatus="all";managerGroup="";managerDue="all";managerDueFrom="";managerDueTo="";editedCardId=null;managing=true;guardedDraw();};
 
       // Session skips do not change states, event logs, or the displayed counts.
       const renderGeneration=sourceGeneration;
@@ -5044,7 +5085,7 @@ function maintenanceFileChoices(rules,io){
       if(card){card=await measure("Render selected card",()=>rendered(card));const i=runtimePositions.get(card.id);available[i]=card;}
       if(disposed||renderGeneration!==sourceGeneration){pending=true;return;}
       const activeKind=card?schedulingIndex?.kinds.get(card.id)??queueKind(card,states.get(card.id),manifest,Date.now()):null;
-      showCounts(counts,{...queue,errors:schedulingIndex?.counts(selectedDeck,select.value).errors??contentProblems(available).length},activeKind);showErrors(available);
+      showCounts(counts,{...queue,errors:schedulingIndex?.counts(selectedDeck,activeGroup).errors??contentProblems(available).length},activeKind);showErrors(available);
       if(!card){
         front.textContent="No cards ready for review in this session.";
         if(undoReview()){cardHeader.hidden=false;cardMenu.hidden=false;cardName.textContent="Review complete";}
@@ -5187,7 +5228,7 @@ function maintenanceFileChoices(rules,io){
             dirty.delete(target.path);forgetAnswer(target,latest);
           }
         });
-        undoStack.pop();selectedDeck=target.deck;activeGroup=target.group;select.value=activeGroup;
+        undoStack.pop();selectedDeck=target.deck;
         panel="";managing=false;reviewing=true;skipped.delete(target.event.card_id);
         await draw();notice.textContent="Last review undone.";
       }catch(error){
@@ -5227,7 +5268,6 @@ function maintenanceFileChoices(rules,io){
     }
     home.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;panel="";managing=false;managerDirty=false;reviewing=false;selectedDeck=null;guardedDraw();};
     manage.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;panel="";managing=true;managerMetric="all";managerDirty=false;guardedDraw();};
-    select.onchange=()=>{operation++;checking=false;if(!leaveEditor()){select.value=activeGroup;return;}activeGroup=select.value;panel="";managing=false;managerDirty=false;reviewing=Boolean(select.value);selectedDeck=null;guardedDraw();};
     refresh.onclick=()=>{if(managerDirty){notice.textContent="Save or discard changes before refreshing.";return;}reviewFiles=null;cache.clear();contentCache.clear();metadataCache.clear();candidateSources.clear();taxonomy=null;presidents=null;runtimeDirty=true;catalogDirty=true;indexDirty=true;invalidateScanProgress();sourceGeneration++;operation++;checking=false;resetQueues();guardedDraw();};
     rebuild.onclick=async()=>{if(busy)return;busy=true;try{await withStoreLock(identity,async()=>{sessionCache.invalidate();await index.clear();await catalogCache?.clear();const maintenanceCache=await MaintenanceCache.open(identity);try{await maintenanceCache.cache.clear();}finally{maintenanceCache.close();}});}catch(e){message(e);}finally{busy=false;await guardedDraw();}};
     analyticsButton.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;managing=false;panel="analytics";guardedDraw();};
@@ -5265,14 +5305,10 @@ function maintenanceFileChoices(rules,io){
       if(saved&&canonical(saved.value.baseManifest)===canonical(manifest))restoreRuntime(saved);
       else await loadCatalog(manifest);
       index=await ReviewIndex.open(identity,manifest.import_id,manifest.timing);if(disposed){index.close();return;}
-      select.createEl("option",{text:"All template groups",value:""});
-      for(const group of [...new Set(cards.map(c=>c.group).filter(Boolean))].sort())select.createEl("option",{text:group,value:group});
-      if(activeGroup)select.value=activeGroup;
       for(const name of ["create","modify","delete","rename"])component.registerEvent(api.vault.on(name,scheduleRefresh));
       component.registerEvent(api.metadataCache.on("changed",file=>scheduleRefresh(file)));
       component.registerInterval(setInterval(()=>{if(manifest&&!shown&&!checking&&!busy&&!managerDirty&&(Date.now()>=nextWake||timeKey!==String(dayNumber(Date.now(),manifest.timing)))){nextWake=Infinity;guardedDraw();}},1000));await guardedDraw();
       if(scanProgress.active&&!disposed){
-        select.value=scanProgress.group;activeGroup=select.value;
         await checkContent(scanProgress.deck);
       }
     }catch(e){startFailed=true;message(e);}
