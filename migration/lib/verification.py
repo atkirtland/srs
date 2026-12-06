@@ -162,7 +162,7 @@ def run(args):
                         card, options = fixture_representative(col, manifest["scheduling"], preset, category, actual_now)
                         origin = "synthetic_on_disposable_copy"
                     else:
-                        options = scheduling.effective(manifest["scheduling"], card.get("original_deck_id") or card["deck_id"])
+                        options = scheduling.effective(manifest["scheduling"], card["deck_id"])
                     source = col.get_card(int(card["anki_card_id"]))
                     source.start_timer()
                     # Capture all four transitions from precisely the same state.

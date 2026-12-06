@@ -163,8 +163,7 @@ function validateStudy(config) {
   return config;
 }
 function studyProfileId(card,config,manifest) {
-  const home=card.original_deck_id?{...card,deck_id:card.original_deck_id}:card;
-  const id=card.card_settings?.profile || (config.profile_rules||[]).find(r=>matchesStudyFilter(home,r.filter,manifest))?.profile || card.profile_id || config.default_profile;
+  const id=card.card_settings?.profile || (config.profile_rules||[]).find(r=>matchesStudyFilter(card,r.filter,manifest))?.profile || config.source_rules?.[card.group]?.profile || card.profile_id || config.default_profile;
   if(!config.profiles[id])throw Error(`Unknown scheduling profile: ${id}`);
   return id;
 }

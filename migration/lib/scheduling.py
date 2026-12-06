@@ -190,7 +190,7 @@ def reconstruct_missing(data, collection):
                         memory["lrt"] = card["memory"]["lrt"]
                     native = dict(card["scheduling"], data=json.dumps(memory))
                     card["baseline"] = saved_state(native, card["history"], card["due_ms"],
-                                                    effective(data["scheduling"], card.get("original_deck_id") or card["deck_id"]),
+                                                    effective(data["scheduling"], card["deck_id"]),
                                                     data["snapshot_ms"])
                     card["memory"] = memory
                     card["memory_origin"] = "native_historical_reconstruction"

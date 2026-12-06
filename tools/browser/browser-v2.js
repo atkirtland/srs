@@ -2,13 +2,13 @@
 function effectiveSettings(card, manifest) {
   if(manifest.study){
     const id=studyProfileId(card,manifest.study,manifest),profile=manifest.study.profiles[id];
-    const deck=manifest.scheduling.decks[card.original_deck_id||card.deck_id];
+    const deck=manifest.scheduling.decks[card.deck_id];
     const retention=profile.imported_preset===deck?.normal?.config_id ? deck.normal.desired_retention : undefined;
     return {...profile.settings,preset_id:id,desired_retention:retention??profile.settings.desired_retention};
   }
   if (!manifest.scheduling) return manifest.scheduler;
   const meta = manifest.scheduling;
-  const deck = meta.decks[card.original_deck_id || card.deck_id];
+  const deck = meta.decks[card.deck_id];
   const preset = meta.presets[deck.normal.config_id || "1"];
   const s = preset.settings;
   const field = ["fsrs_params_6", "fsrs_params_5", "fsrs_params_4"].find(k => s[k]?.length);
@@ -219,7 +219,7 @@ function deckTree(cards, states, manifest, now, activity = [], aggregates = null
     if (!card) continue;
     if (event.was_new && introduced.has(card.id)) continue;
     if (event.was_new) introduced.add(card.id);
-    let node = nodes.get(card.original_deck_id || card.deck_id);
+    let node = nodes.get(card.deck_id);
     while (node) {
       const value = added.get(node.id) || {new: 0, review: 0};
       if (event.was_new) value.new++;

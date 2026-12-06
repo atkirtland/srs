@@ -2663,13 +2663,13 @@ function nextStateV2(card, state, options, manifest, now, rating) {
 function effectiveSettings(card, manifest) {
   if(manifest.study){
     const id=studyProfileId(card,manifest.study,manifest),profile=manifest.study.profiles[id];
-    const deck=manifest.scheduling.decks[card.original_deck_id||card.deck_id];
+    const deck=manifest.scheduling.decks[card.deck_id];
     const retention=profile.imported_preset===deck?.normal?.config_id ? deck.normal.desired_retention : undefined;
     return {...profile.settings,preset_id:id,desired_retention:retention??profile.settings.desired_retention};
   }
   if (!manifest.scheduling) return manifest.scheduler;
   const meta = manifest.scheduling;
-  const deck = meta.decks[card.original_deck_id || card.deck_id];
+  const deck = meta.decks[card.deck_id];
   const preset = meta.presets[deck.normal.config_id || "1"];
   const s = preset.settings;
   const field = ["fsrs_params_6", "fsrs_params_5", "fsrs_params_4"].find(k => s[k]?.length);
@@ -2880,7 +2880,7 @@ function deckTree(cards, states, manifest, now, activity = [], aggregates = null
     if (!card) continue;
     if (event.was_new && introduced.has(card.id)) continue;
     if (event.was_new) introduced.add(card.id);
-    let node = nodes.get(card.original_deck_id || card.deck_id);
+    let node = nodes.get(card.deck_id);
     while (node) {
       const value = added.get(node.id) || {new: 0, review: 0};
       if (event.was_new) value.new++;
@@ -3247,8 +3247,7 @@ function validateStudy(config) {
   return config;
 }
 function studyProfileId(card,config,manifest) {
-  const home=card.original_deck_id?{...card,deck_id:card.original_deck_id}:card;
-  const id=card.card_settings?.profile || (config.profile_rules||[]).find(r=>matchesStudyFilter(home,r.filter,manifest))?.profile || card.profile_id || config.default_profile;
+  const id=card.card_settings?.profile || (config.profile_rules||[]).find(r=>matchesStudyFilter(card,r.filter,manifest))?.profile || config.source_rules?.[card.group]?.profile || card.profile_id || config.default_profile;
   if(!config.profiles[id])throw Error(`Unknown scheduling profile: ${id}`);
   return id;
 }
@@ -3389,7 +3388,7 @@ class SchedulingIndex {
     if(event.kind==='anki_state'||event.kind==='historical_review'||event.kind==='scheduling_baseline'||event.kind==='card_settings'||studyDay(event.review_time_ms,this.manifest.timing)!==studyDay(this.now,this.manifest.timing))return;
     const card=this.cards.get(event.card_id);if(!card||event.was_new&&this.introduced.has(card.id))return;
     if(event.was_new)this.introduced.add(card.id);
-    let deck=this.manifest.scheduling.decks[card.original_deck_id||card.deck_id];
+    let deck=this.manifest.scheduling.decks[card.deck_id];
     while(deck){const value=this.added.get(deck.id)||{new:0,review:0};if(event.was_new)value.new++;else if(!event.early&&(event.was_review??event.state?.state===State.Review))value.review++;this.added.set(deck.id,value);deck=this.manifest.scheduling.decks[deck.parent_id];}
   }
   nativeTree(){
@@ -3475,7 +3474,7 @@ class SchedulingIndex {
   update(card,value,event){
     const previous=this.cards.get(card.id);this.change(previous,-1);this.cards.set(card.id,card);if(value)this.states.set(card.id,value);this.change(card,1);this.scheduleWake(card);if(event)this.addActivity(event);this.stats.cardUpdates++;
     // Shared parent/preset allowances can change sibling counts too.
-    const roots=new Set([this.roots.get(previous.deck_id),this.roots.get(card.deck_id),this.roots.get(card.original_deck_id||card.deck_id)]);
+    const roots=new Set([this.roots.get(previous.deck_id),this.roots.get(card.deck_id)]);
     const keys=new Set();for(const root of roots)for(const key of this.rootScopes.get(root)||[])keys.add(key);this.refreshCounts(keys,roots);
   }
   scheduleWake(card){
@@ -5229,7 +5228,7 @@ function maintenanceFileChoices(rules,io){
           const next=adapter.nextState({card,state:value.state,manifest,now,rating});
           const schedulerConfigId=await saveSchedulerConfig(store,`${dataRoot}/scheduler-configs`,adapter);
           const event={format_version:2,kind:"answer",id:crypto.randomUUID(),device_id:deviceId,card_id:card.id,
-            deck_id:card.original_deck_id||card.deck_id,...(studyConfig?{profile_id:studyProfileId(card,studyConfig,manifest)}:{}),import_id:manifest.import_id,parent:value.parent,
+            deck_id:card.deck_id,...(studyConfig?{profile_id:studyProfileId(card,studyConfig,manifest)}:{}),import_id:manifest.import_id,parent:value.parent,
             review_time_ms:now,duration_ms:Math.max(0,now-started),rating,was_new:value.state.state===State.New,
             was_review:value.state.state===State.Review,...(early?{early:true}:{}),scheduler_config_id:schedulerConfigId,state:next};
           validateEvent(event,manifest.import_id);

@@ -64,7 +64,7 @@ class SchedulingIndex {
     if(event.kind==='anki_state'||event.kind==='historical_review'||event.kind==='scheduling_baseline'||event.kind==='card_settings'||studyDay(event.review_time_ms,this.manifest.timing)!==studyDay(this.now,this.manifest.timing))return;
     const card=this.cards.get(event.card_id);if(!card||event.was_new&&this.introduced.has(card.id))return;
     if(event.was_new)this.introduced.add(card.id);
-    let deck=this.manifest.scheduling.decks[card.original_deck_id||card.deck_id];
+    let deck=this.manifest.scheduling.decks[card.deck_id];
     while(deck){const value=this.added.get(deck.id)||{new:0,review:0};if(event.was_new)value.new++;else if(!event.early&&(event.was_review??event.state?.state===State.Review))value.review++;this.added.set(deck.id,value);deck=this.manifest.scheduling.decks[deck.parent_id];}
   }
   nativeTree(){
@@ -150,7 +150,7 @@ class SchedulingIndex {
   update(card,value,event){
     const previous=this.cards.get(card.id);this.change(previous,-1);this.cards.set(card.id,card);if(value)this.states.set(card.id,value);this.change(card,1);this.scheduleWake(card);if(event)this.addActivity(event);this.stats.cardUpdates++;
     // Shared parent/preset allowances can change sibling counts too.
-    const roots=new Set([this.roots.get(previous.deck_id),this.roots.get(card.deck_id),this.roots.get(card.original_deck_id||card.deck_id)]);
+    const roots=new Set([this.roots.get(previous.deck_id),this.roots.get(card.deck_id)]);
     const keys=new Set();for(const root of roots)for(const key of this.rootScopes.get(root)||[])keys.add(key);this.refreshCounts(keys,roots);
   }
   scheduleWake(card){

@@ -178,10 +178,10 @@ def profile_id(card, config, manifest):
             raise ValueError(f'Unknown profile {explicit}')
         return explicit
     for rule in config.get('profile_rules', []):
-        home = {**card, 'deck_id':card.get('original_deck_id') or card.get('deck_id')} if card.get('original_deck_id') else card
-        if matches(home, rule['filter'], manifest):
+        if matches(card, rule['filter'], manifest):
             return rule['profile']
-    return card.get('profile_id') or config['default_profile']
+    group = config.get('source_rules', {}).get(card.get('group'), {}).get('profile')
+    return group or card.get('profile_id') or config['default_profile']
 
 
 BLOCK = re.compile(r'(?m)^[ \t]{0,3}>[ \t]*\[!(?:anki|srs)\](?:-[ \t]*|[ \t]+)([^\r\n]*)\r?\n'

@@ -57,7 +57,7 @@ All paths below are relative to this reviewer directory.
 | Note → card ID mapping | `data/cards/cards-*.json` → `note_id`, `id`, `template_key`, ordinal | Each card points to its SRS note binding. Several card IDs may share one `note_id`; no separate mapping file is needed. Existing imported IDs are preserved. |
 | New card ID generation | [tools/srs_tools/core.py](tools/srs_tools/core.py) → `card_uid()` | UUIDv5 from rule/group, persistent source UID and template key; cloze variants also distinguish ordinal. |
 | Card-specific settings | `data/reviews/<device>-YYYY-MM.jsonl` → `kind: "card_settings"` | Suspension, tags and optional profile override. |
-| Profile assignment rules | `config/profile-rules.json` → `rules` | First matching filter assigns a profile. Precedence: explicit card override → matching rule → initial card profile → default profile. |
+| Profile assignment rules | `config/profile-rules.json` → `rules` | Optional; first matching filter assigns a profile. Precedence: explicit card override → matching rule → the card's source-rule `profile` in `config/cards.json` → profile stored when the card was created → default profile. |
 | Current scheduling profiles | `data/profiles.json` → `profiles`, `default_profile` | Active weights, retention, steps, interval/daily limits. Training updates this file only. |
 | Card scheduling state | Card partition → `baseline`; latest answer or `anki_state` event → `state` | Due date, stability, difficulty and other scheduling state. |
 | Historical scheduler settings | `data/scheduler-configs/<hash>.json` | Immutable settings referenced by answers through `scheduler_config_id`. |

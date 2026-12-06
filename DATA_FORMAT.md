@@ -459,7 +459,7 @@ The editable documents (all `format_version: 1`) are:
 | File | Top-level payload | Purpose |
 | --- | --- | --- |
 | `config/sources.json` | `rules` | Obsidian → SRS note paths, selection, fields and transformations. |
-| `config/cards.json` | `groups`, `rules` | Template definitions and per-source-rule selected templates/initial profile. |
+| `config/cards.json` | `groups`, `rules` | Template definitions and per-source-rule selected templates and scheduling profile. |
 | `config/decks.json` | `decks` | Named study filters and parents. |
 | `config/profile-rules.json` | `rules` | Ordered filter-based profile assignments. |
 | `data/profiles.json` | `profiles`, `default_profile` | Active scheduling settings and default profile ID. |

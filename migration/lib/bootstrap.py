@@ -71,8 +71,8 @@ def initialize(data, config_path, output):
                 {'anki':'Back','source':'$back','transform':'text','required':True}])
         else:
             continue
-        counts = Counter(f"preset-{meta['decks'][c.get('original_deck_id') or c['deck_id']]['normal'].get('config_id', '1')}"
-                         for c in matching if (c.get('original_deck_id') or c.get('deck_id')) in meta['decks'])
+        counts = Counter(f"preset-{meta['decks'][c['deck_id']]['normal'].get('config_id', '1')}"
+                         for c in matching if c.get('deck_id') in meta['decks'])
         notetype = export.notetype if export and export.notetype else Counter(c.get('anki_notetype') for c in matching).most_common(1)[0][0] if matching else None
         rule.update(templates=[t['key'] for t in definition['templates'] if not notetype or t['anki_notetype']==notetype], profile=counts.most_common(1)[0][0] if counts else default)
         rules[group] = rule
