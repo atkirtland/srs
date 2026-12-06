@@ -88,9 +88,11 @@ def runtime_metadata(meta):
         presets[key] = {"id": preset["id"], "settings": selected}
     decks = {}
     for key, deck in meta["decks"].items():
+        if deck.get("filtered"):
+            continue  # Cards in filtered decks are imported into their home decks.
         normal_fields = ("config_id", "desired_retention", "new_limit", "review_limit",
                          "new_limit_today", "review_limit_today")
-        decks[key] = {k: deck[k] for k in ("id", "name", "parent_id", "filtered")}
+        decks[key] = {k: deck[k] for k in ("id", "name", "parent_id")}
         decks[key]["normal"] = {k: v for k, v in deck["normal"].items() if k in normal_fields}
         decks[key]["common"] = {k: v for k, v in deck["common"].items()
                                   if k in ("last_day_studied", "new_studied", "review_studied")}

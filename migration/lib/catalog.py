@@ -145,8 +145,18 @@ def build_export(raw, vault, exports, config, day_zero, timezone_name, rollover=
         linked[("markdown-blocks", f"anki:{nid}")] = {"path": block.path.relative_to(vault.resolve()).as_posix(),
             "kind": "block", "fields": [{"anki": "Front", "source": "$front", "transform": "text", "required": True},
                                           {"anki": "Back", "source": "$back", "transform": "text", "required": True}]}
+    def emptied(card):
+        # Study decks are filters, so Anki filtered decks are not imported: a card in
+        # one is imported into its home deck with its original due, as Anki's Empty does.
+        if not card.get("odid"):
+            return card
+        queue = card["queue"] if card["queue"] < 0 else 0 if card["type"] == 0 else 2 if card["type"] == 2 \
+            else 1 if card["odue"] > 1_000_000_000 else 3
+        return dict(card, did=card["odid"], due=card["odue"] or card["due"], odid=0, odue=0, queue=queue)
+
     cards = []
     for card in raw["cards"]:
+        card = emptied(card)
         nid, cid = str(card["nid"]), str(card["id"])
         identity = f"anki:{nid}"
         model = models.get(notes.get(nid, {}).get("mid"), {})
@@ -175,14 +185,14 @@ def build_export(raw, vault, exports, config, day_zero, timezone_name, rollover=
             if len(paths) == 1 and paths[0].endswith(".csv"):
                 source.update(path=paths[0], kind="csv")
         due = normalize_due(dict(card, queue=card["queue"] if card["queue"] >= 0 else
-                                  0 if card["type"] == 0 else 2 if card["type"] == 2 else 1,
-                                  odid=0), day_zero, ZoneInfo(timezone_name), rollover)
-        settings = scheduling.effective(meta, card.get("odid") or card["did"])
+                                  0 if card["type"] == 0 else 2 if card["type"] == 2 else 1),
+                            day_zero, ZoneInfo(timezone_name), rollover)
+        settings = scheduling.effective(meta, card["did"])
         state = scheduling.saved_state(card, history[cid], due, settings, snapshot_ms)
         # Keep the original fallback identity for previously unmapped cards.
         uid = card_uid(group, identity, template["key"]) if template and group else f"anki:{collection}:card:{cid}"
         cards.append({"id": uid, "anki_card_id": cid, "note_uid": identity, "group": group,
-                      "deck_id": str(card["did"]), "original_deck_id": str(card["odid"]) if card.get("odid") else None,
+                      "deck_id": str(card["did"]), "original_deck_id": None,
                       "anki_notetype": model.get("name"), "anki_ordinal": card["ord"],
                       "template_key": template["key"] if template else None, "source": source,
                       "active": True, "supported": True, "queue": card["queue"], "card_type": card["type"],

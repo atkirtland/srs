@@ -134,7 +134,6 @@ scheduling.presets[<preset-id>]
 
 scheduling.decks[<deck-id>]
   id, name, parent_id  hierarchy; names use :: separators
-  filtered             whether the deck is filtered
   normal               config_id, limits/overrides, retention, etc. when present
   common
     last_day_studied, new_studied, review_studied

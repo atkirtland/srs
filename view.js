@@ -2557,7 +2557,6 @@ function createFSRSEngine(options) {
 function nextFSRSState(card, current, options, engine, manifest, now, rating) {
   if (![1,2,3,4].includes(rating)) throw Error("Invalid rating");
   if (current.last_review !== undefined && now < current.last_review) throw Error("Device clock precedes last review");
-  if (manifest.scheduling?.decks[card.deck_id]?.filtered) throw Error("Filtered-deck answering requires returning cards to their original deck in Anki before migration");
   // Anki measures whole 24-hour periods back from the next cutoff, using
   // today's UTC offset. Counting historical local dates differs across DST.
   const clock = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {timeZone:manifest.timing.timezone,
@@ -2893,7 +2892,7 @@ function deckTree(cards, states, manifest, now, activity = [], aggregates = null
   const visit = (n, parent) => {
     const preset = meta.presets[n.normal.config_id || "1"]?.settings;
     let limits = {new: 9999, review: 9999};
-    if (!n.filtered && preset) {
+    if (preset) {
       const limit = (kind, fallback) => {
         const override = n.normal[`${kind}_limit_today`];
         return override && (override.today ?? 0) === today ? override.limit ?? 0 : n.normal[`${kind}_limit`] ?? fallback;
@@ -2917,7 +2916,7 @@ function deckTree(cards, states, manifest, now, activity = [], aggregates = null
     n.interday = Math.min(n.interday, limits.review);
     n.review = Math.min(n.review, limits.review - n.interday);
     n.new = Math.min(n.new, limits.new);
-    if (!n.filtered && !meta.collection.newCardsIgnoreReviewLimit) n.new = Math.min(n.new, limits.review - n.interday - n.review);
+    if (!meta.collection.newCardsIgnoreReviewLimit) n.new = Math.min(n.new, limits.review - n.interday - n.review);
     n.learning = n.intraday + n.interday;
   };
   roots.sort((a,b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
@@ -3268,7 +3267,7 @@ function studyRuntimeManifest(original,config) {
     meta.presets[preset.id]=preset;
     if(profile.imported_preset && meta.presets[profile.imported_preset])meta.presets[profile.imported_preset].settings={...meta.presets[profile.imported_preset].settings,...preset.settings};
     const home=`profile:${id}`;
-    meta.decks[home]={id:home,name:profile.name||id,parent_id:null,normal:{config_id:preset.id},common:{},filtered:false};
+    meta.decks[home]={id:home,name:profile.name||id,parent_id:null,normal:{config_id:preset.id},common:{}};
   }
   return {...original,scheduling:meta,study:config};
 }
@@ -4707,14 +4706,16 @@ function maintenanceFileChoices(rules,io){
       const dateDay=date=>date?Math.round((Date.parse(date)-Date.parse(manifest.timing.day_zero))/86400000):null;
       const dayDate=day=>new Date(Date.parse(manifest.timing.day_zero)+day*86400000).toISOString().slice(0,10);
       const label=card=>(card.frontText||card.note_uid||card.id).replace(/<[^>]*>/g," ").replace(/\s+/g," ").trim().slice(0,140);
-      // Cards an on-demand session can answer; suspended, broken and filtered-deck cards cannot.
-      const reviewable=card=>!card.retired&&!card.content_error&&!skipped.has(card.id)&&!cardSuspended(card,states.get(card.id))&&!manifest.scheduling?.decks[card.deck_id]?.filtered;
+      // Cards an on-demand session can answer, or why it cannot.
+      const unavailable=card=>card.retired?"retired":card.content_error?"with content errors":skipped.has(card.id)?"buried":cardSuspended(card,states.get(card.id))?"suspended":null;
+      const reviewable=card=>!unavailable(card);
       const noteMatches=card=>card.source?.path?card.source.path===managerNote:(card.source?.candidates||[]).includes(managerNote);
       function updateReview(shown){
         confirmLarge=false;sessionCards=[];
-        const now=Date.now();let notDue=0,newSkipped=0;
+        const now=Date.now();let notDue=0,newSkipped=0;const excluded=new Map();
         for(const card of shown){
-          if(!reviewable(card))continue;
+          const reason=unavailable(card);
+          if(reason){excluded.set(reason,(excluded.get(reason)||0)+1);continue;}
           const day=dueDay(card);
           if(day===null&&managerDue!=="new"){newSkipped++;continue;}
           if(day!==null&&!queueKind(card,states.get(card.id),manifest,now))notDue++;
@@ -4724,7 +4725,8 @@ function maintenanceFileChoices(rules,io){
         reviewMatches.disabled=waiting||!sessionCards.length;
         reviewMatches.textContent=`Review these ${sessionCards.length.toLocaleString()} cards`;
         sessionInfo.textContent=waiting?"Waiting for review statistics…":
-          [notDue&&`${notDue.toLocaleString()} not yet due`,newSkipped&&`${newSkipped.toLocaleString()} new skipped (set the due filter to New to include them)`].filter(Boolean).join(" · ");
+          [notDue&&`${notDue.toLocaleString()} not yet due`,newSkipped&&`${newSkipped.toLocaleString()} new skipped (set the due filter to New to include them)`,
+            ...[...excluded].map(([reason,n])=>`${n.toLocaleString()} ${reason} skipped`)].filter(Boolean).join(" · ");
       }
       reviewMatches.onclick=()=>{
         if(!sessionCards.length||!leaveEditor())return;
@@ -4829,7 +4831,8 @@ function maintenanceFileChoices(rules,io){
         const page=()=>{
           if(more)more.remove();
           for(const {card} of matches.slice(offset,offset+50)) {
-            const row=list.createDiv({cls:"srs-card-row"});
+            const fsrs=states.get(card.id)?.state?.state??(card.queue===0?State.New:card.card_type===3?State.Relearning:card.card_type===2?State.Review:State.Learning);
+            const row=list.createDiv({cls:`srs-card-row srs-row-${fsrs===State.New?"new":fsrs===State.Review?"review":"learning"}`});
             const button=row.createEl("button",{text:label(card),attr:{"aria-label":`Edit ${label(card)}`,"aria-pressed":String(editedCardId===card.id)}});
             rowButtons.set(card.id,button);button.onclick=()=>edit(card);
             const stats=report?.cards.get(card.id);

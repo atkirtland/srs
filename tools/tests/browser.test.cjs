@@ -1550,8 +1550,6 @@ test('scheduler registry and adapter preserve parameter and state validation',()
   const input=schedulerParityCases().transitions[0];
   assert.throws(()=>adapter.nextState({...input,rating:0}),/Invalid rating/);
   assert.throws(()=>adapter.nextState({...input,state:{...input.state,last_review:now+1}}),/Device clock/);
-  const filtered=manifest();filtered.scheduling.decks.a.filtered=true;
-  assert.throws(()=>adapter.nextState({...input,manifest:filtered}),/Filtered-deck/);
 });
 test('adapter archives preserve exact pre-extraction configuration bytes and hash',async()=>{
   const files=new Map(),store={read:async p=>files.get(p)??null,create:async(p,t)=>files.set(p,t)};
@@ -1563,3 +1561,4 @@ test('adapter archives preserve exact pre-extraction configuration bytes and has
   const invalid={...SRS.createScheduler(options),version:'unsupported'};
   await assert.rejects(()=>SRS.saveSchedulerConfig(store,'configs',invalid),/Unsupported scheduler version/);
 });
+

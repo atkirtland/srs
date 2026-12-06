@@ -23,7 +23,7 @@ def imported_profiles(manifest):
     meta = manifest['scheduling']
     profiles, assignments = {}, []
     for key, preset in meta['presets'].items():
-        deck = next((d for d in meta['decks'].values() if d['normal'].get('config_id', '1') == key and not d.get('filtered')), None)
+        deck = next((d for d in meta['decks'].values() if d['normal'].get('config_id', '1') == key), None)
         if deck is None:
             continue
         # Deck retention overrides stay on imported cards, not on the shared preset.

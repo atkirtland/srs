@@ -73,7 +73,7 @@ def fixture_representative(col, meta, preset, category, now):
         baseline["last_review"] = review_time
     # Browser scheduling needs a normal deck association, independently of the
     # fixture's native temporary deck. Counts never include these fixtures.
-    association = next(d["id"] for d in meta["decks"].values() if not d["filtered"])
+    association = next(iter(meta["decks"]))
     return {"id": f"verification:{preset}:{category}", "anki_card_id": str(cid), "deck_id": association,
             "queue": card.queue, "card_type": category_type, "baseline": baseline}, options
 
@@ -110,6 +110,12 @@ def run(args):
     if source_ids != imported_ids:
         issues.append({"kind": "snapshot-coverage", "missing_card_ids": sorted(source_ids - imported_ids),
                        "extra_card_ids": sorted(imported_ids - source_ids)})
+    in_filtered = sum(1 for c in raw["cards"] if c.get("odid"))
+    if in_filtered:
+        # The import places these cards in their home decks, so Anki's counts differ
+        # until its filtered decks are emptied too.
+        issues.append({"kind": "filtered-decks", "cards": in_filtered,
+                       "message": "empty Anki's filtered decks before taking the snapshot for exact count agreement"})
     cases, references = [], {}
     with tempfile.TemporaryDirectory(prefix="srs-anki-verification-") as temporary:
         copy = Path(temporary) / "collection.anki2"
@@ -142,7 +148,7 @@ def run(args):
             # A supplied --at controls the count oracle precisely.
             for preset in manifest["scheduling"]["presets"]:
                 decks = {d["id"] for d in manifest["scheduling"]["decks"].values()
-                         if d["normal"].get("config_id", "1") == preset and not d["filtered"]}
+                         if d["normal"].get("config_id", "1") == preset}
                 selected = {}
                 for c in cards:
                     if c.get("deck_id") not in decks or not c.get("anki_card_id") or c["queue"] < 0:

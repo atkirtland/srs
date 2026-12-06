@@ -72,7 +72,6 @@
         "id": {"type": "string"},
         "name": {"type": "string"},
         "parent_id": {"anyOf": [{"type": "string"}, {"type": "null"}]},
-        "filtered": {"type": "boolean"},
         "normal": {"$ref": "#/$defs/DeckLimits"},
         "common": {
           "type": "object",
@@ -84,7 +83,7 @@
           "required": ["last_day_studied", "new_studied", "review_studied"]
         }
       },
-      "required": ["id", "name", "parent_id", "filtered", "normal", "common"]
+      "required": ["id", "name", "parent_id", "normal", "common"]
     },
     "SchedulingMetadata": {
       "type": "object",

@@ -30,6 +30,11 @@ Use `--timezone` and `--rollover-hour` to match Anki. Paths default to the
 containing vault and `../data/`; `--vault` and `--output` override them.
 Skip `init-study` if `../config/sources.json` already exists.
 
+Anki filtered decks are not imported, because study decks here are filters. A card
+in one is imported into its home deck with its original due date, as if the
+filtered deck had been emptied in Anki. Empty them in Anki before taking the
+snapshot if you want verification counts to match exactly.
+
 ## Verify
 
 ```sh

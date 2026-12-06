@@ -183,7 +183,7 @@ function studyRuntimeManifest(original,config) {
     meta.presets[preset.id]=preset;
     if(profile.imported_preset && meta.presets[profile.imported_preset])meta.presets[profile.imported_preset].settings={...meta.presets[profile.imported_preset].settings,...preset.settings};
     const home=`profile:${id}`;
-    meta.decks[home]={id:home,name:profile.name||id,parent_id:null,normal:{config_id:preset.id},common:{},filtered:false};
+    meta.decks[home]={id:home,name:profile.name||id,parent_id:null,normal:{config_id:preset.id},common:{}};
   }
   return {...original,scheduling:meta,study:config};
 }

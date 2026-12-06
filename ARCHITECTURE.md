@@ -265,8 +265,9 @@ the matching native backend. The reviewer uses deterministic intervals with rati
 ordering and bounds; native Anki fuzz and load balancing can produce different
 future intervals. Verification checks deck counts, memory/learning steps, and
 deterministic scheduling separately from final native interval differences.
-Filtered-deck cards are counted but cannot be answered here until returned to their
-original decks in Anki.
+Study decks are filters, so Anki filtered decks are not imported. A card that sits
+in one is imported into its home deck with its original due date, as if the filtered
+deck had been emptied in Anki first.
 
 On-demand sessions take the place of Anki's rescheduling filtered decks. The card
 browser's filtered and sorted results (or a single card) become a fixed session

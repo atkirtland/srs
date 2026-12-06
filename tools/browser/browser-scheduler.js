@@ -61,7 +61,6 @@ function createFSRSEngine(options) {
 function nextFSRSState(card, current, options, engine, manifest, now, rating) {
   if (![1,2,3,4].includes(rating)) throw Error("Invalid rating");
   if (current.last_review !== undefined && now < current.last_review) throw Error("Device clock precedes last review");
-  if (manifest.scheduling?.decks[card.deck_id]?.filtered) throw Error("Filtered-deck answering requires returning cards to their original deck in Anki before migration");
   // Anki measures whole 24-hour periods back from the next cutoff, using
   // today's UTC offset. Counting historical local dates differs across DST.
   const clock = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {timeZone:manifest.timing.timezone,

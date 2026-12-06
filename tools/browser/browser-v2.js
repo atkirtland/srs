@@ -231,7 +231,7 @@ function deckTree(cards, states, manifest, now, activity = [], aggregates = null
   const visit = (n, parent) => {
     const preset = meta.presets[n.normal.config_id || "1"]?.settings;
     let limits = {new: 9999, review: 9999};
-    if (!n.filtered && preset) {
+    if (preset) {
       const limit = (kind, fallback) => {
         const override = n.normal[`${kind}_limit_today`];
         return override && (override.today ?? 0) === today ? override.limit ?? 0 : n.normal[`${kind}_limit`] ?? fallback;
@@ -255,7 +255,7 @@ function deckTree(cards, states, manifest, now, activity = [], aggregates = null
     n.interday = Math.min(n.interday, limits.review);
     n.review = Math.min(n.review, limits.review - n.interday);
     n.new = Math.min(n.new, limits.new);
-    if (!n.filtered && !meta.collection.newCardsIgnoreReviewLimit) n.new = Math.min(n.new, limits.review - n.interday - n.review);
+    if (!meta.collection.newCardsIgnoreReviewLimit) n.new = Math.min(n.new, limits.review - n.interday - n.review);
     n.learning = n.intraday + n.interday;
   };
   roots.sort((a,b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
