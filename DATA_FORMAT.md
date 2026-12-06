@@ -322,6 +322,7 @@ parent: <previous answer UUID or import:<import_id>:<card_id>>
 review_time_ms, duration_ms
 rating: 1 | 2 | 3 | 4       Again | Hard | Good | Easy
 was_new, was_review         booleans describing the prior state
+early: true                 optional; the card was not due when answered
 scheduler_config_id: <SHA-256 of the immutable scheduler configuration>
 state: <complete resulting scheduler state>
 ```
@@ -330,6 +331,10 @@ state: <complete resulting scheduler state>
 below. Older version 2 answers with inline `scheduler_version` and
 `scheduler_config` remain readable; existing logs are not rewritten. Each answer
 has either the reference or the inline fields, never both.
+`early` is present only on answers given before the card was due, which happens in
+on-demand sessions started from the card browser. Scheduling and training treat
+them like any other answer: FSRS uses the actual elapsed time. They do not use up
+the deck's daily review allowance, and recall analytics leave them out.
 `state.last_review` must equal `review_time_ms`. Keeping complete resulting
 states avoids reconstructing the winner by replaying conflicting branches.
 

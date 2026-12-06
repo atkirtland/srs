@@ -582,6 +582,38 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   root.querySelectorAll('button').find(b=>b.attr['aria-label']==='Browse cards in Focus').onclick({preventDefault(){}});
   for(let i=0;i<100&&!root.querySelectorAll('div').some(e=>/^\d+ matching cards$/.test(e.textContent));i++)await tick();
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='1 matching cards'),'the newly tagged card joins the tag-filtered deck');
+  // On-demand review: the note filter narrows the browser and its results become a session.
+  await openCards();
+  const select=label=>root.querySelectorAll('select').find(e=>e.attr['aria-label']===label);
+  const matching=()=>Number(root.querySelectorAll('div').find(e=>/^\d+ matching cards$/.test(e.textContent)).textContent.split(' ')[0]);
+  const allCards=matching();
+  const noteFilter=root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Source note');
+  assert.ok(root.querySelectorAll('option').some(e=>e.value==='vocab.csv'),'notes that produce cards are suggested');
+  noteFilter.value='missing.md';noteFilter.oninput();
+  assert.equal(matching(),0);
+  const sessionButton=()=>root.querySelectorAll('button').find(b=>/^(Review these|Confirm: review) /.test(b.textContent));
+  assert.equal(sessionButton().textContent,'Review these 0 cards');assert.equal(sessionButton().disabled,true);
+  noteFilter.value='vocab.csv';noteFilter.oninput();
+  assert.equal(matching(),allCards,'every card in this test comes from vocab.csv');
+  const sessionSize=()=>Number(sessionButton().textContent.match(/\d+/)[0]);
+  if(!sessionSize()){const due=select('Due date');due.value='new';due.onchange();}
+  assert.ok(sessionSize()>0,'the filtered results include a card that can be answered');
+  const logBefore=reviewLog().length;
+  sessionButton().onclick();
+  for(let i=0;i<100&&!root.querySelectorAll('h2').some(e=>e.textContent.startsWith('On demand: '));i++)await tick();
+  assert.ok(root.querySelectorAll('h2').some(e=>e.textContent==='On demand: vocab.csv'));
+  for(let i=0;i<100&&!button('Show answer')&&!button('Rating unavailable');i++)await tick();
+  if(button('Show answer')){
+    button('Show answer').onclick();
+    await root.querySelectorAll('button').find(b=>b.textContent.startsWith('Good (')).onclick();
+    const event=reviewLog().at(-1);
+    assert.equal(reviewLog().length,logBefore+1);assert.equal(event.kind,'answer');
+    assert.ok(event.early===undefined||event.early===true);
+    assert.ok(root.querySelectorAll('h2').some(e=>e.textContent==='On demand: vocab.csv'),'the session continues after an answer');
+  }
+  button('End session').onclick();
+  for(let i=0;i<100&&!button('New deck');i++)await tick();
+  assert.ok(button('New deck'),'ending the session returns to the decks');
   cleanups.forEach(f=>f());
 });
 
@@ -1397,6 +1429,20 @@ test('analytics separates recall from learning, excludes snapshots/manual change
   assert.deepEqual(report.cards.get('card-1'),{attempts:1,again:0,duration:700,recallAttempts:1,recalled:1});
   assert.equal(report.weekCards.get(0).size,2);
   assert.equal(report.daily.size,2);
+});
+test('early answers keep the daily review allowance, stay out of recall, and validate their flag',()=>{
+  const m=manifest(),cs=cards([2,2,2,2]);
+  m.scheduling.decks.parent.normal.review_limit=3;
+  const review=(id,card,early)=>({...answer(id),card_id:card,was_new:false,was_review:true,...(early?{early:true}:{})});
+  assert.equal(SRS.deckTree(cs,states(cs),m,now,[review('ontime',cs[0].id)])[0].review,2,'an on-time review uses the allowance');
+  assert.equal(SRS.deckTree(cs,states(cs),m,now,[review('early',cs[0].id,true)])[0].review,3,'an early review does not');
+  assert.equal(new SRS.SchedulingIndex(cs,states(cs),m,[review('ontime',cs[0].id)],now).counts().review,2);
+  assert.equal(new SRS.SchedulingIndex(cs,states(cs),m,[review('early',cs[0].id,true)],now).counts().review,3);
+  const report=SRS.reviewAnalytics(now,30,timing);
+  report.visit(review('early',cs[0].id,true));report.visit({...review('ontime',cs[0].id),rating:1});
+  assert.deepEqual(report.cards.get(cs[0].id),{attempts:2,again:1,duration:200,recallAttempts:1,recalled:0},'early answers count as attempts, not recall');
+  assert.equal(SRS.validateEvent({...answer(),early:true},'import').early,true);
+  assert.throws(()=>SRS.validateEvent({...answer(),early:false},'import'),/early/);
 });
 test('analytics reports stay current as answers are added and undone',()=>{
   const report=SRS.reviewAnalytics(now,30,timing);

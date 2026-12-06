@@ -1947,6 +1947,7 @@
       if(event.scheduler_version!==SCHEDULER_VERSION)throw Error("Unsupported scheduler version");
       validateOptions(event.scheduler_config);
     }
+    if (Object.hasOwn(event, "early") && (event.format_version !== 2 || event.early !== true)) throw Error("Invalid early review flag");
     if (event.state.last_review !== event.review_time_ms) throw Error("Review timestamp and state disagree");
     return event;
   }

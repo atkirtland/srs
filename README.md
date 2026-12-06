@@ -19,6 +19,11 @@ Use your folder name for both paths. Select a deck to study.
 unsuspended in **Cards** (Undo appears right after); **Undo review** reverses the latest answer
 when it is still the card's latest state and the last event in that device's log.
 **Cards** provides search, previews, suspension, tags, and review history.
+Filter by note to see the cards from one vault file. **Review these cards** starts
+an on-demand session with the current results, in the current sort order, including
+cards that are not due yet; **Review now** does the same for one card. New cards are
+included only when the due filter is set to New. Answers reschedule normally; early
+answers don't use up the daily review limit and are left out of recall analytics.
 **Analytics** shows recall, time spent, and repeated Again answers.
 
 ## Set up

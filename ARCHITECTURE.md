@@ -268,6 +268,14 @@ deterministic scheduling separately from final native interval differences.
 Filtered-deck cards are counted but cannot be answered here until returned to their
 original decks in Anki.
 
+On-demand sessions take the place of Anki's rescheduling filtered decks. The card
+browser's filtered and sorted results (or a single card) become a fixed session
+list held only in memory; cards leave it once answered unless a learning step brings
+them back the same day. New cards join only when the due filter selects them.
+Answers go through the normal answer path, so FSRS sees the real elapsed time. An
+answer to a card that was not due gets `early: true`; it does not use up the daily
+review allowance and recall analytics leave it out.
+
 `import-reviews` appends historical observations and `anki_state` events from a
 snapshot of the same collection. It preserves the existing catalog and skips cards
 with local SRS answers. Imported state can become the parent of a later local

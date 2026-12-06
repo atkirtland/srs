@@ -223,7 +223,7 @@ function deckTree(cards, states, manifest, now, activity = [], aggregates = null
     while (node) {
       const value = added.get(node.id) || {new: 0, review: 0};
       if (event.was_new) value.new++;
-      else if (event.was_review ?? event.state.state === State.Review) value.review++;
+      else if (!event.early && (event.was_review ?? event.state.state === State.Review)) value.review++;
       added.set(node.id, value);
       node = nodes.get(node.parent_id);
     }
@@ -407,7 +407,7 @@ function reviewAnalytics(now,days,timing){
     for(const [map,key] of [[cards,event.card_id],[daily,day]]){
       let m=map.get(key);if(!m){m={attempts:0,again:0,duration:0,recallAttempts:0,recalled:0};map.set(key,m);}
       m.attempts+=sign;m.again+=event.rating===1?sign:0;m.duration+=sign*Math.max(0,Number(event.duration_ms)||0);
-      if(event.kind==="historical_review"?event.review_type===1:event.was_review===true){m.recallAttempts+=sign;m.recalled+=event.rating>1?sign:0;}
+      if(event.kind==="historical_review"?event.review_type===1:event.was_review===true&&event.early!==true){m.recallAttempts+=sign;m.recalled+=event.rating>1?sign:0;}
       if(m.attempts<=0)map.delete(key);
     }
   };
