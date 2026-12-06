@@ -20,6 +20,7 @@
 .ankobs-srs .srs-new { color: #3685e8; }
 .ankobs-srs .srs-learning { color: #df4848; }
 .ankobs-srs .srs-review { color: #36a265; }
+.ankobs-srs .srs-counts .srs-active { font-weight: 700; padding: 0 .3em; border-radius: .3em; background: color-mix(in srgb, currentColor 15%, transparent); }
 .ankobs-srs .srs-deck-filters, .ankobs-srs .srs-card-filters { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; }
 .ankobs-srs .srs-deck-filters input, .ankobs-srs .srs-card-filters input { flex: 1 1 18rem; min-width: 0; }
 .ankobs-srs .srs-deck-list { border: 1px solid var(--srs-border); border-radius: .6rem; overflow: hidden; margin-bottom: 1rem; }

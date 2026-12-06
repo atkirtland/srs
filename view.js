@@ -4474,10 +4474,13 @@ function maintenanceFileChoices(rules,io){
       dv.el("div",html,{container:side});
       runTemplateScripts(side,scripts);
     }
-    function showCounts(el,n) {
-      el.createEl("span",{text:`${n.new ?? n.fresh ?? 0} new`,cls:"srs-new"});
-      el.createEl("span",{text:` · ${n.learning||0} learning`,cls:"srs-learning"});
-      el.createEl("span",{text:` · ${n.review||0} review`,cls:"srs-review"});
+    // `active` is the current card's queue kind; its count label is highlighted.
+    function showCounts(el,n,active=null) {
+      const current=active==="new"?"new":active==="intraday"||active==="interday"?"learning":active==="review"?"review":null;
+      const label=(kind,text,sep)=>{if(sep)el.createEl("span",{text:" · "});el.createEl("span",{text,cls:`srs-${kind}${kind===current?" srs-active":""}`});};
+      label("new",`${n.new ?? n.fresh ?? 0} new`,false);
+      label("learning",`${n.learning||0} learning`,true);
+      label("review",`${n.review||0} review`,true);
       if(n.errors)el.createEl("span",{text:` · ${n.errors} content errors`,cls:"srs-errors"});
     }
     function contentProblems(available) {
@@ -5040,7 +5043,8 @@ function maintenanceFileChoices(rules,io){
       let card=queue.cards.find(c=>!skipped.has(c.id));
       if(card){card=await measure("Render selected card",()=>rendered(card));const i=runtimePositions.get(card.id);available[i]=card;}
       if(disposed||renderGeneration!==sourceGeneration){pending=true;return;}
-      showCounts(counts,{...queue,errors:schedulingIndex?.counts(selectedDeck,select.value).errors??contentProblems(available).length});showErrors(available);
+      const activeKind=card?schedulingIndex?.kinds.get(card.id)??queueKind(card,states.get(card.id),manifest,Date.now()):null;
+      showCounts(counts,{...queue,errors:schedulingIndex?.counts(selectedDeck,select.value).errors??contentProblems(available).length},activeKind);showErrors(available);
       if(!card){
         front.textContent="No cards ready for review in this session.";
         if(undoReview()){cardHeader.hidden=false;cardMenu.hidden=false;cardName.textContent="Review complete";}
