@@ -195,15 +195,19 @@
         schedulingIndex?.update(result);}
       return result;
     }
-    async function checkContent(deck=selectedDeck){
-      if(checking||busy||managerDirty)return;
+    // Content search needs rendered text, which lives only in contentCache; the persisted
+    // scan progress records just each card's error, so search re-renders uncached cards.
+    async function checkContent(deck=selectedDeck,forSearch=false){
+      if(checking||busy||managerDirty){
+        notice.textContent=managerDirty?"Save or discard card settings before checking content.":checking?"A content check is already running.":"Wait for the current operation to finish, then check content.";return;
+      }
       bindScanProgress();scanProgress.active=true;scanProgress.deck=deck;scanProgress.group=activeGroup;scanProgress.save();
       checking=true;const token=++operation;
       try{const all=(await readSources()).filter(c=>inScope(c,deck));
         for(let i=0;i<all.length;i++){
           if(disposed||token!==operation)return;
           const card=all[i];
-          if(!scanProgress.results.has(card.id)){
+          if(forSearch?!contentCache.has(card.id):!scanProgress.results.has(card.id)){
             const result=await rendered(card);
             if(disposed||token!==operation)return;
             scanProgress.results.set(card.id,result.content_error||null);
@@ -789,7 +793,7 @@
       const entries=available.map(card=>({card,text:[card.id,card.note_uid,card.group,card.anki_notetype,card.template_key,card.source?.path,...(card.source?.candidates||[]),
         manifest.scheduling?.decks[card.deck_id]?.name,card.frontText,card.backText,card.content_error,...(card.card_settings?.tags||[])].join(" ").toLocaleLowerCase()}));
       const searchContent=homepage.createEl("button",{text:"Search card content"});
-      searchContent.onclick=()=>checkContent(managerDeck);
+      searchContent.onclick=()=>checkContent(managerDeck,true);
       const unchecked=available.filter(c=>inScope(c,managerDeck)&&!contentCache.has(c.id)).length;
       if(unchecked)homepage.createEl("p",{text:`${unchecked} unchecked cards; content search and error results are incomplete until you check content.`,cls:"srs-muted"});
       const rowButtons=new Map();

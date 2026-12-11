@@ -870,7 +870,7 @@ test('background redraws wait for content checking to finish without cancelling 
   const draw=source.slice(source.indexOf('    async function guardedDraw()'),source.indexOf('\n',source.indexOf('    async function guardedDraw()')));
   const sandbox={setTimeout,checked:[],draws:0};
   vm.createContext(sandbox);
-  vm.runInContext(`let checking=false,busy=false,managerDirty=false,disposed=false,operation=0,pending=false;
+  vm.runInContext(`let checking=false,busy=false,managerDirty=false,disposed=false,operation=0,pending=false,activeGroup=null;
     let selectedDeck=null,readyEpoch=-1;const sessionCache={epoch:0};const managing=false,managerDeck=null,notice={},select={value:""};
     const scanProgress={active:false,results:new Map(),save(){}};function bindScanProgress(){}
     async function readSources(){return Array.from({length:80},(_,id)=>({id}));}
@@ -964,7 +964,7 @@ test('an interrupted content scan resumes from completed cards after the view is
  async function run(interrupt){
   const progress=new SRS.ContentCheckProgress(storage,'resume');progress.bind('same-sources');
   const sandbox={setTimeout,scanProgress:progress,checked,interrupt};vm.createContext(sandbox);
-  vm.runInContext(`let checking=false,busy=false,managerDirty=false,disposed=false,operation=0,pending=false,selectedDeck=null;
+  vm.runInContext(`let checking=false,busy=false,managerDirty=false,disposed=false,operation=0,pending=false,selectedDeck=null,activeGroup=null;
     const managing=false,managerDeck=null,notice={},select={value:'vocab'};
     function bindScanProgress(){}function inScope(){return true;}
     async function readSources(){return Array.from({length:60},(_,id)=>({id}));}
@@ -980,6 +980,24 @@ test('an interrupted content scan resumes from completed cards after the view is
  const resumed=await run(false);assert.equal(resumed.active,false);assert.equal(resumed.results.size,60);
  assert.equal(checked.length,60);assert.equal(new Set(checked).size,60);
  assert.equal(resumed.results.get(5),'Missing field');
+});
+
+test('content search re-renders cards whose text was dropped even when the scan already recorded them',async()=>{
+ const source=fs.readFileSync(require('node:path').join(__dirname,'../browser/browser-view.js'),'utf8');
+ const scan=source.slice(source.indexOf('    async function checkContent('),source.indexOf('    checkButton.onclick='));
+ const saved=new Map(),storage={getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v)};
+ const progress=new SRS.ContentCheckProgress(storage,'search');progress.bind('same-sources');
+ for(let id=0;id<10;id++)progress.results.set(id,null);
+ const checked=[],contentCache=new Map([[3,{frontText:'cached'}]]);
+ const sandbox={setTimeout,scanProgress:progress,checked,contentCache};vm.createContext(sandbox);
+ vm.runInContext(`let checking=false,busy=false,managerDirty=false,disposed=false,operation=0,pending=false,selectedDeck=null,activeGroup=null;
+   const notice={};function bindScanProgress(){}function inScope(){return true;}
+   async function readSources(){return Array.from({length:10},(_,id)=>({id}));}
+   async function rendered(card){checked.push(card.id);contentCache.set(card.id,{frontText:'x'});return card;}
+   function message(e){throw e;}async function guardedDraw(){}
+   ${scan}\nglobalThis.run=checkContent;`,sandbox);
+ await sandbox.run(null);assert.equal(checked.length,0);
+ await sandbox.run(null,true);assert.deepEqual(checked,[0,1,2,4,5,6,7,8,9]);
 });
 
 test('metadata loading is restricted by catalog constraints and nested boolean filters',()=>{
