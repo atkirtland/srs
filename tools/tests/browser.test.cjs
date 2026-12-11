@@ -289,6 +289,7 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
     createEl(tag,options){const e=new Element(tag,options);this.children.push(e);return e;}
     setAttribute(key,value){this.attr[key]=value;}
     createDiv(options){return this.createEl('div',options);}
+    createSpan(options){return this.createEl('span',options);}
     appendChild(e){this.children.push(e);return e;}
     empty(){this.children=[];this.textContent='';}
     querySelectorAll(tag){return this.children.flatMap(e=>[...(e.tag===tag?[e]:[]),...e.querySelectorAll(tag)]);}
@@ -443,7 +444,8 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.ok(root.querySelectorAll('h5').some(e=>e.textContent==='Question'));
   assert.ok(root.querySelectorAll('h5').some(e=>e.textContent==='Answer'));
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='answer'),'editor shows the answer preview');
-  let checkbox=root.querySelectorAll('input').find(e=>e.type==='checkbox');
+  const suspendedBox=()=>root.querySelectorAll('label').find(e=>e.textContent==='Suspended ').querySelectorAll('input')[0];
+  let checkbox=suspendedBox();
   const tagsInput=root.querySelectorAll('input').find(e=>e.type==='text');
   checkbox.checked=true;checkbox.onchange();tagsInput.value='focused, focused, hard';tagsInput.oninput();
   button('Decks').onclick();
@@ -459,7 +461,7 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='1 matching cards'));
   const tagSearch=root.querySelectorAll('input').find(e=>e.type==='search');tagSearch.value='focused';tagSearch.oninput();
   assert.ok(button('Edited ready'),'card-specific tags are searchable');
-  checkbox=root.querySelectorAll('input').find(e=>e.type==='checkbox');checkbox.checked=false;checkbox.onchange();
+  checkbox=suspendedBox();checkbox.checked=false;checkbox.onchange();
   await button('Save card settings').onclick();
   events=logs[0].text.trim().split('\n').map(JSON.parse);
   assert.deepEqual(events[3].changes,{suspended:false});
@@ -596,7 +598,11 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   noteFilter.value='vocab.csv';noteFilter.oninput();
   assert.equal(matching(),allCards,'every card in this test comes from vocab.csv');
   const sessionSize=()=>Number(sessionButton().textContent.match(/\d+/)[0]);
-  if(!sessionSize()){const due=select('Due date');due.value='new';due.onchange();}
+  const toggle=text=>root.querySelectorAll('label').find(l=>l.querySelectorAll('span').some(s=>s.textContent===text)).querySelectorAll('input')[0];
+  for(const text of ['New cards','Not yet due','Suspended'])assert.equal(toggle(text).checked,false,'sessions take only due cards by default');
+  const dueOnly=sessionSize();
+  for(const text of ['New cards','Not yet due']){toggle(text).checked=true;toggle(text).onchange();}
+  assert.ok(sessionSize()>=dueOnly,'toggles add cards to the session');
   assert.ok(sessionSize()>0,'the filtered results include a card that can be answered');
   const logBefore=reviewLog().length;
   sessionButton().onclick();

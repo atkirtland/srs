@@ -272,7 +272,11 @@ deck had been emptied in Anki first.
 On-demand sessions take the place of Anki's rescheduling filtered decks. The card
 browser's filtered and sorted results (or a single card) become a fixed session
 list held only in memory; cards leave it once answered unless a learning step brings
-them back the same day. New cards join only when the due filter selects them.
+them back the same day. Only due cards join unless the browser's toggles add new,
+not-yet-due, or suspended ones. The session remembers which cards were suspended when
+chosen; a card suspended during the session leaves it. Answering a card suspended
+only by its imported Anki queue also records `suspended: true` as a card setting,
+because the new scheduler state would otherwise unsuspend it.
 Answers go through the normal answer path, so FSRS sees the real elapsed time. An
 answer to a card that was not due gets `early: true`; it does not use up the daily
 review allowance and recall analytics leave it out.

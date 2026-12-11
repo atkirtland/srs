@@ -4154,6 +4154,8 @@ function maintenanceFileChoices(rules,io){
     // An on-demand session reviews a fixed list of cards chosen in the card browser,
     // whether or not they are due. Cards leave it once answered, unless still learning.
     let onDemand=null;const ON_DEMAND_CONFIRM=100;
+    // Which browser results join an on-demand session besides due cards; kept while the view is open.
+    const reviewInclude={new:false,notDue:false,suspended:false};
     let deviceId = input?.device || localStorage.getItem(`${identity}:device-name`);
     if (!["computer","android"].includes(deviceId))deviceId=/Android/i.test(globalThis.navigator?.userAgent||"")?"android":"computer";
     for(const name of ["computer","android"])deviceSelect.createEl("option",{value:name,text:`Device: ${name}`});
@@ -4517,8 +4519,10 @@ function maintenanceFileChoices(rules,io){
       };
     }
 
-    function startOnDemand(ids,label){
-      onDemand={ids,members:new Set(ids),done:new Set(),label};
+    // `suspended` lists cards that were suspended when chosen; only those may be
+    // reviewed while suspended, so suspending a card mid-session still removes it.
+    function startOnDemand(ids,label,suspended=[]){
+      onDemand={ids,members:new Set(ids),done:new Set(),suspended:new Set(suspended),label};
       panel="";managing=false;managerDirty=false;reviewing=true;guardedDraw();
     }
     function sessionKind(card){const s=states.get(card.id)?.state;return !s||s.state===State.New?"new":s.state===State.Review?"review":"intraday";}
@@ -4528,7 +4532,7 @@ function maintenanceFileChoices(rules,io){
       const now=Date.now(),due=[],ahead=[],remaining=[],n={new:0,learning:0,review:0,errors:0};let waiting=0;
       for(const id of onDemand.ids){
         const card=runtimeCards?.[runtimePositions.get(id)],value=states.get(id);
-        if(!card||card.retired||skipped.has(id)||cardSuspended(card,value))continue;
+        if(!card||card.retired||skipped.has(id)||(cardSuspended(card,value)&&!onDemand.suspended.has(id)))continue;
         if(onDemand.done.has(id)){
           const q=value?.state?.queue;
           if(q!==1&&q!==4)continue;
@@ -4635,6 +4639,18 @@ function maintenanceFileChoices(rules,io){
     }
     async function showCardManager(available) {
       homepage.createEl("h3",{text:"Cards"});
+      // Sessions take only due cards unless these toggles add others.
+      const sessionBar=homepage.createDiv({cls:"srs-on-demand"});
+      const reviewMatches=sessionBar.createEl("button",{text:"Review these cards"});
+      const toggles=sessionBar.createSpan({cls:"srs-review-include"});
+      toggles.createSpan({text:"Also review:",cls:"srs-muted"});
+      const includeToggle=(key,text)=>{
+        const label=toggles.createEl("label");const box=label.createEl("input",{type:"checkbox"});label.createSpan({text});
+        box.checked=reviewInclude[key];box.onchange=()=>{reviewInclude[key]=box.checked;renderList();};
+      };
+      includeToggle("new","New cards");includeToggle("notDue","Not yet due");includeToggle("suspended","Suspended");
+      const sessionInfo=sessionBar.createEl("span",{cls:"srs-muted"});
+      let sessionCards=[],sessionSuspended=[],confirmLarge=false;
       const filters=homepage.createDiv({cls:"srs-card-filters"});
       const search=filters.createEl("input",{type:"search",value:managerQuery,attr:{placeholder:"Search cards, sources, templates, or tags","aria-label":"Search cards"}});
       const status=filters.createEl("select",{attr:{"aria-label":"Card status"}});
@@ -4677,10 +4693,6 @@ function maintenanceFileChoices(rules,io){
         report?`Review statistics: last ${analyticsDays} study days`:`Loading review statistics for the last ${analyticsDays} study days…`;};
       showStatsStatus();
       const summary=homepage.createDiv({cls:"srs-card-summary",attr:{role:"status","aria-live":"polite"}});
-      const sessionBar=homepage.createDiv({cls:"srs-on-demand"});
-      const reviewMatches=sessionBar.createEl("button",{text:"Review these cards"});
-      const sessionInfo=sessionBar.createEl("span",{cls:"srs-muted"});
-      let sessionCards=[],confirmLarge=false;
       const browser=homepage.createDiv({cls:"srs-card-browser"});
       const list=browser.createDiv({cls:"srs-card-list"}), editor=browser.createDiv({cls:"srs-card-editor"});
       const emptyEditor=()=>{editor.empty();editor.createEl("p",{text:"Select a card to preview its question and answer, suspend it, or edit its tags.",cls:"srs-empty"});};
@@ -4705,27 +4717,29 @@ function maintenanceFileChoices(rules,io){
       const dateDay=date=>date?Math.round((Date.parse(date)-Date.parse(manifest.timing.day_zero))/86400000):null;
       const dayDate=day=>new Date(Date.parse(manifest.timing.day_zero)+day*86400000).toISOString().slice(0,10);
       const label=card=>(card.frontText||card.note_uid||card.id).replace(/<[^>]*>/g," ").replace(/\s+/g," ").trim().slice(0,140);
-      // Cards an on-demand session can answer, or why it cannot.
-      const unavailable=card=>card.retired?"retired":card.content_error?"with content errors":skipped.has(card.id)?"buried":cardSuspended(card,states.get(card.id))?"suspended":null;
+      // Cards an on-demand session can never answer, and why.
+      const unavailable=card=>card.retired?"retired":card.content_error?"with content errors":skipped.has(card.id)?"buried":null;
       const reviewable=card=>!unavailable(card);
       const noteMatches=card=>card.source?.path?card.source.path===managerNote:(card.source?.candidates||[]).includes(managerNote);
+      // Due cards always join; new, not-yet-due and suspended cards join only when toggled on.
+      // A suspended card counts as due when its due day has come, as in the row colours.
       function updateReview(shown){
-        confirmLarge=false;sessionCards=[];
-        const now=Date.now();let notDue=0,newSkipped=0;const excluded=new Map();
+        confirmLarge=false;sessionCards=[];sessionSuspended=[];
+        const now=Date.now(),today=dayNumber(now,manifest.timing),skip=new Map(),add=(reason)=>skip.set(reason,(skip.get(reason)||0)+1);
         for(const card of shown){
           const reason=unavailable(card);
-          if(reason){excluded.set(reason,(excluded.get(reason)||0)+1);continue;}
-          const day=dueDay(card);
-          if(day===null&&managerDue!=="new"){newSkipped++;continue;}
-          if(day!==null&&!queueKind(card,states.get(card.id),manifest,now))notDue++;
-          sessionCards.push(card.id);
+          if(reason){add(reason);continue;}
+          const suspended=cardSuspended(card,states.get(card.id)),day=dueDay(card);
+          if(suspended&&!reviewInclude.suspended){add("suspended");continue;}
+          if(day===null){if(!reviewInclude.new){add("new");continue;}}
+          else if(!(suspended?day<=today:queueKind(card,states.get(card.id),manifest,now))&&!reviewInclude.notDue){add("not yet due");continue;}
+          sessionCards.push(card.id);if(suspended)sessionSuspended.push(card.id);
         }
         const waiting=!report&&managerMetric!=="all";
         reviewMatches.disabled=waiting||!sessionCards.length;
         reviewMatches.textContent=`Review these ${sessionCards.length.toLocaleString()} cards`;
         sessionInfo.textContent=waiting?"Waiting for review statistics…":
-          [notDue&&`${notDue.toLocaleString()} not yet due`,newSkipped&&`${newSkipped.toLocaleString()} new skipped (set the due filter to New to include them)`,
-            ...[...excluded].map(([reason,n])=>`${n.toLocaleString()} ${reason} skipped`)].filter(Boolean).join(" · ");
+          [...skip].map(([reason,n])=>`${n.toLocaleString()} ${reason} skipped`).join(" · ");
       }
       reviewMatches.onclick=()=>{
         if(!sessionCards.length||!leaveEditor())return;
@@ -4734,7 +4748,7 @@ function maintenanceFileChoices(rules,io){
           sessionInfo.textContent="Answers reschedule these cards. Cards answered early gain less memory stability than on-time reviews.";return;
         }
         const deckName=studyConfig?.decks[managerDeck]?.name||manifest.scheduling?.decks[managerDeck]?.name;
-        startOnDemand([...sessionCards],[deckName,managerNote&&managerNote.split("/").at(-1),managerQuery.trim()&&`“${managerQuery.trim()}”`].filter(Boolean).join(" · ")||"Card browser results");
+        startOnDemand([...sessionCards],[deckName,managerNote&&managerNote.split("/").at(-1),managerQuery.trim()&&`“${managerQuery.trim()}”`].filter(Boolean).join(" · ")||"Card browser results",sessionSuspended);
       };
       async function edit(card) {
         const token=operation;editedCardId=card.id;card=await rendered(card);if(disposed||token!==operation||editedCardId!==card.id)return;
@@ -4754,7 +4768,8 @@ function maintenanceFileChoices(rules,io){
         metadata.createEl("p",{text:`Card ID: ${card.id}`});
         if(card.source?.path)editor.createEl("a",{text:"Open source"}).onclick=()=>api.workspace.openLinkText(card.source.path,"","tab");
         const cardActions=editor.createDiv();
-        if(reviewable(card))cardActions.createEl("button",{text:"Review now"}).onclick=()=>{if(leaveEditor())startOnDemand([card.id],label(card));};
+        // Choosing one card is explicit, so it can be reviewed even if suspended or not due.
+        if(reviewable(card))cardActions.createEl("button",{text:"Review now"}).onclick=()=>{if(leaveEditor())startOnDemand([card.id],label(card),[card.id]);};
         if(card.source?.path)cardActions.createEl("button",{text:"Browse cards from this note"}).onclick=()=>{managerNote=card.source.path;note.value=managerNote;renderList();};
         if(card.content_error)editor.createEl("p",{text:card.content_error,cls:"srs-errors"});
         const statsLine=editor.createEl("p");
@@ -5045,9 +5060,9 @@ function maintenanceFileChoices(rules,io){
       if(!await whenIdle()||shown!==card)return;
       busy=true;actions.querySelectorAll("button").forEach(b=>b.disabled=true);secondaryActions.querySelectorAll("button").forEach(b=>b.disabled=true);
       try {
-        const previous=card.card_settings?.suspended??null;
-        await writeCardSettings(card,{suspended:true});
-        lastSuspension={card,previous,deck:selectedDeck,group:activeGroup};
+        const previous=card.card_settings?.suspended??null,session=onDemand,allowed=session?.suspended.delete(card.id);
+        try{await writeCardSettings(card,{suspended:true});}catch(e){if(allowed)session.suspended.add(card.id);throw e;}
+        lastSuspension={card,previous,deck:selectedDeck,group:activeGroup,session,allowed};
         await draw();
       }catch(e){clearCard();message(e);notice.textContent+=" — review paused. Refresh to retry.";}
       finally{busy=false;if(pending){pending=false;scheduleRefresh();}}
@@ -5058,6 +5073,7 @@ function maintenanceFileChoices(rules,io){
       busy=true;
       try {
         await writeCardSettings(target.card,{suspended:target.previous});
+        if(target.allowed)target.session.suspended.add(target.card.id);
         lastSuspension=null;selectedDeck=target.deck;
         panel="";managing=false;reviewing=true;
         await draw();notice.textContent="Suspension undone.";
@@ -5215,6 +5231,9 @@ function maintenanceFileChoices(rules,io){
       if(busy||shown!==card||card.content_error)return;
       busy=true;actions.querySelectorAll("button").forEach(b=>b.disabled=true);
       const session=onDemand;
+      // A card suspended only by its imported queue would lose that suspension with
+      // the new state, so answering it records the suspension as a card setting.
+      const keepSuspended=card.card_settings?.suspended==null&&cardSuspended(card,states.get(card.id));
       try {
         const result=await withStoreLock(identity,async()=>{
           if((await json(`${dataRoot}/manifest.json`)).revision!==manifest.revision)throw Error("Catalog changed; reopen the view");
@@ -5244,6 +5263,7 @@ function maintenanceFileChoices(rules,io){
           reviewFileMap().set(logPath,api.vault.getAbstractFileByPath(logPath));
           dirty.add(logPath);await syncIndex();return null;
         });
+        if(!result&&keepSuspended)await writeCardSettings(card,{suspended:true});
         await draw();if(result)notice.textContent=result;
       }catch(e){clearCard();message(e);notice.textContent+=" — review paused. Refresh to retry.";}
       finally{busy=false;if(pending){pending=false;scheduleRefresh();}}
