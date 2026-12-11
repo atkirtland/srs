@@ -4829,16 +4829,21 @@ function maintenanceFileChoices(rules,io){
         let offset=0, more;
         const page=()=>{
           if(more)more.remove();
+          const now=Date.now();
           for(const {card} of matches.slice(offset,offset+50)) {
             const fsrs=states.get(card.id)?.state?.state??(card.queue===0?State.New:card.card_type===3?State.Relearning:card.card_type===2?State.Review:State.Learning);
-            const row=list.createDiv({cls:`srs-card-row srs-row-${fsrs===State.New?"new":fsrs===State.Review?"review":"learning"}`});
+            // Review cards that are not due yet get a muted tint instead of green.
+            // Suspension is drawn separately, so a suspended card keeps its status colour.
+            const suspended=cardSuspended(card,states.get(card.id)),day=dueDay(card);
+            const due=suspended?day!==null&&day<=dayNumber(now,manifest.timing):queueKind(card,states.get(card.id),manifest,now);
+            const kind=fsrs===State.New?"new":fsrs!==State.Review?"learning":due?"review":"waiting";
+            const row=list.createDiv({cls:`srs-card-row srs-row-${kind}${suspended?" srs-row-suspended":""}`});
             const button=row.createEl("button",{text:label(card),attr:{"aria-label":`Edit ${label(card)}`,"aria-pressed":String(editedCardId===card.id)}});
             rowButtons.set(card.id,button);button.onclick=()=>edit(card);
             const stats=report?.cards.get(card.id);
             if(report)row.createEl("small",{text:`${stats?.attempts||0} attempts · ${stats?.again||0} Again · ${((stats?.duration||0)/60000).toFixed(1)} min`});
             if(card.content_error)row.createEl("small",{text:"Content error",cls:"srs-error-badge"});
-            const day=dueDay(card);
-            row.createEl("span",{text:`${cardSuspended(card,states.get(card.id))?"Suspended":"Active"} · ${day===null?"New":`Due ${dayDate(day)}`} · ${card.group?card.group+"/":""}${card.template_key||card.anki_ordinal} · ${manifest.scheduling?.decks[card.deck_id]?.name||""}${card.card_settings?.tags?.length?" · "+card.card_settings.tags.join(", "):""}`});
+            row.createEl("span",{text:`${suspended?"Suspended":"Active"} · ${day===null?"New":`Due ${dayDate(day)}`} · ${card.group?card.group+"/":""}${card.template_key||card.anki_ordinal} · ${manifest.scheduling?.decks[card.deck_id]?.name||""}${card.card_settings?.tags?.length?" · "+card.card_settings.tags.join(", "):""}`});
           }
           offset+=50;
           if(offset<matches.length){more=list.createEl("button",{text:"Show more cards"});more.onclick=page;}
