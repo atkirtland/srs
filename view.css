@@ -22,9 +22,19 @@
 .ankobs-srs .srs-counts .srs-active { font-weight: 700; padding: 0 .3em; border-radius: .3em; background: color-mix(in srgb, currentColor 15%, transparent); }
 .ankobs-srs .srs-deck-filters, .ankobs-srs .srs-card-filters { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; }
 .ankobs-srs .srs-deck-filters input, .ankobs-srs .srs-card-filters input { flex: 1 1 18rem; min-width: 0; }
-.ankobs-srs .srs-card-filters .srs-due-range { display: flex; align-items: center; gap: .3rem; }
-.ankobs-srs .srs-card-filters .srs-due-range[hidden] { display: none; }
-.ankobs-srs .srs-card-filters .srs-due-range input { flex: 0 1 auto; }
+.ankobs-srs .srs-browser-filters { display: grid; gap: .75rem; margin: 1rem 0; padding: .75rem; border: 1px solid var(--background-modifier-border); border-radius: 8px; }
+.ankobs-srs .srs-filter-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: .5rem .75rem; align-items: end; }
+.ankobs-srs .srs-filter-field { display: flex; flex-direction: column; gap: .2rem; min-width: 0; }
+.ankobs-srs .srs-filter-label { font-size: var(--font-ui-smaller); color: var(--text-muted); }
+.ankobs-srs .srs-filter-field input, .ankobs-srs .srs-filter-field select { width: 100%; min-width: 0; }
+.ankobs-srs .srs-due-range { display: flex; align-items: center; gap: .3rem; }
+.ankobs-srs .srs-due-range[hidden] { display: none; }
+.ankobs-srs .srs-due-range input { flex: 1 1 0; }
+.ankobs-srs .srs-tag-chips { display: flex; flex-wrap: wrap; gap: .3rem; grid-column: span 2; align-self: center; }
+.ankobs-srs .srs-tag-chip { display: inline-flex; border: 1px solid var(--background-modifier-border); border-radius: 999px; overflow: hidden; }
+.ankobs-srs .srs-tag-chip button { border: 0; border-radius: 0; box-shadow: none; padding: .15rem .5rem; height: auto; background: var(--background-secondary); }
+.ankobs-srs .srs-tag-excluded button:first-child { text-decoration: line-through; color: var(--text-error); }
+.ankobs-srs .srs-stats-status { grid-column: 1 / -1; }
 .ankobs-srs .srs-deck-list { border: 1px solid var(--srs-border); border-radius: .6rem; overflow: hidden; margin-bottom: 1rem; }
 .ankobs-srs .srs-deck + .srs-deck { border-top: 1px solid var(--srs-border); }
 .ankobs-srs .srs-deck > summary { display: grid; grid-template-columns: minmax(8rem, 1fr) auto auto; gap: .8rem; align-items: center; padding: .7rem; list-style: none; }

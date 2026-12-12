@@ -96,6 +96,18 @@ function validateStudyFilter(query) {
     for(const value of Object.values(query.properties))if(value && typeof value==="object" && !Array.isArray(value) && (Object.keys(value).join()!=="exists"||typeof value.exists!=="boolean"))throw Error("Unknown property filter operator");
   }
 }
+// Card browser search. Each text field matches its own value: every word must appear,
+// case-insensitively. A picked tag also matches its children (#a picks #a/b and a::b).
+function normalizeTag(tag){return String(tag).replace(/^#/,"").replaceAll("::","/").toLocaleLowerCase();}
+function tagMatches(tags,pick){const p=normalizeTag(pick);return tags.some(tag=>{const t=normalizeTag(tag);return t===p||t.startsWith(p+"/");});}
+function browserFilterMatches(fields,filter){
+  const words=(value,query)=>{const v=String(value||"").toLocaleLowerCase();return query.toLocaleLowerCase().split(/\s+/).filter(Boolean).every(w=>v.includes(w));};
+  for(const key of ["text","front","back","path","id"])if(filter[key]?.trim()&&!words(fields[key],filter[key]))return false;
+  const picks=filter.tags||[],include=picks.filter(p=>!p.exclude).map(p=>p.tag);
+  if(picks.some(p=>p.exclude&&tagMatches(fields.tags,p.tag)))return false;
+  if(include.length&&!(filter.tagMode==="any"?include.some(t=>tagMatches(fields.tags,t)):include.every(t=>tagMatches(fields.tags,t))))return false;
+  return true;
+}
 function matchesStudyFilter(card,query,manifest) {
   if(query.all && !query.all.every(q=>matchesStudyFilter(card,q,manifest)))return false;
   if(query.any && !query.any.some(q=>matchesStudyFilter(card,q,manifest)))return false;

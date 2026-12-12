@@ -1604,3 +1604,21 @@ test('adapter archives preserve exact pre-extraction configuration bytes and has
   await assert.rejects(()=>SRS.saveSchedulerConfig(store,'configs',invalid),/Unsupported scheduler version/);
 });
 
+
+test('card browser filters match each field separately and pick tags hierarchically',()=>{
+  const fields={text:'x1 bio cell mitochondria powerhouse',front:'What is the mitochondria?',back:'The powerhouse of the cell',path:'wiki/bio/cell.md',id:'x1 local:n1',tags:['bio/cell','Exam::Final']};
+  const match=filter=>SRS.browserFilterMatches(fields,{text:'',front:'',back:'',path:'',id:'',tags:[],tagMode:'all',...filter});
+  assert.equal(match({}),true);
+  assert.equal(match({front:'MITOCHONDRIA what'}),true,'words match in any order, ignoring case');
+  assert.equal(match({front:'powerhouse'}),false,'question search ignores the answer');
+  assert.equal(match({back:'powerhouse'}),true);
+  assert.equal(match({path:'wiki/bio/'}),true);
+  assert.equal(match({id:'local:n1'}),true);
+  assert.equal(match({tags:[{tag:'bio'}]}),true,'parent tag picks child tags');
+  assert.equal(match({tags:[{tag:'#exam/final'}]}),true,':: and / nest the same way, ignoring case');
+  assert.equal(match({tags:[{tag:'bi'}]}),false,'tags match whole segments');
+  assert.equal(match({tags:[{tag:'bio'},{tag:'chem'}]}),false);
+  assert.equal(match({tags:[{tag:'bio'},{tag:'chem'}],tagMode:'any'}),true);
+  assert.equal(match({tags:[{tag:'exam',exclude:true}]}),false,'excluded tags remove cards');
+  assert.equal(match({tags:[{tag:'chem',exclude:true}],tagMode:'any'}),true);
+});

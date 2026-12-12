@@ -243,7 +243,9 @@
       try{localStorage.setItem(positionKey,JSON.stringify({reviewing:reviewing&&!onDemand,deck:selectedDeck,group:activeGroup}));}catch{}
     }
     let deckQuery="", expandedDecks=new Set(), editingDeckId=null;
-    let managing=false, managerQuery="", managerStatus="all", managerDeck="", managerGroup="", managerDue="all", managerDueFrom="", managerDueTo="", managerNote="", editedCardId=null, managerDirty=false;
+    // Card browser filters; the deck, review filter and sort are set separately by callers.
+    const blankFilters=()=>({text:"",front:"",back:"",path:"",id:"",status:"all",group:"",template:"",tags:[],tagMode:"all",due:"all",dueFrom:"",dueTo:""});
+    let managing=false, managerFilters=blankFilters(), managerDeck="", editedCardId=null, managerDirty=false;
     // An on-demand session reviews a fixed list of cards chosen in the card browser,
     // whether or not they are due. Cards leave it once answered, unless still learning.
     let onDemand=null;const ON_DEMAND_CONFIRM=100;
@@ -667,7 +669,7 @@
           const buttons=summary.createDiv({cls:"srs-deck-actions"});
           buttons.createEl("button",{text:"Review",attr:{"aria-label":`Review ${n.name}`}}).onclick=e=>{e.preventDefault();selectedDeck=n.id;onDemand=null;reviewing=true;guardedDraw();};
           buttons.createEl("button",{text:"Browse cards",attr:{"aria-label":`Browse cards in ${n.name}`}}).onclick=e=>{
-            e.preventDefault();managerDeck=n.id;managerMetric="all";managerQuery="";managerStatus="all";managerGroup="";managerDue="all";managerDueFrom="";managerDueTo="";managerNote="";editedCardId=null;managing=true;guardedDraw();
+            e.preventDefault();managerDeck=n.id;managerMetric="all";managerFilters=blankFilters();editedCardId=null;managing=true;guardedDraw();
           };
           if(studyConfig)buttons.createEl("button",{text:"Edit",attr:{"aria-label":`Edit deck ${n.name}`}}).onclick=e=>{e.preventDefault();editingDeckId=n.id;panel="deck";guardedDraw();};
           const children=details.createDiv({cls:"srs-subdecks"});build(n.children,children);
@@ -708,7 +710,7 @@
     function openAnalyzedCards(metric="all"){
       // Attention lists put the cards costing the most review time first.
       panel="";managing=true;managerMetric=metric;managerSort=metric==="time"||metric.startsWith("attention")?"duration":"again";
-      managerQuery="";managerStatus="all";managerGroup="";managerDue="all";managerDueFrom="";managerDueTo="";managerDeck="";editedCardId=null;guardedDraw();
+      managerFilters=blankFilters();managerDeck="";editedCardId=null;guardedDraw();
     }
     function showAnalytics(available){
       homepage.createEl("h2",{text:"Review analytics"});
@@ -756,47 +758,98 @@
       includeToggle("new","New cards");includeToggle("notDue","Not yet due");includeToggle("suspended","Suspended");
       const sessionInfo=sessionBar.createEl("span",{cls:"srs-muted"});
       let sessionCards=[],sessionSuspended=[],confirmLarge=false;
-      const filters=homepage.createDiv({cls:"srs-card-filters"});
-      const search=filters.createEl("input",{type:"search",value:managerQuery,attr:{placeholder:"Search cards, sources, templates, or tags","aria-label":"Search cards"}});
-      const status=filters.createEl("select",{attr:{"aria-label":"Card status"}});
-      for(const [value,text] of [["all","All cards"],["active","Active cards"],["suspended","Suspended cards"],["errors","Content errors"]])status.createEl("option",{value,text});
-      status.value=managerStatus;
-      const deck=filters.createEl("select",{attr:{"aria-label":"Card deck"}});
-      deck.createEl("option",{value:"",text:"All decks"});
-      for(const [id,d] of Object.entries(studyConfig?.decks||manifest.scheduling?.decks||{}).sort(([,a],[,b])=>a.name.localeCompare(b.name)))deck.createEl("option",{value:id,text:d.name});
-      deck.value=managerDeck;
-      const group=filters.createEl("select",{attr:{"aria-label":"Template group"}});
-      group.createEl("option",{value:"",text:"All template groups"});
-      for(const name of [...new Set(available.map(c=>c.group).filter(Boolean))].sort())group.createEl("option",{value:name,text:name});
-      group.value=managerGroup;
+      // Filters are laid out as labelled fields: text fields search one value each,
+      // and fields with known values (decks, templates, tags…) are pickers.
+      const filters=homepage.createDiv({cls:"srs-browser-filters"});
+      const field=(parent,text)=>{const label=parent.createEl("label",{cls:"srs-filter-field"});label.createSpan({text,cls:"srs-filter-label"});return label;};
+      const select=(parent,text,options,value,aria=text)=>{const el=field(parent,text).createEl("select",{attr:{"aria-label":aria}});for(const [v,t] of options)el.createEl("option",{value:v,text:t});el.value=value;return el;};
+      const textFields=filters.createDiv({cls:"srs-filter-row"});
+      const textInputs={};
+      for(const [key,text,placeholder,aria] of [["text","Any field","Search everything","Search cards"],["front","Question","Question text"],["back","Answer","Answer text"],["path","Source note","Path or folder"],["id","Card or note ID","ID"]]){
+        const input=textInputs[key]=field(textFields,text).createEl("input",{type:"search",value:managerFilters[key],attr:{placeholder,"aria-label":aria||text}});
+        input.oninput=()=>{managerFilters[key]=input.value;renderList();};
+      }
       // Notes that produce cards: a resolved source file, or a candidate path that is a file.
       const notePaths=new Set(),candidatePaths=new Set();
       for(const c of available){if(c.source?.path)notePaths.add(c.source.path);else for(const p of c.source?.candidates||[])candidatePaths.add(p);}
       for(const p of candidatePaths)if(api.vault.getAbstractFileByPath(p)?.stat)notePaths.add(p);
       const noteListId=`srs-note-paths-${Math.random().toString(36).slice(2)}`;
-      const note=filters.createEl("input",{type:"search",value:managerNote,attr:{placeholder:"Note path",list:noteListId,"aria-label":"Source note"}});
-      const noteList=filters.createEl("datalist",{attr:{id:noteListId}});
+      textInputs.path.setAttribute("list",noteListId);
+      const noteList=textFields.createEl("datalist",{attr:{id:noteListId}});
       for(const path of [...notePaths].sort())noteList.createEl("option",{value:path});
-      const due=filters.createEl("select",{attr:{"aria-label":"Due date"}});
+      const pickers=filters.createDiv({cls:"srs-filter-row"});
+      const deck=select(pickers,"Deck",[["","All decks"],...Object.entries(studyConfig?.decks||manifest.scheduling?.decks||{}).sort(([,a],[,b])=>a.name.localeCompare(b.name)).map(([id,d])=>[id,d.name])],managerDeck,"Card deck");
+      const group=select(pickers,"Template group",[["","All groups"],...[...new Set(available.map(c=>c.group).filter(Boolean))].sort().map(g=>[g,g])],managerFilters.group);
+      const template=field(pickers,"Template").createEl("select",{attr:{"aria-label":"Template"}});
+      // Template keys repeat across groups, so the list follows the chosen group.
+      const fillTemplates=()=>{
+        template.empty();template.createEl("option",{value:"",text:"All templates"});
+        const keys=[...new Set(available.filter(c=>!managerFilters.group||c.group===managerFilters.group).map(c=>c.template_key).filter(Boolean))].sort();
+        for(const key of keys)template.createEl("option",{value:key,text:key});
+        if(!keys.includes(managerFilters.template))managerFilters.template="";
+        template.value=managerFilters.template;
+      };fillTemplates();
+      const status=select(pickers,"Status",[["all","All cards"],["active","Active"],["suspended","Suspended"],["errors","Content errors"]],managerFilters.status,"Card status");
+      const dueField=field(pickers,"Due");
+      const due=dueField.createEl("select",{attr:{"aria-label":"Due date"}});
       for(const [value,text] of [["all","Any due date"],["overdue","Overdue"],["today","Due today or earlier"],["tomorrow","Due tomorrow"],["week","Due within 7 days"],["month","Due within 30 days"],["new","New (not yet scheduled)"],["range","Due between dates…"]])due.createEl("option",{value,text});
-      due.value=managerDue;
-      const dueRange=filters.createSpan({cls:"srs-due-range"});
-      const dueFrom=dueRange.createEl("input",{type:"date",value:managerDueFrom,attr:{"aria-label":"Due on or after"}});
+      due.value=managerFilters.due;
+      const dueRange=dueField.createSpan({cls:"srs-due-range"});
+      const dueFrom=dueRange.createEl("input",{type:"date",value:managerFilters.dueFrom,attr:{"aria-label":"Due on or after"}});
       dueRange.createSpan({text:"–"});
-      const dueTo=dueRange.createEl("input",{type:"date",value:managerDueTo,attr:{"aria-label":"Due on or before"}});
-      dueRange.hidden=managerDue!=="range";
-      const metric=filters.createEl("select",{attr:{"aria-label":"Review filter"}});
+      const dueTo=dueRange.createEl("input",{type:"date",value:managerFilters.dueTo,attr:{"aria-label":"Due on or before"}});
+      dueRange.hidden=managerFilters.due!=="range";
       const metrics=[["all","All cards"],["reviewed","Reviewed in period"],["difficult","3+ Again answers"],["time","Has recorded review time"],["attention","Needs attention"],
         ...Object.keys(AUDIT_REASONS).map(key=>[`attention:${key}`,attentionLabel(`attention:${key}`)])];
       if(!metrics.some(([value])=>value===managerMetric))metrics.push([managerMetric,"Chart selection"]);
-      for(const [value,text] of metrics)metric.createEl("option",{value,text});
-      metric.value=managerMetric;
-      const sort=filters.createEl("select",{attr:{"aria-label":"Sort cards"}});
-      for(const [value,text] of [["again","Most Again answers"],["due","Due date (soonest first)"],["duration","Most time spent"],["attempts","Most attempts"],["lapses","Most lifetime lapses"],["name","Card name"]])sort.createEl("option",{value,text});
-      sort.value=managerSort;
+      const metric=select(pickers,"Review history",metrics,managerMetric,"Review filter");
+      const sort=select(pickers,"Sort by",[["again","Most Again answers"],["due","Due date (soonest first)"],["duration","Most time spent"],["attempts","Most attempts"],["lapses","Most lifetime lapses"],["name","Card name"]],managerSort,"Sort cards");
+      // Tags: source-note tags (frontmatter until content is checked, which adds block and
+      // row tags) plus card-specific tags. Picked tags show as chips; clicking one excludes it.
+      const frontmatterTags=new Map();
+      const sourceTags=card=>{
+        if(card.source_tags)return card.source_tags;
+        const path=card.source?.path;if(!path?.endsWith(".md"))return [];
+        if(!frontmatterTags.has(path)){
+          const file=api.vault.getAbstractFileByPath(path),tags=file&&api.metadataCache.getFileCache(file)?.frontmatter?.tags;
+          frontmatterTags.set(path,(Array.isArray(tags)?tags:String(tags||"").split(/[\s,]+/)).map(String).filter(Boolean));
+        }
+        return frontmatterTags.get(path);
+      };
+      const cardTags=card=>[...new Set([...sourceTags(card),...(card.card_settings?.tags||[])].map(tag=>tag.replace(/^#/,"")))];
+      const tagCounts=new Map();
+      for(const card of available)if(!card.retired)for(const tag of cardTags(card))tagCounts.set(tag,(tagCounts.get(tag)||0)+1);
+      const tagRow=filters.createDiv({cls:"srs-filter-row srs-tag-filter"});
+      const tagField=field(tagRow,"Tags");
+      const tagListId=`srs-tags-${Math.random().toString(36).slice(2)}`;
+      const tagInput=tagField.createEl("input",{type:"search",attr:{"aria-label":"Add tag filter",placeholder:tagCounts.size?`Pick from ${tagCounts.size.toLocaleString()} tags`:"No tags found",list:tagListId}});
+      const tagList=tagField.createEl("datalist",{attr:{id:tagListId}});
+      for(const [tag,n] of [...tagCounts].sort(([a],[b])=>a.localeCompare(b)))tagList.createEl("option",{value:tag,attr:{label:`${n.toLocaleString()} card${n===1?"":"s"}`}});
+      const tagMode=select(tagRow,"Match",[["all","All picked tags"],["any","Any picked tag"]],managerFilters.tagMode,"Tag match");
+      const chips=tagRow.createDiv({cls:"srs-tag-chips"});
+      const renderChips=()=>{
+        chips.empty();
+        for(const pick of managerFilters.tags){
+          const chip=chips.createSpan({cls:`srs-tag-chip${pick.exclude?" srs-tag-excluded":""}`});
+          const toggle=chip.createEl("button",{text:`${pick.exclude?"not ":""}#${pick.tag}`,attr:{title:pick.exclude?"Click to require this tag":"Click to exclude this tag","aria-pressed":String(pick.exclude)}});
+          toggle.onclick=()=>{pick.exclude=!pick.exclude;renderChips();renderList();};
+          chip.createEl("button",{text:"×",attr:{"aria-label":`Remove tag ${pick.tag}`}}).onclick=()=>{managerFilters.tags=managerFilters.tags.filter(p=>p!==pick);renderChips();renderList();};
+        }
+        tagMode.disabled=managerFilters.tags.filter(p=>!p.exclude).length<2;
+      };
+      const addTag=()=>{
+        const tag=tagInput.value.trim().replace(/^#/,"");if(!tag)return;
+        if(!managerFilters.tags.some(p=>p.tag===tag))managerFilters.tags.push({tag,exclude:false});
+        tagInput.value="";renderChips();renderList();
+      };
+      // Picking from the list fills the input in one step; typed tags are added with Enter.
+      tagInput.oninput=e=>{if(e.inputType!=="insertText"&&tagCounts.has(tagInput.value.trim().replace(/^#/,"")))addTag();};
+      tagInput.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();addTag();}};
+      renderChips();
+      const clear=tagRow.createEl("button",{text:"Clear filters",cls:"srs-clear-filters"});
       // Statistics load in the background so the editor opens at once (e.g. from Card settings).
       let report=analyticsCurrent(),audit=auditCards(available,report),reportError=null,editorStats=null;
-      const statsStatus=filters.createEl("span",{cls:"srs-muted"});
+      const statsStatus=tagRow.createEl("span",{cls:"srs-muted srs-stats-status"});
       const showStatsStatus=()=>{statsStatus.textContent=reportError?`Review statistics unavailable: ${reportError.message}`:
         report?`Review statistics: last ${analyticsDays} study days`:`Loading review statistics for the last ${analyticsDays} study days…`;};
       showStatsStatus();
@@ -805,8 +858,12 @@
       const list=browser.createDiv({cls:"srs-card-list"}), editor=browser.createDiv({cls:"srs-card-editor"});
       const emptyEditor=()=>{editor.empty();editor.createEl("p",{text:"Select a card to preview its question and answer, suspend it, or edit its tags.",cls:"srs-empty"});};
       emptyEditor();
-      const entries=available.map(card=>({card,text:[card.id,card.note_uid,card.group,card.anki_notetype,card.template_key,card.source?.path,...(card.source?.candidates||[]),
-        manifest.scheduling?.decks[card.deck_id]?.name,card.frontText,card.backText,card.content_error,...(card.card_settings?.tags||[])].join(" ").toLocaleLowerCase()}));
+      const entries=available.map(card=>{
+        const tags=cardTags(card),paths=[card.source?.path,...(card.source?.candidates||[])].filter(Boolean).join(" ");
+        const fields={front:card.frontText,back:card.backText,path:paths,id:[card.id,card.note_uid].join(" "),tags,
+          text:[card.id,card.note_uid,card.group,card.anki_notetype,card.template_key,paths,manifest.scheduling?.decks[card.deck_id]?.name,card.frontText,card.backText,card.content_error,...tags].join(" ")};
+        return {card,fields};
+      });
       const searchContent=homepage.createEl("button",{text:"Search card content"});
       searchContent.onclick=()=>checkContent(managerDeck,true);
       const unchecked=available.filter(c=>inScope(c,managerDeck)&&!contentCache.has(c.id)).length;
@@ -828,7 +885,6 @@
       // Cards an on-demand session can never answer, and why.
       const unavailable=card=>card.retired?"retired":card.content_error?"with content errors":skipped.has(card.id)?"buried":null;
       const reviewable=card=>!unavailable(card);
-      const noteMatches=card=>card.source?.path?card.source.path===managerNote:(card.source?.candidates||[]).includes(managerNote);
       // Due cards always join; new, not-yet-due and suspended cards join only when toggled on.
       // A suspended card counts as due when its due day has come, as in the row colours.
       function updateReview(shown){
@@ -856,7 +912,7 @@
           sessionInfo.textContent="Answers reschedule these cards. Cards answered early gain less memory stability than on-time reviews.";return;
         }
         const deckName=studyConfig?.decks[managerDeck]?.name||manifest.scheduling?.decks[managerDeck]?.name;
-        startOnDemand([...sessionCards],[deckName,managerNote&&managerNote.split("/").at(-1),managerQuery.trim()&&`“${managerQuery.trim()}”`].filter(Boolean).join(" · ")||"Card browser results",sessionSuspended);
+        startOnDemand([...sessionCards],[deckName,managerFilters.path.trim()&&managerFilters.path.trim().split("/").at(-1),...managerFilters.tags.map(p=>`${p.exclude?"not ":""}#${p.tag}`),managerFilters.text.trim()&&`“${managerFilters.text.trim()}”`].filter(Boolean).join(" · ")||"Card browser results",sessionSuspended);
       };
       async function edit(card) {
         const token=operation;editedCardId=card.id;card=await rendered(card);if(disposed||token!==operation||editedCardId!==card.id)return;
@@ -878,7 +934,7 @@
         const cardActions=editor.createDiv();
         // Choosing one card is explicit, so it can be reviewed even if suspended or not due.
         if(reviewable(card))cardActions.createEl("button",{text:"Review now"}).onclick=()=>{if(leaveEditor())startOnDemand([card.id],label(card),[card.id]);};
-        if(card.source?.path)cardActions.createEl("button",{text:"Browse cards from this note"}).onclick=()=>{managerNote=card.source.path;note.value=managerNote;renderList();};
+        if(card.source?.path)cardActions.createEl("button",{text:"Browse cards from this note"}).onclick=()=>{managerFilters.path=textInputs.path.value=card.source.path;renderList();};
         if(card.content_error)editor.createEl("p",{text:card.content_error,cls:"srs-errors"});
         const statsLine=editor.createEl("p"),attention=editor.createDiv({cls:"srs-attention"});
         editorStats=()=>{const stats=report?.cards.get(card.id),state=states.get(card.id)?.state,lapses=`${state?.lapses||0} lifetime lapses`;
@@ -922,9 +978,8 @@
       }
       function renderList() {
         list.empty();rowButtons.clear();
-        const terms=managerQuery.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-        const deckName=manifest.scheduling?.decks[managerDeck]?.name;
-        const today=dayNumber(Date.now(),manifest.timing),from=dateDay(managerDueFrom),to=dateDay(managerDueTo);
+                const deckName=manifest.scheduling?.decks[managerDeck]?.name;
+        const today=dayNumber(Date.now(),manifest.timing),from=dateDay(managerFilters.dueFrom),to=dateDay(managerFilters.dueTo),managerDue=managerFilters.due;
         const selectedDue=card=>{
           if(managerDue==="all")return true;
           const day=dueDay(card);
@@ -946,7 +1001,8 @@
           if(managerMetric.startsWith("week:"))return report.weekCards.get(Number(managerMetric.slice(5)))?.has(card.id)||false;
           return false;
         };
-        const matches=entries.filter(({card,text})=>selectedMetric(card)&&selectedDue(card)&&!card.retired && (!managerGroup||card.group===managerGroup) && (!managerNote||noteMatches(card)) && terms.every(term=>text.includes(term)) &&
+        const {group:managerGroup,template:managerTemplate,status:managerStatus}=managerFilters;
+        const matches=entries.filter(({card,fields})=>selectedMetric(card)&&selectedDue(card)&&!card.retired && (!managerGroup||card.group===managerGroup) && (!managerTemplate||card.template_key===managerTemplate) && browserFilterMatches(fields,managerFilters) &&
           (managerStatus==="all" || (managerStatus==="errors" ? Boolean(card.content_error) : cardSuspended(card,states.get(card.id))===(managerStatus==="suspended"))) &&
           (studyConfig ? !managerDeck || deckMatches(card,managerDeck) : !deckName || manifest.scheduling.decks[card.deck_id]?.name===deckName || manifest.scheduling.decks[card.deck_id]?.name.startsWith(deckName+"::")));
         const dueOrder=card=>dueDay(card)??Infinity;
@@ -981,15 +1037,17 @@
           if(offset<matches.length){more=list.createEl("button",{text:"Show more cards"});more.onclick=page;}
         };page();
       }
-      search.oninput=()=>{managerQuery=search.value;renderList();};
       metric.onchange=()=>{managerMetric=metric.value;renderList();};sort.onchange=()=>{managerSort=sort.value;renderList();};
-      status.onchange=()=>{managerStatus=status.value;renderList();};
+      status.onchange=()=>{managerFilters.status=status.value;renderList();};
       deck.onchange=()=>{managerDeck=deck.value;renderList();};
-      group.onchange=()=>{managerGroup=group.value;renderList();};
-      note.oninput=()=>{managerNote=note.value.trim();renderList();};
-      due.onchange=()=>{managerDue=due.value;dueRange.hidden=managerDue!=="range";renderList();};
-      dueFrom.onchange=()=>{managerDueFrom=dueFrom.value;renderList();};
-      dueTo.onchange=()=>{managerDueTo=dueTo.value;renderList();};
+      group.onchange=()=>{managerFilters.group=group.value;fillTemplates();renderList();};
+      template.onchange=()=>{managerFilters.template=template.value;renderList();};
+      tagMode.onchange=()=>{managerFilters.tagMode=tagMode.value;renderList();};
+      due.onchange=()=>{managerFilters.due=due.value;dueRange.hidden=managerFilters.due!=="range";renderList();};
+      dueFrom.onchange=()=>{managerFilters.dueFrom=dueFrom.value;renderList();};
+      dueTo.onchange=()=>{managerFilters.dueTo=dueTo.value;renderList();};
+      // Clearing keeps the deck and sort; the review-history filter returns to all cards.
+      clear.onclick=()=>{managerFilters=blankFilters();managerMetric="all";editedCardId=null;guardedDraw();};
       renderList();
       const selected=available.find(card=>card.id===editedCardId);if(selected)edit(selected);
       if(!report)loadAnalytics({quiet:true}).then(loaded=>{
@@ -1294,7 +1352,7 @@
         context.createEl("button",{text:"End session"}).onclick=()=>{onDemand=null;reviewing=false;selectedDeck=null;guardedDraw();};
       }else{
       context.createEl("h2",{text:studyConfig?.decks[selectedDeck]?.name||manifest.scheduling?.decks[selectedDeck]?.name||activeGroup||"All decks"});
-      context.createEl("button",{text:"Browse cards"}).onclick=()=>{managerDeck=selectedDeck||"";managerMetric="all";managerQuery="";managerStatus="all";managerGroup="";managerDue="all";managerDueFrom="";managerDueTo="";managerNote="";editedCardId=null;managing=true;guardedDraw();};
+      context.createEl("button",{text:"Browse cards"}).onclick=()=>{managerDeck=selectedDeck||"";managerMetric="all";managerFilters=blankFilters();editedCardId=null;managing=true;guardedDraw();};
       }
 
       // Session skips do not change states, event logs, or the displayed counts.
