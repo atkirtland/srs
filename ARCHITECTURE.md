@@ -14,7 +14,7 @@ for record fields and event formats.
 | --- | --- |
 | `view.js`, `view.css` | Built reviewer loaded by Dataview. |
 | `tools/browser/` | Rendering, scheduling, indexing, analytics, and card maintenance. `tools/build.py` joins these files into `view.js`. |
-| `tools/browser/view/` | The reviewer view: one closure split into a file per screen (shell, data loading, decks, analytics, card browser, configuration, review), joined in filename order. Screens keep their testable logic in plain functions in `tools/browser/`, such as `browser-card-browser.js`. |
+| `tools/browser/view/` | The reviewer view: one closure split into a file per screen (shell, data loading, decks, analytics, card browser, configuration, review) plus the plumbing around them (runtime preparation and hand-over, undo, vault change tracking, startup), joined in filename order. Screens keep their testable logic in plain functions in `tools/browser/`: `browser-card-browser.js` for the card browser, `browser-review.js` for answer and settings events, undo and change tracking. |
 | `tools/srs_tools/` | Configuration, vault parsing, training, and deck audits. |
 | `migration/lib/` | Anki snapshot import, review bridge, native verification, and legacy conversion. |
 | `schemas/` | Configuration and store schemas. |

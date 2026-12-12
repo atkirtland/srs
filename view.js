@@ -3504,6 +3504,68 @@ function browserSessionLabel(deckName,filters){
   const path=filters.path.trim(),text=filters.text.trim();
   return [deckName,path&&path.split("/").at(-1),...filters.tags.map(p=>`${p.exclude?"not ":""}#${p.tag}`),text&&`“${text}”`].filter(Boolean).join(" · ")||"Card browser results";
 }
+// Review screen logic: the events an answer or a settings change appends, removing an
+// answer from its log on Undo, and which vault changes the reviewer must react to.
+// The view (view/60-review.js, 75-undo.js, 80-changes.js) does the I/O around these.
+
+const RATING_LABELS=["Again","Hard","Good","Easy"];
+
+// Name shown above a card under review.
+function reviewCardName(card){return card.template?.name||`${card.anki_notetype||card.group||"Card"} · Card ${(card.anki_ordinal??0)+1}`;}
+
+// Scheduling state before any local review: the imported baseline, or one derived from Anki's queue.
+function catalogProjection(card){
+  return card.baseline||{state:card.queue===0?State.New:card.card_type===3?State.Relearning:card.queue===2?State.Review:State.Learning,due:card.due_ms,queue:card.queue,anki_due:card.anki_due};
+}
+
+// What the review screen says once no card is left. `waiting` counts learning cards
+// that come back to an on-demand session later.
+function emptyQueueMessage(onDemand,waiting){
+  if(!onDemand)return "No cards ready for review in this session.";
+  if(waiting)return `${waiting} learning ${waiting===1?"card returns":"cards return"} to this session when due.`;
+  return "On-demand session complete.";
+}
+
+// Settings merge last-writer-wins by time_ms, so a change is stamped after every value it
+// replaces; a slower clock here (or a second change in the same millisecond) must not lose.
+// `fields` is the card's current settings row from the review index.
+function cardSettingsEvent(card,changes,{fields,deviceId,now}){
+  const newest=Math.max(0,...Object.values(fields||{}).map(field=>field.time_ms));
+  return {format_version:2,kind:"card_settings",id:crypto.randomUUID(),device_id:deviceId,card_id:card.id,time_ms:Math.max(now,newest+1),changes};
+}
+
+// The event an answer appends. `value` is the card's state before the answer, `next` the
+// scheduler's state after it, and `early` marks an on-demand answer before the card was due.
+function answerEvent({card,value,next,rating,now,started,early,schedulerConfigId,deviceId,manifest,profileId}){
+  return {format_version:2,kind:"answer",id:crypto.randomUUID(),device_id:deviceId,card_id:card.id,
+    deck_id:card.deck_id,...(profileId!==undefined?{profile_id:profileId}:{}),import_id:manifest.import_id,parent:value.parent,
+    review_time_ms:now,duration_ms:Math.max(0,now-started),rating,was_new:value.state.state===State.New,
+    was_review:value.state.state===State.Review,...(early?{early:true}:{}),scheduler_config_id:schedulerConfigId,state:next};
+}
+
+// Undo: the log text without its last line, which must be the answer being undone.
+// Anything else (a partial write, a later event) leaves the log alone.
+function withoutLastLogEvent(text,eventId){
+  if(!text?.endsWith("\n"))throw Error("Review log changed; undo is unavailable.");
+  const end=text.length-1,start=text.lastIndexOf("\n",end-1)+1;
+  if(JSON.parse(text.slice(start,end)).id!==eventId)throw Error("Another event was saved after this review; undo is unavailable.");
+  return text.slice(0,start);
+}
+
+// What a changed vault path touches: review logs, the imported catalog, or configuration.
+function changedPathEffects(path,root,dataRoot){
+  if(path.startsWith(`${dataRoot}/reviews/`))return {reviews:true,catalog:false,config:false};
+  return {reviews:false,
+    catalog:path===`${dataRoot}/manifest.json`||path===`${dataRoot}/catalog.pending.json`||path.startsWith(`${dataRoot}/cards/`)||path.startsWith(`${dataRoot}/notes/`),
+    config:path.startsWith(`${root}/config/`)||[`${root}/config.json`,`${root}/study.json`,`${dataRoot}/profiles.json`].includes(path)};
+}
+
+// Whether a card's content is read from `path`: its source note, a candidate note or
+// folder, or the folders its preparation step reads.
+function cardDependsOnPath(card,path){
+  const source=card.source;
+  return source?.prepare==="prepare_president_notes"&&path.startsWith("wiki/people/us-presidents/")||source?.path===path||source?.candidates?.some(p=>path===p||path.startsWith(p+"/"))||source?.prepare==="prepare_taxonomy_notes"&&path.startsWith("wiki/life/");
+}
 // In-memory scheduling index. Catalog scans belong to construction, not navigation.
 const INDEX_KINDS = ["new", "review", "intraday", "interday"];
 const indexZeros = () => ({new:0,review:0,intraday:0,interday:0,total:0,errors:0});
@@ -4086,7 +4148,7 @@ function maintenanceFileChoices(rules,io){
 }
 
   if (globalThis.__SRS_TEST__) {
-    globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserFilterMatches, blankBrowserFilters, frontmatterTagList, browserCardTags, browserSearchFields, browserPickersMatch, cardDueDay, dueFilterMatches, metricMatches, compareBrowserCards, browserRowStatus, planBrowserSession, browserSessionLabel, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
+    globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserFilterMatches, blankBrowserFilters, frontmatterTagList, browserCardTags, browserSearchFields, browserPickersMatch, cardDueDay, dueFilterMatches, metricMatches, compareBrowserCards, browserRowStatus, planBrowserSession, browserSessionLabel, State, RATING_LABELS, reviewCardName, catalogProjection, emptyQueueMessage, cardSettingsEvent, answerEvent, withoutLastLogEvent, changedPathEffects, cardDependsOnPath, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
       deckTree, queueKind, reviewQueueV2, reviewIntervalLabel, nextStateV2, studyDay, studyDayStart, dayNumber, cardSuspended,
       ReviewIndex, appendReview, validateEvent, saveSchedulerConfig, verifySchedulerConfig, parseCSV, indexRows, configuredCards, initialState};
     return;
@@ -5013,7 +5075,7 @@ function maintenanceFileChoices(rules,io){
         const history=editor.createEl("details");history.createEl("summary",{text:"Review history"});
         let historyLoaded=false;history.ontoggle=async()=>{if(!history.open||historyLoaded)return;historyLoaded=true;
           try{const events=await index.reviewsFor(card.id);history.createEl("p",{text:`${events.length} attempts (latest 100 shown)`});
-          for(const event of events.slice(0,100))history.createEl("p",{text:`${new Date(event.review_time_ms).toLocaleString()} · ${["Again","Hard","Good","Easy"][event.rating-1]} · ${((event.duration_ms||0)/1000).toFixed(1)}s · ${event.kind==="historical_review"?"Anki":"Local"}`});
+          for(const event of events.slice(0,100))history.createEl("p",{text:`${new Date(event.review_time_ms).toLocaleString()} · ${RATING_LABELS[event.rating-1]} · ${((event.duration_ms||0)/1000).toFixed(1)}s · ${event.kind==="historical_review"?"Anki":"Local"}`});
           }catch(e){history.createEl("p",{text:e.message});historyLoaded=false;}};
         const suspension=editor.createEl("label",{text:"Suspended "});
         const suspended=suspension.createEl("input",{type:"checkbox"});
@@ -5242,11 +5304,8 @@ function maintenanceFileChoices(rules,io){
       return withStoreLock(identity,async()=>{
         if((await json(`${dataRoot}/manifest.json`)).revision!==manifest.revision)throw Error("Catalog changed; reopen the view");
         await syncIndex();
-        // Settings merge last-writer-wins by time_ms, so stamp a change after every value it
-        // replaces; a slower clock here (or a second change in the same millisecond) must not lose.
         const row=await index.get("card_settings",card.id);
-        const newest=Math.max(0,...Object.values(row?.fields||{}).map(field=>field.time_ms));
-        const event={format_version:2,kind:"card_settings",id:crypto.randomUUID(),device_id:deviceId,card_id:card.id,time_ms:Math.max(Date.now(),newest+1),changes};
+        const event=cardSettingsEvent(card,changes,{fields:row?.fields,deviceId,now:Date.now()});
         validateEvent(event,manifest.import_id);
         const logPath=await appendReview(store,`${dataRoot}/reviews`,event);
         reviewFileMap().set(logPath,api.vault.getAbstractFileByPath(logPath));
@@ -5306,7 +5365,7 @@ function maintenanceFileChoices(rules,io){
         answerFeedback.createEl("span",{text:"Card suspended"});
         answerFeedback.createEl("button",{text:"Undo"}).onclick=undoSuspension;
       }else if(reviewing&&!managing&&!panel&&undoReview()){
-        const last=undoReview(),label=["Again","Hard","Good","Easy"][last.event.rating-1];
+        const last=undoReview(),label=RATING_LABELS[last.event.rating-1];
         answerFeedback.createEl("span",{text:`Saved: ${label}`,attr:{"data-rating":String(last.event.rating)}});
         answerFeedback.createEl("button",{text:"Undo"}).onclick=()=>undoButton.onclick();
       }
@@ -5317,6 +5376,118 @@ function maintenanceFileChoices(rules,io){
       sourcesButton.setAttribute("aria-pressed",String(panel==="sources"));
       analyticsButton.setAttribute("aria-pressed",String(panel==="analytics"));
       manage.setAttribute("aria-pressed",String(managing));
+      const {snapshot,available}=await prepareRuntime();
+      if(panel==="analytics")await loadAnalytics();
+      if(panel==="analytics"){showAnalytics(available);return;}
+      if(panel){showConfiguration(panel);return;}
+      if(managing){await showCardManager(available);return;}
+      if(!reviewing && manifest.scheduling) {
+        const queue={tree:await measure("Deck screen",()=>schedulingIndex.tree(activeGroup))};
+        showDecks(queue,available);notice.textContent=`${cards.length.toLocaleString()} cards · ${knownErrors.size.toLocaleString()} known content errors · ${(Math.max(0,schedulingIndex.counts().total-new Set([...contentCache.keys(),...scanProgress.results.keys()]).size)).toLocaleString()} unchecked`;
+        return;
+      }
+      await showReview(available,snapshot);
+    }
+    // The review screen: the session's next card, its answer buttons and card menu.
+    async function showReview(available,snapshot) {
+      const queue=onDemand?onDemandQueue():await measure("Selected queue",()=>schedulingIndex?schedulingIndex.queue(selectedDeck,activeGroup):reviewQueueV2(available,states,snapshot.activity,manifest,Date.now(),activeGroup));
+      if(onDemand){
+        context.createEl("h2",{text:`On demand: ${onDemand.label}`});
+        context.createEl("button",{text:"Back to cards"}).onclick=()=>{onDemand=null;managing=true;guardedDraw();};
+        context.createEl("button",{text:"End session"}).onclick=()=>{onDemand=null;reviewing=false;selectedDeck=null;guardedDraw();};
+      }else{
+      context.createEl("h2",{text:studyConfig?.decks[selectedDeck]?.name||manifest.scheduling?.decks[selectedDeck]?.name||activeGroup||"All decks"});
+      context.createEl("button",{text:"Browse cards"}).onclick=()=>{managerDeck=selectedDeck||"";managerMetric="all";managerFilters=blankBrowserFilters();editedCardId=null;managing=true;guardedDraw();};
+      }
+
+      // Session skips do not change states, event logs, or the displayed counts.
+      const renderGeneration=sourceGeneration;
+      let card=queue.cards.find(c=>!skipped.has(c.id));
+      if(card){card=await measure("Render selected card",()=>rendered(card));const i=runtimePositions.get(card.id);available[i]=card;}
+      if(disposed||renderGeneration!==sourceGeneration){pending=true;return;}
+      const activeKind=!card?null:onDemand?sessionKind(card):schedulingIndex?.kinds.get(card.id)??queueKind(card,states.get(card.id),manifest,Date.now());
+      if(onDemand)showCounts(counts,queue,activeKind);
+      else{showCounts(counts,{...queue,errors:schedulingIndex?.counts(selectedDeck,activeGroup).errors??contentProblems(available).length},activeKind);showErrors(available);}
+      if(!card){
+        front.textContent=emptyQueueMessage(onDemand,queue.waiting);
+        if(undoReview()){cardHeader.hidden=false;cardMenu.hidden=false;cardName.textContent="Review complete";}
+        return;
+      }
+      shown=card;started=Date.now();
+      cardHeader.hidden=false;
+      cardName.textContent=reviewCardName(card);
+      const skip=()=>{skipped.add(card.id);schedulingIndex?.bury(card.id);guardedDraw();};
+      secondaryActions.createEl("button",{text:"Bury"}).onclick=skip;
+      secondaryActions.createEl("button",{text:"Suspend",attr:{title:"Suspend this card until you unsuspend it in Cards"}}).onclick=()=>suspendFromReview(card);
+      cardMenu.hidden=false;
+      source.createEl("button",{text:"Card settings"}).onclick=()=>{cardMenu.open=false;openCardSettings(card);};
+      if(card.source?.path)source.createEl("button",{text:"Open source"}).onclick=()=>{cardMenu.open=false;api.workspace.openLinkText(card.source.path,"","tab");};
+      if(card.source?.path)source.createEl("button",{text:"Sync source file"}).onclick=()=>{cardMenu.open=false;runMaintenance(false,card.source.path);};
+      if(card.content_error){front.textContent=card.content_error;actions.createEl("button",{text:"Rating unavailable"}).disabled=true;return;}
+      displayCardContent(front,card.frontText);
+      let adapter;
+      try {adapter=createScheduler(effectiveSettings(card,manifest));if(!snapshot.latest.has(card.id)){const value=current(card,await baseline(card));states.set(card.id,value);if(!card.baseline)schedulingIndex?.update(card,value);}}
+      catch(e){message(e);actions.createEl("button",{text:"Rating unavailable"}).disabled=true;return;}
+      const reveal=actions.createEl("button",{text:"Show answer",cls:"mod-cta"});
+      swipeAction=direction=>{if(direction==="left")reveal.onclick();};
+      reveal.onclick=()=>{
+        if(busy||shown!==card)return;
+        try {
+          displayCardContent(back,card.backText);compactReviewAnswer(front,back,card.template.back.includes("{{FrontSide}}"));actions.empty();content.scrollTop=0;
+          if(card.source?.kind==="block" && !String(card.fields?.Back||"").trim()) {
+            back.createEl("button",{text:"Open source"}).onclick=()=>api.workspace.openLinkText(card.source.path,"","tab");
+          }
+          swipeAction=direction=>answer(card,direction==="left"?3:1);
+          for(const [i,label]of RATING_LABELS.entries()) {
+            const now=Date.now();
+            const preview=adapter.nextState({card,state:states.get(card.id).state,manifest,now,rating:i+1});
+            actions.createEl("button",{text:`${label} (${reviewIntervalLabel(preview,now,manifest.timing)})`}).onclick=()=>answer(card,i+1);
+          }
+        }catch(e){swipeAction=null;message(e);actions.empty();}
+      };
+    }
+    async function answer(card,rating) {
+      if(busy||shown!==card||card.content_error)return;
+      busy=true;actions.querySelectorAll("button").forEach(b=>b.disabled=true);
+      const session=onDemand;
+      // A card suspended only by its imported queue would lose that suspension with
+      // the new state, so answering it records the suspension as a card setting.
+      const keepSuspended=card.card_settings?.suspended==null&&cardSuspended(card,states.get(card.id));
+      try {
+        const result=await withStoreLock(identity,async()=>{
+          if((await json(`${dataRoot}/manifest.json`)).revision!==manifest.revision)throw Error("Catalog changed; reopen the view");
+          const latestConfig=await runtimeConfiguration();
+          if(canonical({templates:latestConfig.templates,study:latestConfig.study})!==configKey)return "Configuration changed. Queue refreshed.";
+          await syncIndex();
+          if(canonical(await index.cardSettingsFor(card.id))!==canonical(card.card_settings))return "Card settings changed. Queue refreshed.";
+          const priorLatest=await index.get("latest",card.id),previousState=states.get(card.id);
+          const value=current(card,previousState.state,priorLatest);
+          if(value.parent!==previousState.parent)return "Card reviewed on another device. Queue refreshed.";
+          const live=await resolveSource(card);
+          if(canonical(live.fields)!==canonical(card.fields))return "Source changed. Queue refreshed.";
+          const now=Date.now(),adapter=createScheduler(effectiveSettings(card,manifest));
+          // Only an on-demand session offers cards outside the queue; FSRS uses the real elapsed time.
+          const early=queueKind(card,value,manifest,now)===null;
+          const next=adapter.nextState({card,state:value.state,manifest,now,rating});
+          const schedulerConfigId=await saveSchedulerConfig(store,`${dataRoot}/scheduler-configs`,adapter);
+          const event=answerEvent({card,value,next,rating,now,started,early,schedulerConfigId,deviceId,manifest,
+            profileId:studyConfig?studyProfileId(card,studyConfig,manifest):undefined});
+          validateEvent(event,manifest.import_id);
+          const logPath=await appendReview(store,`${dataRoot}/reviews`,event);
+          undoStack.push({event,path:logPath,deck:selectedDeck,group:activeGroup,priorLatest,previousState,onDemand:session});
+          if(session?.members.has(card.id))session.done.add(card.id);
+          if(undoStack.length>UNDO_LIMIT)undoStack.shift();undoButton.disabled=false;lastSuspension=null;
+          reviewFileMap().set(logPath,api.vault.getAbstractFileByPath(logPath));
+          dirty.add(logPath);await syncIndex();return null;
+        });
+        if(!result&&keepSuspended)await writeCardSettings(card,{suspended:true});
+        await draw();if(result)notice.textContent=result;
+      }catch(e){clearCard();message(e);notice.textContent+=" — review paused. Refresh to retry.";}
+      finally{busy=false;if(pending){pending=false;scheduleRefresh();}}
+    }
+    // Bring the catalog, configuration, review index, card states and scheduling index up
+    // to date, redoing only what changed since the last draw.
+    async function prepareRuntime() {
       if(catalogDirty)await withStoreLock(identity,()=>new CatalogPublisher(store,dataRoot).recover());
       const freshManifest=catalogDirty?await json(`${dataRoot}/manifest.json`):baseManifest;
       if(freshManifest.import_id!==baseManifest.import_id)throw Error("Imported baseline changed; reopen this view");
@@ -5361,8 +5532,7 @@ function maintenanceFileChoices(rules,io){
       const available=runtimeCards;
       if(statesSnapshot!==snapshot||statesRevision!==baseManifest.revision){states=new Map();
         for(const card of available) {
-          const projection=card.baseline || {state:card.queue===0?State.New:card.card_type===3?State.Relearning:card.queue===2?State.Review:State.Learning,due:card.due_ms,queue:card.queue,anki_due:card.anki_due};
-          states.set(card.id,current(card,projection,snapshot.latest.get(card.id)));
+          states.set(card.id,current(card,catalogProjection(card),snapshot.latest.get(card.id)));
         }
         statesSnapshot=snapshot;statesRevision=baseManifest.revision;
       }
@@ -5372,112 +5542,7 @@ function maintenanceFileChoices(rules,io){
       if(manifest.scheduling&&!schedulingIndex){counters.schedulingBuilds++;schedulingIndex=await measure("Scheduling index",()=>new SchedulingIndex(available,states,manifest,snapshot.activity,clockNow,studyConfig?membershipCache:null));for(const id of skipped)schedulingIndex.bury(id);}
       nextWake=schedulingIndex?.nextWake??Infinity;
       timeKey=String(schedulingIndex?.today??today);
-      if(panel==="analytics")await loadAnalytics();
-      if(panel==="analytics"){showAnalytics(available);return;}
-      if(panel){showConfiguration(panel);return;}
-      if(managing){await showCardManager(available);return;}
-      if(!reviewing && manifest.scheduling) {
-        const queue={tree:await measure("Deck screen",()=>schedulingIndex.tree(activeGroup))};
-        showDecks(queue,available);notice.textContent=`${cards.length.toLocaleString()} cards · ${knownErrors.size.toLocaleString()} known content errors · ${(Math.max(0,schedulingIndex.counts().total-new Set([...contentCache.keys(),...scanProgress.results.keys()]).size)).toLocaleString()} unchecked`;
-        return;
-      }
-      const queue=onDemand?onDemandQueue():await measure("Selected queue",()=>schedulingIndex?schedulingIndex.queue(selectedDeck,activeGroup):reviewQueueV2(available,states,snapshot.activity,manifest,Date.now(),activeGroup));
-      if(onDemand){
-        context.createEl("h2",{text:`On demand: ${onDemand.label}`});
-        context.createEl("button",{text:"Back to cards"}).onclick=()=>{onDemand=null;managing=true;guardedDraw();};
-        context.createEl("button",{text:"End session"}).onclick=()=>{onDemand=null;reviewing=false;selectedDeck=null;guardedDraw();};
-      }else{
-      context.createEl("h2",{text:studyConfig?.decks[selectedDeck]?.name||manifest.scheduling?.decks[selectedDeck]?.name||activeGroup||"All decks"});
-      context.createEl("button",{text:"Browse cards"}).onclick=()=>{managerDeck=selectedDeck||"";managerMetric="all";managerFilters=blankBrowserFilters();editedCardId=null;managing=true;guardedDraw();};
-      }
-
-      // Session skips do not change states, event logs, or the displayed counts.
-      const renderGeneration=sourceGeneration;
-      let card=queue.cards.find(c=>!skipped.has(c.id));
-      if(card){card=await measure("Render selected card",()=>rendered(card));const i=runtimePositions.get(card.id);available[i]=card;}
-      if(disposed||renderGeneration!==sourceGeneration){pending=true;return;}
-      const activeKind=!card?null:onDemand?sessionKind(card):schedulingIndex?.kinds.get(card.id)??queueKind(card,states.get(card.id),manifest,Date.now());
-      if(onDemand)showCounts(counts,queue,activeKind);
-      else{showCounts(counts,{...queue,errors:schedulingIndex?.counts(selectedDeck,activeGroup).errors??contentProblems(available).length},activeKind);showErrors(available);}
-      if(!card){
-        front.textContent=!onDemand?"No cards ready for review in this session.":queue.waiting?
-          `${queue.waiting} learning ${queue.waiting===1?"card returns":"cards return"} to this session when due.`:"On-demand session complete.";
-        if(undoReview()){cardHeader.hidden=false;cardMenu.hidden=false;cardName.textContent="Review complete";}
-        return;
-      }
-      shown=card;started=Date.now();
-      cardHeader.hidden=false;
-      cardName.textContent=card.template?.name||`${card.anki_notetype||card.group||"Card"} · Card ${(card.anki_ordinal??0)+1}`;
-      const skip=()=>{skipped.add(card.id);schedulingIndex?.bury(card.id);guardedDraw();};
-      secondaryActions.createEl("button",{text:"Bury"}).onclick=skip;
-      secondaryActions.createEl("button",{text:"Suspend",attr:{title:"Suspend this card until you unsuspend it in Cards"}}).onclick=()=>suspendFromReview(card);
-      cardMenu.hidden=false;
-      source.createEl("button",{text:"Card settings"}).onclick=()=>{cardMenu.open=false;openCardSettings(card);};
-      if(card.source?.path)source.createEl("button",{text:"Open source"}).onclick=()=>{cardMenu.open=false;api.workspace.openLinkText(card.source.path,"","tab");};
-      if(card.source?.path)source.createEl("button",{text:"Sync source file"}).onclick=()=>{cardMenu.open=false;runMaintenance(false,card.source.path);};
-      if(card.content_error){front.textContent=card.content_error;actions.createEl("button",{text:"Rating unavailable"}).disabled=true;return;}
-      displayCardContent(front,card.frontText);
-      let adapter;
-      try {adapter=createScheduler(effectiveSettings(card,manifest));if(!snapshot.latest.has(card.id)){const value=current(card,await baseline(card));states.set(card.id,value);if(!card.baseline)schedulingIndex?.update(card,value);}}
-      catch(e){message(e);actions.createEl("button",{text:"Rating unavailable"}).disabled=true;return;}
-      const reveal=actions.createEl("button",{text:"Show answer",cls:"mod-cta"});
-      swipeAction=direction=>{if(direction==="left")reveal.onclick();};
-      reveal.onclick=()=>{
-        if(busy||shown!==card)return;
-        try {
-          displayCardContent(back,card.backText);compactReviewAnswer(front,back,card.template.back.includes("{{FrontSide}}"));actions.empty();content.scrollTop=0;
-          if(card.source?.kind==="block" && !String(card.fields?.Back||"").trim()) {
-            back.createEl("button",{text:"Open source"}).onclick=()=>api.workspace.openLinkText(card.source.path,"","tab");
-          }
-          swipeAction=direction=>answer(card,direction==="left"?3:1);
-          for(const [i,label]of["Again","Hard","Good","Easy"].entries()) {
-            const now=Date.now();
-            const preview=adapter.nextState({card,state:states.get(card.id).state,manifest,now,rating:i+1});
-            actions.createEl("button",{text:`${label} (${reviewIntervalLabel(preview,now,manifest.timing)})`}).onclick=()=>answer(card,i+1);
-          }
-        }catch(e){swipeAction=null;message(e);actions.empty();}
-      };
-    }
-    async function answer(card,rating) {
-      if(busy||shown!==card||card.content_error)return;
-      busy=true;actions.querySelectorAll("button").forEach(b=>b.disabled=true);
-      const session=onDemand;
-      // A card suspended only by its imported queue would lose that suspension with
-      // the new state, so answering it records the suspension as a card setting.
-      const keepSuspended=card.card_settings?.suspended==null&&cardSuspended(card,states.get(card.id));
-      try {
-        const result=await withStoreLock(identity,async()=>{
-          if((await json(`${dataRoot}/manifest.json`)).revision!==manifest.revision)throw Error("Catalog changed; reopen the view");
-          const latestConfig=await runtimeConfiguration();
-          if(canonical({templates:latestConfig.templates,study:latestConfig.study})!==configKey)return "Configuration changed. Queue refreshed.";
-          await syncIndex();
-          if(canonical(await index.cardSettingsFor(card.id))!==canonical(card.card_settings))return "Card settings changed. Queue refreshed.";
-          const priorLatest=await index.get("latest",card.id),previousState=states.get(card.id);
-          const value=current(card,previousState.state,priorLatest);
-          if(value.parent!==previousState.parent)return "Card reviewed on another device. Queue refreshed.";
-          const live=await resolveSource(card);
-          if(canonical(live.fields)!==canonical(card.fields))return "Source changed. Queue refreshed.";
-          const now=Date.now(),adapter=createScheduler(effectiveSettings(card,manifest));
-          // Only an on-demand session offers cards outside the queue; FSRS uses the real elapsed time.
-          const early=queueKind(card,value,manifest,now)===null;
-          const next=adapter.nextState({card,state:value.state,manifest,now,rating});
-          const schedulerConfigId=await saveSchedulerConfig(store,`${dataRoot}/scheduler-configs`,adapter);
-          const event={format_version:2,kind:"answer",id:crypto.randomUUID(),device_id:deviceId,card_id:card.id,
-            deck_id:card.deck_id,...(studyConfig?{profile_id:studyProfileId(card,studyConfig,manifest)}:{}),import_id:manifest.import_id,parent:value.parent,
-            review_time_ms:now,duration_ms:Math.max(0,now-started),rating,was_new:value.state.state===State.New,
-            was_review:value.state.state===State.Review,...(early?{early:true}:{}),scheduler_config_id:schedulerConfigId,state:next};
-          validateEvent(event,manifest.import_id);
-          const logPath=await appendReview(store,`${dataRoot}/reviews`,event);
-          undoStack.push({event,path:logPath,deck:selectedDeck,group:activeGroup,priorLatest,previousState,onDemand:session});
-          if(session?.members.has(card.id))session.done.add(card.id);
-          if(undoStack.length>UNDO_LIMIT)undoStack.shift();undoButton.disabled=false;lastSuspension=null;
-          reviewFileMap().set(logPath,api.vault.getAbstractFileByPath(logPath));
-          dirty.add(logPath);await syncIndex();return null;
-        });
-        if(!result&&keepSuspended)await writeCardSettings(card,{suspended:true});
-        await draw();if(result)notice.textContent=result;
-      }catch(e){clearCard();message(e);notice.textContent+=" — review paused. Refresh to retry.";}
-      finally{busy=false;if(pending){pending=false;scheduleRefresh();}}
+      return {snapshot,available};
     }
     // Dirty flags travel with the runtime, so a view closed right after an answer or
     // a sync still hands over its prepared state; the next owner redoes only that work.
@@ -5535,9 +5600,7 @@ function maintenanceFileChoices(rules,io){
           await syncIndex();
           if((await index.get("latest",target.event.card_id))?.id!==target.event.id)throw Error("This card has another review now; undo is unavailable.");
           const text=await store.read(target.path);
-          if(!text?.endsWith("\n"))throw Error("Review log changed; undo is unavailable.");
-          const end=text.length-1,start=text.lastIndexOf("\n",end-1)+1,remaining=text.slice(0,start);
-          if(JSON.parse(text.slice(start,end)).id!==target.event.id)throw Error("Another event was saved after this review; undo is unavailable.");
+          const remaining=withoutLastLogEvent(text,target.event.id);
           await api.vault.modify(api.vault.getAbstractFileByPath(target.path),remaining);
           if(await store.read(target.path)!==remaining)throw Error("Could not verify undo; refresh the reviewer.");
           const updated=api.vault.getAbstractFileByPath(target.path);
@@ -5573,18 +5636,18 @@ function maintenanceFileChoices(rules,io){
         const paths=changedPaths.filter(Boolean);
         let relevant=false;
         for(const path of paths){
-          if(path.startsWith(`${dataRoot}/reviews/`)){
+          const effects=changedPathEffects(path,root,dataRoot);
+          if(effects.reviews){
             const f=api.vault.getAbstractFileByPath(path);
             if(reviewFiles){if(f)reviewFiles.set(path,f);else reviewFiles.delete(path);}
             // This reviewer's own append or undo, already reflected in the index.
             if(f?.stat&&indexedStats.get(path)===`${f.stat.mtime}:${f.stat.size}`&&!dirty.has(path))continue;
             dirty.add(path);indexDirty=true;relevant=true;continue;
           }
-          if(path===`${dataRoot}/manifest.json`||path===`${dataRoot}/catalog.pending.json`||path.startsWith(`${dataRoot}/cards/`)||path.startsWith(`${dataRoot}/notes/`)){catalogDirty=true;indexDirty=true;relevant=true;}
-          if(path.startsWith(`${root}/config/`)||[`${root}/config.json`,`${root}/study.json`,`${dataRoot}/profiles.json`].includes(path)){runtimeDirty=true;contentCache.clear();metadataCache.clear();resolvedCards=null;relevant=true;}
+          if(effects.catalog){catalogDirty=true;indexDirty=true;relevant=true;}
+          if(effects.config){runtimeDirty=true;contentCache.clear();metadataCache.clear();resolvedCards=null;relevant=true;}
           for(const card of cards){
-            const dependent=card.source?.prepare==="prepare_president_notes"&&path.startsWith("wiki/people/us-presidents/")||card.source?.path===path||card.source?.candidates?.some(p=>path===p||path.startsWith(p+"/"))||card.source?.prepare==="prepare_taxonomy_notes"&&path.startsWith("wiki/life/");
-            if(dependent){contentCache.delete(card.id);metadataCache.delete(card.id);dirty.add(path);relevant=true;resolvedCards=null;}
+            if(cardDependsOnPath(card,path)){contentCache.delete(card.id);metadataCache.delete(card.id);dirty.add(path);relevant=true;resolvedCards=null;}
           }
         }
         if(!relevant)return false;

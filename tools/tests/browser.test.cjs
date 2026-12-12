@@ -1688,3 +1688,47 @@ test('card browser sessions take due cards unless toggles add others, and name t
   assert.deepEqual(SRS.frontmatterTagList(undefined),[]);
   assert.deepEqual(SRS.browserCardTags(['#a','b'],{card_settings:{tags:['a','c']}}),['a','b','c']);
 });
+
+test('review answers and settings changes write well-formed events',()=>{
+  const manifest={import_id:'import',timing},card={id:'c',deck_id:'d'};
+  const value={parent:'import:import:c',state:{state:SRS.State.Review}};
+  const event=SRS.answerEvent({card,value,next:{state:SRS.State.Review},rating:3,now,started:now-4000,early:false,schedulerConfigId:'cfg',deviceId:'dev',manifest});
+  assert.equal(event.kind,'answer');assert.equal(event.parent,value.parent);assert.equal(event.duration_ms,4000);
+  assert.equal(event.was_review,true);assert.equal(event.was_new,false);
+  assert.ok(!('early' in event)&&!('profile_id' in event),'optional fields appear only when they apply');
+  const early=SRS.answerEvent({card,value,next:{},rating:1,now,started:now+5,early:true,schedulerConfigId:'cfg',deviceId:'dev',manifest,profileId:'p'});
+  assert.equal(early.early,true);assert.equal(early.profile_id,'p');assert.equal(early.duration_ms,0,'a clock step backwards never gives a negative duration');
+  const fields={suspended:{value:true,time_ms:now+60000}};
+  assert.equal(SRS.cardSettingsEvent(card,{suspended:false},{fields,deviceId:'dev',now}).time_ms,now+60001,'a change is stamped after the value it replaces');
+  assert.equal(SRS.cardSettingsEvent(card,{suspended:false},{fields:undefined,deviceId:'dev',now}).time_ms,now);
+});
+
+test('undo removes only the answer it is undoing from the end of the log',()=>{
+  const line=id=>JSON.stringify({id})+'\n';
+  assert.equal(SRS.withoutLastLogEvent(line('a')+line('b'),'b'),line('a'));
+  assert.equal(SRS.withoutLastLogEvent(line('b'),'b'),'');
+  assert.throws(()=>SRS.withoutLastLogEvent(line('b')+line('c'),'b'),/Another event/);
+  assert.throws(()=>SRS.withoutLastLogEvent(line('a')+'{"id":"b"','b'),/Review log changed/,'a partly written line is left alone');
+  assert.throws(()=>SRS.withoutLastLogEvent(null,'b'),/Review log changed/);
+});
+
+test('review screen helpers name cards, explain empty queues and react only to relevant vault changes',()=>{
+  assert.equal(SRS.reviewCardName({template:{name:'Capital'}}),'Capital');
+  assert.equal(SRS.reviewCardName({anki_notetype:'Basic',anki_ordinal:1}),'Basic · Card 2');
+  assert.equal(SRS.emptyQueueMessage(null,3),'No cards ready for review in this session.');
+  assert.equal(SRS.emptyQueueMessage({},1),'1 learning card returns to this session when due.');
+  assert.equal(SRS.emptyQueueMessage({},0),'On-demand session complete.');
+  assert.equal(SRS.catalogProjection({queue:0,card_type:0}).state,SRS.State.New);
+  assert.equal(SRS.catalogProjection({queue:2,card_type:2,anki_due:5}).anki_due,5);
+  const baseline={state:SRS.State.Review};assert.equal(SRS.catalogProjection({baseline,queue:0}),baseline);
+  const effects=path=>SRS.changedPathEffects(path,'srs','srs/data');
+  assert.deepEqual(effects('srs/data/reviews/dev.jsonl'),{reviews:true,catalog:false,config:false});
+  assert.deepEqual(effects('srs/data/cards/imports/1/cards-00000.json'),{reviews:false,catalog:true,config:false});
+  assert.deepEqual(effects('srs/study.json'),{reviews:false,catalog:false,config:true});
+  assert.deepEqual(effects('wiki/note.md'),{reviews:false,catalog:false,config:false});
+  const card={source:{path:'wiki/a.md',candidates:['wiki/folder']}};
+  assert.ok(SRS.cardDependsOnPath(card,'wiki/a.md'));
+  assert.ok(SRS.cardDependsOnPath(card,'wiki/folder/b.md'));
+  assert.ok(!SRS.cardDependsOnPath(card,'wiki/folder-other.md'),'a candidate folder is not a name prefix');
+  assert.ok(SRS.cardDependsOnPath({source:{prepare:'prepare_taxonomy_notes'}},'wiki/life/cat.md'));
+});
