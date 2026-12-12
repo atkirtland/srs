@@ -1449,8 +1449,8 @@ test('analytics separates recall from learning, excludes snapshots/manual change
     {...answer(),review_time_ms:now+1}
   ];
   events.forEach(report.visit);
-  assert.deepEqual(report.cards.get('card-0'),{attempts:3,again:2,duration:2300,recallAttempts:2,recalled:1});
-  assert.deepEqual(report.cards.get('card-1'),{attempts:1,again:0,duration:700,recallAttempts:1,recalled:1});
+  assert.deepEqual(report.cards.get('card-0'),{attempts:3,again:2,hard:1,correct:1,correctDuration:800,duration:2300,recallAttempts:2,recalled:1});
+  assert.deepEqual(report.cards.get('card-1'),{attempts:1,again:0,hard:0,correct:1,correctDuration:700,duration:700,recallAttempts:1,recalled:1});
   assert.equal(report.weekCards.get(0).size,2);
   assert.equal(report.daily.size,2);
 });
@@ -1464,7 +1464,7 @@ test('early answers keep the daily review allowance, stay out of recall, and val
   assert.equal(new SRS.SchedulingIndex(cs,states(cs),m,[review('early',cs[0].id,true)],now).counts().review,3);
   const report=SRS.reviewAnalytics(now,30,timing);
   report.visit(review('early',cs[0].id,true));report.visit({...review('ontime',cs[0].id),rating:1});
-  assert.deepEqual(report.cards.get(cs[0].id),{attempts:2,again:1,duration:200,recallAttempts:1,recalled:0},'early answers count as attempts, not recall');
+  assert.deepEqual(report.cards.get(cs[0].id),{attempts:2,again:1,hard:0,correct:1,correctDuration:100,duration:200,recallAttempts:1,recalled:0},'early answers count as attempts, not recall');
   assert.equal(SRS.validateEvent({...answer(),early:true},'import').early,true);
   assert.throws(()=>SRS.validateEvent({...answer(),early:false},'import'),/early/);
 });
@@ -1477,15 +1477,33 @@ test('analytics reports stay current as answers are added and undone',()=>{
   report.visit(later);
   assert.equal(report.cards.get('card-0').attempts,1,'a scan ignores events after its clock');
   report.add(later,now+60000);
-  assert.deepEqual(report.cards.get('card-0'),{attempts:2,again:1,duration:1500,recallAttempts:2,recalled:1});
+  assert.deepEqual(report.cards.get('card-0'),{attempts:2,again:1,hard:0,correct:1,correctDuration:500,duration:1500,recallAttempts:2,recalled:1});
   report.add({...answer(),id:'tomorrow',review_time_ms:now+2*86400000},now+2*86400000);
   assert.equal(report.cards.get('card-0').attempts,2,'events after the report day wait for a new report');
   report.remove(later);report.remove(later);
-  assert.deepEqual(report.cards.get('card-0'),{attempts:1,again:1,duration:1000,recallAttempts:1,recalled:0});
+  assert.deepEqual(report.cards.get('card-0'),{attempts:1,again:1,hard:0,correct:0,correctDuration:0,duration:1000,recallAttempts:1,recalled:0});
   assert.ok(report.weekCards.get(0).has('card-0'),'the card keeps its remaining attempt this week');
   report.remove(first);
   assert.equal(report.cards.size,0);assert.equal(report.daily.size,0);assert.equal(report.weekCards.size,0);
   report.add(first);assert.equal(report.cards.get('card-0').attempts,1,'a removed event can be added again');
+});
+test('review audit flags cards that cost review time without building memory',()=>{
+  const report=SRS.reviewAnalytics(now,30,timing);let n=0;
+  const answer=(card,rating,duration_ms=2000)=>report.visit({kind:'answer',id:`a${n++}`,card_id:card,rating,duration_ms,was_review:true,was_new:false,review_time_ms:now-n*1000});
+  for(let i=0;i<4;i++)answer('forgotten',1);
+  for(let i=0;i<6;i++)answer('recall',i<3?1:3);
+  for(let i=0;i<5;i++)answer('hard',i<2?2:3);
+  for(const id of ['p1','p2','p3'])for(let i=0;i<3;i++)answer(id,3);
+  for(let i=0;i<3;i++)answer('slow',3,120000);
+  const card=(id,extra={})=>({id,group:'g',note_uid:id,...extra});
+  const cards=[card('forgotten'),card('recall'),card('hard'),card('p1'),card('p2'),card('p3'),card('slow'),card('leech'),card('stuck'),card('settled'),card('retired',{retired:true}),
+    card('d1',{frontText:'<b>Capital?</b>',backText:'Paris'}),card('d2',{frontText:'capital?',backText:'Rome'}),
+    card('s1',{note_uid:'same',frontText:'Pair',backText:'A'}),card('s2',{note_uid:'same',frontText:'Pair',backText:'B'})];
+  const review=(stability,lapses,reps)=>({state:{state:2,stability,lapses,reps,difficulty:5}});
+  const states=new Map([['leech',review(5,8,20)],['stuck',review(5,1,12)],['settled',review(200,9,30)],['retired',review(1,20,40)]]);
+  const audit=SRS.reviewAudit(cards,report,states,()=>0.9);
+  assert.deepEqual(Object.fromEntries(audit),{forgotten:['forgotten'],recall:['underRecall'],hard:['oftenHard'],slow:['slow'],leech:['leech'],stuck:['stuck'],d1:['duplicate'],d2:['duplicate']});
+  assert.ok(Object.keys(SRS.AUDIT_REASONS).length>=7);
 });
 test('analytics scans deduplicated imported and local attempts, and history excludes state snapshots',async()=>{
   const index=await SRS.ReviewIndex.open('analytics-index','import',timing,indexedDB),known=new Set(['card-0']);

@@ -3066,8 +3066,10 @@ function reviewAnalytics(now,days,timing){
     if(count>0)weekly.set(event.card_id,count);else weekly.delete(event.card_id);
     if(!weekly.size)weekCards.delete(week);
     for(const [map,key] of [[cards,event.card_id],[daily,day]]){
-      let m=map.get(key);if(!m){m={attempts:0,again:0,duration:0,recallAttempts:0,recalled:0};map.set(key,m);}
-      m.attempts+=sign;m.again+=event.rating===1?sign:0;m.duration+=sign*Math.max(0,Number(event.duration_ms)||0);
+      let m=map.get(key);if(!m){m={attempts:0,again:0,hard:0,correct:0,correctDuration:0,duration:0,recallAttempts:0,recalled:0};map.set(key,m);}
+      const duration=Math.max(0,Number(event.duration_ms)||0);
+      m.attempts+=sign;m.again+=event.rating===1?sign:0;m.hard+=event.rating===2?sign:0;m.duration+=sign*duration;
+      if(event.rating>1){m.correct+=sign;m.correctDuration+=sign*Math.min(duration,AUDIT.durationCap);}
       if(event.kind==="historical_review"?event.review_type===1:event.was_review===true&&event.early!==true){m.recallAttempts+=sign;m.recalled+=event.rating>1?sign:0;}
       if(m.attempts<=0)map.delete(key);
     }
@@ -3081,6 +3083,61 @@ function reviewAnalytics(now,days,timing){
   return {cards,daily,weekCards,visit,
     add(event,at=Date.now()){limit=Math.max(limit,at);visit(event);},
     remove(event){if(ids.delete(event.id))apply(event,-1);}};
+}
+
+// Thresholds for reviewAudit. Answer times above durationCap count as the cap, so a
+// card left open on screen does not look slow. Lapse and stability limits use the
+// card's current FSRS state; the other signals use the analytics period.
+const AUDIT={durationCap:60000,forgotten:4,leechLapses:8,leechStability:21,stuckReps:10,stuckStability:14,
+  recallAttempts:5,recallShortfall:0.15,slowSamples:3,slowMinimum:15000,slowFactor:2.5,hardAttempts:5,hardShare:0.4};
+const AUDIT_REASONS={
+  forgotten:{label:"Forgotten often",description:`${AUDIT.forgotten}+ Again answers in the period`,
+    advice:"Check that the question has one clear answer. Add context, an example, or a mnemonic, or split it into smaller cards."},
+  leech:{label:"Leech",description:`${AUDIT.leechLapses}+ lifetime lapses and still under ${AUDIT.leechStability} days of stability`,
+    advice:"Repeated reviews have not worked. Rewrite the card from scratch, connect it to something you know, or suspend it if it is not worth learning."},
+  stuck:{label:"Not sticking",description:`${AUDIT.stuckReps}+ reviews and still under ${AUDIT.stuckStability} days of stability`,
+    advice:"Memory is not growing between reviews. Make the card simpler or more specific, or add a cue that separates it from similar cards."},
+  underRecall:{label:"Below target recall",description:`Review recall at least ${Math.round(AUDIT.recallShortfall*100)} points below desired retention`,
+    advice:"FSRS expects you to remember this more often than you do. The question may be ambiguous, or confused with a similar card."},
+  slow:{label:"Slow to answer",description:`Correct answers take ${AUDIT.slowFactor}× longer than usual for its source (at least ${AUDIT.slowMinimum/1000}s)`,
+    advice:"The card probably asks for several facts or a list. Split it into one card per fact, or ask for a smaller part."},
+  oftenHard:{label:"Often Hard",description:`At least ${Math.round(AUDIT.hardShare*100)}% Hard answers in the period`,
+    advice:"Recall is borderline. Add a cue, simplify the answer, or split the card."},
+  duplicate:{label:"Duplicate question",description:"Another note's card shows the same question with a different answer",
+    advice:"The question alone cannot tell you which answer is wanted. Add context that tells the cards apart, or merge them into one card."}
+};
+function auditText(html){return String(html||"").replace(/<[^>]*>/g," ").replace(/&nbsp;/g," ").replace(/\s+/g," ").trim().toLocaleLowerCase();}
+// Card id -> reason keys (in AUDIT_REASONS order) for cards that cost review time
+// without building memory. `retention(card)` gives the card's desired retention.
+// Duplicate questions are found only among cards with rendered `frontText`.
+function reviewAudit(cards,report,states,retention){
+  const found=new Map(),add=(id,key)=>{const reasons=found.get(id);if(reasons)reasons.add(key);else found.set(id,new Set([key]));};
+  const source=card=>card.source_id||card.group||card.anki_notetype||"Other";
+  const speed=m=>m?.correct>=AUDIT.slowSamples?m.correctDuration/m.correct:null;
+  // "Slow" is relative to the typical correct-answer time for the same source.
+  const speeds=new Map();
+  for(const card of cards){const v=speed(report?.cards.get(card.id));if(v!==null&&!card.retired){const list=speeds.get(source(card));if(list)list.push(v);else speeds.set(source(card),[v]);}}
+  const medians=new Map([...speeds].map(([key,list])=>{list.sort((a,b)=>a-b);return [key,list[Math.floor(list.length/2)]];}));
+  const questions=new Map();
+  for(const card of cards){
+    if(card.retired)continue;
+    const m=report?.cards.get(card.id),s=states.get(card.id)?.state;
+    if(m?.again>=AUDIT.forgotten)add(card.id,"forgotten");
+    if(s&&(s.state===State.Review||s.state===State.Relearning)&&Number.isFinite(s.stability)){
+      if(s.lapses>=AUDIT.leechLapses&&s.stability<AUDIT.leechStability)add(card.id,"leech");
+      else if(s.reps>=AUDIT.stuckReps&&s.stability<AUDIT.stuckStability)add(card.id,"stuck");
+    }
+    if(m?.recallAttempts>=AUDIT.recallAttempts){const target=retention(card);if(Number.isFinite(target)&&m.recalled/m.recallAttempts<target-AUDIT.recallShortfall)add(card.id,"underRecall");}
+    const v=speed(m);if(v!==null&&v>=Math.max(AUDIT.slowMinimum,AUDIT.slowFactor*medians.get(source(card))))add(card.id,"slow");
+    if(m?.attempts>=AUDIT.hardAttempts&&m.hard/m.attempts>=AUDIT.hardShare)add(card.id,"oftenHard");
+    const question=card.frontText&&auditText(card.frontText);
+    if(question){const list=questions.get(question);if(list)list.push(card);else questions.set(question,[card]);}
+  }
+  for(const list of questions.values())
+    if(list.length>1&&new Set(list.map(c=>c.note_id||c.note_uid)).size>1&&new Set(list.map(c=>auditText(c.backText))).size>1)
+      for(const card of list)add(card.id,"duplicate");
+  const order=Object.keys(AUDIT_REASONS);
+  return new Map([...found].map(([id,reasons])=>[id,order.filter(key=>reasons.has(key))]));
 }
 // One unowned runtime per vault/root, kept only for this app session. Ownership is
 // transferred on reopen so two reviewer views never mutate the same indexes.
@@ -3904,7 +3961,7 @@ function maintenanceFileChoices(rules,io){
 }
 
   if (globalThis.__SRS_TEST__) {
-    globalThis.SRS = {createScheduler,reviewAnalytics, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
+    globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
       deckTree, queueKind, reviewQueueV2, reviewIntervalLabel, nextStateV2, studyDay, studyDayStart, dayNumber, cardSuspended,
       ReviewIndex, appendReview, validateEvent, saveSchedulerConfig, verifySchedulerConfig, parseCSV, indexRows, configuredCards, initialState};
     return;
@@ -4613,8 +4670,12 @@ function maintenanceFileChoices(rules,io){
       analyticsLoad={days:analyticsDays,day,result,promise};
       return promise;
     }
+    const retentionOf=card=>{try{return effectiveSettings(card,manifest).desired_retention;}catch{return NaN;}};
+    const auditCards=(available,report)=>report?reviewAudit(available,report,states,retentionOf):null;
+    const attentionLabel=metric=>metric==="attention"?"Needs attention":`Needs attention: ${AUDIT_REASONS[metric.slice(10)]?.label||metric.slice(10)}`;
     function openAnalyzedCards(metric="all"){
-      panel="";managing=true;managerMetric=metric;managerSort=metric==="time"?"duration":"again";
+      // Attention lists put the cards costing the most review time first.
+      panel="";managing=true;managerMetric=metric;managerSort=metric==="time"||metric.startsWith("attention")?"duration":"again";
       managerQuery="";managerStatus="all";managerGroup="";managerDue="all";managerDueFrom="";managerDueTo="";managerDeck="";editedCardId=null;guardedDraw();
     }
     function showAnalytics(available){
@@ -4640,6 +4701,14 @@ function maintenanceFileChoices(rules,io){
       chart("Review time by source (top 10)",[...groups].sort((a,b)=>b[1]-a[1]).slice(0,10).map(([source,time])=>({label:source,value:time,text:`${(time/60000).toFixed(1)} min`,metric:`source:${source}`})));
       chart("Again answers per card",[["0",0,0],["1–2",1,2],["3–4",3,4],["5+",5,Infinity]].map(([label,min,max])=>({label,value:[...analytics.cards.values()].filter(m=>m.again>=min&&m.again<=max).length,text:`${[...analytics.cards.values()].filter(m=>m.again>=min&&m.again<=max).length} cards`,metric:`fail:${min}:${max}`})));
       homepage.createEl("button",{text:"Browse analyzed cards"}).onclick=()=>openAnalyzedCards("reviewed");
+      const audit=auditCards(available,analytics);
+      chart("Cards that need attention",Object.entries(AUDIT_REASONS).map(([key,reason])=>{const n=[...audit.values()].filter(r=>r.includes(key)).length;
+        return {label:reason.label,value:n,text:`${n.toLocaleString()} cards`,metric:`attention:${key}`};}));
+      const help=homepage.createEl("details");help.createEl("summary",{text:"What these mean"});
+      for(const reason of Object.values(AUDIT_REASONS))help.createEl("p",{text:`${reason.label}: ${reason.description}. ${reason.advice}`});
+      const unchecked=available.filter(c=>!c.retired&&!c.frontText).length;
+      if(unchecked)homepage.createEl("p",{text:`Duplicate questions are found only among cards with checked content (${unchecked.toLocaleString()} unchecked). Use Search card content in Cards to check them.`,cls:"srs-muted"});
+      homepage.createEl("button",{text:`Browse ${audit.size.toLocaleString()} cards that need attention`}).onclick=()=>openAnalyzedCards("attention");
     }
     async function showCardManager(available) {
       homepage.createEl("h3",{text:"Cards"});
@@ -4685,13 +4754,16 @@ function maintenanceFileChoices(rules,io){
       const dueTo=dueRange.createEl("input",{type:"date",value:managerDueTo,attr:{"aria-label":"Due on or before"}});
       dueRange.hidden=managerDue!=="range";
       const metric=filters.createEl("select",{attr:{"aria-label":"Review filter"}});
-      for(const [value,text] of [["all","All cards"],["reviewed","Reviewed in period"],["difficult","3+ Again answers"],["time","Has recorded review time"],...(!["all","reviewed","difficult","time"].includes(managerMetric)?[[managerMetric,"Chart selection"]]:[])])metric.createEl("option",{value,text});
+      const metrics=[["all","All cards"],["reviewed","Reviewed in period"],["difficult","3+ Again answers"],["time","Has recorded review time"],["attention","Needs attention"],
+        ...Object.keys(AUDIT_REASONS).map(key=>[`attention:${key}`,attentionLabel(`attention:${key}`)])];
+      if(!metrics.some(([value])=>value===managerMetric))metrics.push([managerMetric,"Chart selection"]);
+      for(const [value,text] of metrics)metric.createEl("option",{value,text});
       metric.value=managerMetric;
       const sort=filters.createEl("select",{attr:{"aria-label":"Sort cards"}});
       for(const [value,text] of [["again","Most Again answers"],["due","Due date (soonest first)"],["duration","Most time spent"],["attempts","Most attempts"],["lapses","Most lifetime lapses"],["name","Card name"]])sort.createEl("option",{value,text});
       sort.value=managerSort;
       // Statistics load in the background so the editor opens at once (e.g. from Card settings).
-      let report=analyticsCurrent(),reportError=null,editorStats=null;
+      let report=analyticsCurrent(),audit=auditCards(available,report),reportError=null,editorStats=null;
       const statsStatus=filters.createEl("span",{cls:"srs-muted"});
       const showStatsStatus=()=>{statsStatus.textContent=reportError?`Review statistics unavailable: ${reportError.message}`:
         report?`Review statistics: last ${analyticsDays} study days`:`Loading review statistics for the last ${analyticsDays} study days…`;};
@@ -4776,9 +4848,13 @@ function maintenanceFileChoices(rules,io){
         if(reviewable(card))cardActions.createEl("button",{text:"Review now"}).onclick=()=>{if(leaveEditor())startOnDemand([card.id],label(card),[card.id]);};
         if(card.source?.path)cardActions.createEl("button",{text:"Browse cards from this note"}).onclick=()=>{managerNote=card.source.path;note.value=managerNote;renderList();};
         if(card.content_error)editor.createEl("p",{text:card.content_error,cls:"srs-errors"});
-        const statsLine=editor.createEl("p");
-        editorStats=()=>{const stats=report?.cards.get(card.id),lapses=`${states.get(card.id)?.state?.lapses||0} lifetime lapses`;
-          statsLine.textContent=report?`${stats?.attempts||0} attempts · ${stats?.again||0} Again · ${((stats?.duration||0)/60000).toFixed(1)} min in period · ${lapses}`:lapses;};
+        const statsLine=editor.createEl("p"),attention=editor.createDiv({cls:"srs-attention"});
+        editorStats=()=>{const stats=report?.cards.get(card.id),state=states.get(card.id)?.state,lapses=`${state?.lapses||0} lifetime lapses`;
+          const memory=Number.isFinite(state?.stability)?` · stability ${state.stability.toFixed(1)} days · difficulty ${state.difficulty.toFixed(1)}`:"";
+          statsLine.textContent=(report?`${stats?.attempts||0} attempts · ${stats?.again||0} Again · ${stats?.hard||0} Hard · ${((stats?.duration||0)/60000).toFixed(1)} min in period · ${lapses}`:lapses)+memory;
+          attention.empty();const reasons=audit?.get(card.id);if(!reasons)return;
+          attention.createEl("h5",{text:"Needs attention"});
+          for(const key of reasons){const p=attention.createEl("p");p.createEl("strong",{text:`${AUDIT_REASONS[key].label}: `});p.createSpan({text:`${AUDIT_REASONS[key].description}. ${AUDIT_REASONS[key].advice}`});}};
         editorStats();
         const history=editor.createEl("details");history.createEl("summary",{text:"Review history"});
         let historyLoaded=false;history.ontoggle=async()=>{if(!history.open||historyLoaded)return;historyLoaded=true;
@@ -4828,6 +4904,9 @@ function maintenanceFileChoices(rules,io){
         };
         const selectedMetric=card=>{
           if(managerMetric==="all")return true;
+          // Lapse, stability and duplicate signals apply to cards not reviewed in the period.
+          if(managerMetric==="attention")return audit?.has(card.id)||false;
+          if(managerMetric.startsWith("attention:"))return audit?.get(card.id)?.includes(managerMetric.slice(10))||false;
           const m=report?.cards.get(card.id);if(!m)return false;
           if(managerMetric==="reviewed")return true;if(managerMetric==="difficult")return m.again>=3;if(managerMetric==="time")return m.duration>0;
           if(managerMetric.startsWith("source:"))return (card.source_id||card.group||card.anki_notetype||"Other")===managerMetric.slice(7);
@@ -4861,6 +4940,8 @@ function maintenanceFileChoices(rules,io){
             rowButtons.set(card.id,button);button.onclick=()=>edit(card);
             const stats=report?.cards.get(card.id);
             if(report)row.createEl("small",{text:`${stats?.attempts||0} attempts · ${stats?.again||0} Again · ${((stats?.duration||0)/60000).toFixed(1)} min`});
+            const reasons=audit?.get(card.id);
+            if(reasons)row.createEl("small",{text:reasons.map(key=>AUDIT_REASONS[key].label).join(" · "),cls:"srs-attention-badge"});
             if(card.content_error)row.createEl("small",{text:"Content error",cls:"srs-error-badge"});
             row.createEl("span",{text:`${suspended?"Suspended":"Active"} · ${day===null?"New":`Due ${dayDate(day)}`} · ${card.group?card.group+"/":""}${card.template_key||card.anki_ordinal} · ${manifest.scheduling?.decks[card.deck_id]?.name||""}${card.card_settings?.tags?.length?" · "+card.card_settings.tags.join(", "):""}`});
           }
@@ -4881,7 +4962,7 @@ function maintenanceFileChoices(rules,io){
       const selected=available.find(card=>card.id===editedCardId);if(selected)edit(selected);
       if(!report)loadAnalytics({quiet:true}).then(loaded=>{
         if(!list.isConnected)return;
-        report=loaded;showStatsStatus();renderList();editorStats?.();
+        report=loaded;audit=auditCards(available,report);showStatsStatus();renderList();editorStats?.();
       },error=>{if(list.isConnected){reportError=error;showStatsStatus();}});
     }
     let sourceSearchQuery="";const expandedSources=new Set();

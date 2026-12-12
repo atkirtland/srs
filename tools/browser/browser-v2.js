@@ -405,8 +405,10 @@ function reviewAnalytics(now,days,timing){
     if(count>0)weekly.set(event.card_id,count);else weekly.delete(event.card_id);
     if(!weekly.size)weekCards.delete(week);
     for(const [map,key] of [[cards,event.card_id],[daily,day]]){
-      let m=map.get(key);if(!m){m={attempts:0,again:0,duration:0,recallAttempts:0,recalled:0};map.set(key,m);}
-      m.attempts+=sign;m.again+=event.rating===1?sign:0;m.duration+=sign*Math.max(0,Number(event.duration_ms)||0);
+      let m=map.get(key);if(!m){m={attempts:0,again:0,hard:0,correct:0,correctDuration:0,duration:0,recallAttempts:0,recalled:0};map.set(key,m);}
+      const duration=Math.max(0,Number(event.duration_ms)||0);
+      m.attempts+=sign;m.again+=event.rating===1?sign:0;m.hard+=event.rating===2?sign:0;m.duration+=sign*duration;
+      if(event.rating>1){m.correct+=sign;m.correctDuration+=sign*Math.min(duration,AUDIT.durationCap);}
       if(event.kind==="historical_review"?event.review_type===1:event.was_review===true&&event.early!==true){m.recallAttempts+=sign;m.recalled+=event.rating>1?sign:0;}
       if(m.attempts<=0)map.delete(key);
     }
@@ -420,4 +422,59 @@ function reviewAnalytics(now,days,timing){
   return {cards,daily,weekCards,visit,
     add(event,at=Date.now()){limit=Math.max(limit,at);visit(event);},
     remove(event){if(ids.delete(event.id))apply(event,-1);}};
+}
+
+// Thresholds for reviewAudit. Answer times above durationCap count as the cap, so a
+// card left open on screen does not look slow. Lapse and stability limits use the
+// card's current FSRS state; the other signals use the analytics period.
+const AUDIT={durationCap:60000,forgotten:4,leechLapses:8,leechStability:21,stuckReps:10,stuckStability:14,
+  recallAttempts:5,recallShortfall:0.15,slowSamples:3,slowMinimum:15000,slowFactor:2.5,hardAttempts:5,hardShare:0.4};
+const AUDIT_REASONS={
+  forgotten:{label:"Forgotten often",description:`${AUDIT.forgotten}+ Again answers in the period`,
+    advice:"Check that the question has one clear answer. Add context, an example, or a mnemonic, or split it into smaller cards."},
+  leech:{label:"Leech",description:`${AUDIT.leechLapses}+ lifetime lapses and still under ${AUDIT.leechStability} days of stability`,
+    advice:"Repeated reviews have not worked. Rewrite the card from scratch, connect it to something you know, or suspend it if it is not worth learning."},
+  stuck:{label:"Not sticking",description:`${AUDIT.stuckReps}+ reviews and still under ${AUDIT.stuckStability} days of stability`,
+    advice:"Memory is not growing between reviews. Make the card simpler or more specific, or add a cue that separates it from similar cards."},
+  underRecall:{label:"Below target recall",description:`Review recall at least ${Math.round(AUDIT.recallShortfall*100)} points below desired retention`,
+    advice:"FSRS expects you to remember this more often than you do. The question may be ambiguous, or confused with a similar card."},
+  slow:{label:"Slow to answer",description:`Correct answers take ${AUDIT.slowFactor}× longer than usual for its source (at least ${AUDIT.slowMinimum/1000}s)`,
+    advice:"The card probably asks for several facts or a list. Split it into one card per fact, or ask for a smaller part."},
+  oftenHard:{label:"Often Hard",description:`At least ${Math.round(AUDIT.hardShare*100)}% Hard answers in the period`,
+    advice:"Recall is borderline. Add a cue, simplify the answer, or split the card."},
+  duplicate:{label:"Duplicate question",description:"Another note's card shows the same question with a different answer",
+    advice:"The question alone cannot tell you which answer is wanted. Add context that tells the cards apart, or merge them into one card."}
+};
+function auditText(html){return String(html||"").replace(/<[^>]*>/g," ").replace(/&nbsp;/g," ").replace(/\s+/g," ").trim().toLocaleLowerCase();}
+// Card id -> reason keys (in AUDIT_REASONS order) for cards that cost review time
+// without building memory. `retention(card)` gives the card's desired retention.
+// Duplicate questions are found only among cards with rendered `frontText`.
+function reviewAudit(cards,report,states,retention){
+  const found=new Map(),add=(id,key)=>{const reasons=found.get(id);if(reasons)reasons.add(key);else found.set(id,new Set([key]));};
+  const source=card=>card.source_id||card.group||card.anki_notetype||"Other";
+  const speed=m=>m?.correct>=AUDIT.slowSamples?m.correctDuration/m.correct:null;
+  // "Slow" is relative to the typical correct-answer time for the same source.
+  const speeds=new Map();
+  for(const card of cards){const v=speed(report?.cards.get(card.id));if(v!==null&&!card.retired){const list=speeds.get(source(card));if(list)list.push(v);else speeds.set(source(card),[v]);}}
+  const medians=new Map([...speeds].map(([key,list])=>{list.sort((a,b)=>a-b);return [key,list[Math.floor(list.length/2)]];}));
+  const questions=new Map();
+  for(const card of cards){
+    if(card.retired)continue;
+    const m=report?.cards.get(card.id),s=states.get(card.id)?.state;
+    if(m?.again>=AUDIT.forgotten)add(card.id,"forgotten");
+    if(s&&(s.state===State.Review||s.state===State.Relearning)&&Number.isFinite(s.stability)){
+      if(s.lapses>=AUDIT.leechLapses&&s.stability<AUDIT.leechStability)add(card.id,"leech");
+      else if(s.reps>=AUDIT.stuckReps&&s.stability<AUDIT.stuckStability)add(card.id,"stuck");
+    }
+    if(m?.recallAttempts>=AUDIT.recallAttempts){const target=retention(card);if(Number.isFinite(target)&&m.recalled/m.recallAttempts<target-AUDIT.recallShortfall)add(card.id,"underRecall");}
+    const v=speed(m);if(v!==null&&v>=Math.max(AUDIT.slowMinimum,AUDIT.slowFactor*medians.get(source(card))))add(card.id,"slow");
+    if(m?.attempts>=AUDIT.hardAttempts&&m.hard/m.attempts>=AUDIT.hardShare)add(card.id,"oftenHard");
+    const question=card.frontText&&auditText(card.frontText);
+    if(question){const list=questions.get(question);if(list)list.push(card);else questions.set(question,[card]);}
+  }
+  for(const list of questions.values())
+    if(list.length>1&&new Set(list.map(c=>c.note_id||c.note_uid)).size>1&&new Set(list.map(c=>auditText(c.backText))).size>1)
+      for(const card of list)add(card.id,"duplicate");
+  const order=Object.keys(AUDIT_REASONS);
+  return new Map([...found].map(([id,reasons])=>[id,order.filter(key=>reasons.has(key))]));
 }
