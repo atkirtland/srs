@@ -123,3 +123,33 @@ function browserSessionLabel(deckName,filters){
   const path=filters.path.trim(),text=filters.text.trim();
   return [deckName,path&&path.split("/").at(-1),...filters.tags.map(p=>`${p.exclude?"not ":""}#${p.tag}`),text&&`“${text}”`].filter(Boolean).join(" · ")||"Card browser results";
 }
+
+// The settings a card editor save changes, given what the form shows. Tags are typed
+// comma-separated; `profile` is the profile picker's value ("" for automatic), or
+// undefined without a study configuration.
+function cardSettingsChanges(card,{suspended,originalSuspended,tagsText,profile}){
+  const changes={},tags=[...new Set(tagsText.split(",").map(t=>t.trim()).filter(Boolean))];
+  if(profile!==undefined&&profile!==(card.card_settings?.profile||""))changes.profile=profile||null;
+  if(suspended!==originalSuspended)changes.suspended=suspended;
+  if(canonical(tags)!==canonical(card.card_settings?.tags||[]))changes.tags=tags;
+  return changes;
+}
+
+// The editor's statistics line: activity in the analytics period (once loaded), lifetime
+// lapses, and memory state when the scheduler tracks one.
+function cardStatsText(stats,state,hasReport){
+  const lapses=`${state?.lapses||0} lifetime lapses`;
+  const memory=Number.isFinite(state?.stability)?` · stability ${state.stability.toFixed(1)} days · difficulty ${state.difficulty.toFixed(1)}`:"";
+  return (hasReport?`${stats?.attempts||0} attempts · ${stats?.again||0} Again · ${stats?.hard||0} Hard · ${((stats?.duration||0)/60000).toFixed(1)} min in period · ${lapses}`:lapses)+memory;
+}
+
+// One line of a card's review history.
+function reviewHistoryLine(event){
+  return `${new Date(event.review_time_ms).toLocaleString()} · ${RATING_LABELS[event.rating-1]} · ${((event.duration_ms||0)/1000).toFixed(1)}s · ${event.kind==="historical_review"?"Anki":"Local"}`;
+}
+
+// The status line under a browser row; `day` is the due study day, null for a new card.
+function browserRowText(card,{suspended,day},manifest){
+  const tags=card.card_settings?.tags?.length?" · "+card.card_settings.tags.join(", "):"";
+  return `${suspended?"Suspended":"Active"} · ${day===null?"New":`Due ${dateOfStudyDay(day,manifest.timing)}`} · ${card.group?card.group+"/":""}${card.template_key||card.anki_ordinal} · ${manifest.scheduling?.decks[card.deck_id]?.name||""}${tags}`;
+}

@@ -1,0 +1,48 @@
+    function message(e) {notice.textContent=String(e.message||e);}
+    function clearCard() {swipeAction=null;swipeStart=null;context.empty();front.hidden=false;front.empty();back.empty();actions.empty();secondaryActions.empty();source.empty();cardHeader.hidden=true;cardMenu.hidden=true;cardMenu.open=false;homepage.empty();shown=null;}
+    function displayCardContent(container,text) {
+      const {html,scripts}=templateScriptParts(text,config.allow_javascript);
+      const side=container.createDiv();
+      dv.el("div",html,{container:side});
+      runTemplateScripts(side,scripts);
+    }
+    // `active` is the current card's queue kind; its count label is highlighted.
+    function showCounts(el,n,active=null) {
+      const current=activeCountKind(active);
+      const label=(kind,text,sep)=>{if(sep)el.createEl("span",{text:" · "});el.createEl("span",{text,cls:`srs-${kind}${kind===current?" srs-active":""}`});};
+      label("new",`${n.new ?? n.fresh ?? 0} new`,false);
+      label("learning",`${n.learning||0} learning`,true);
+      label("review",`${n.review||0} review`,true);
+      if(n.errors)el.createEl("span",{text:` · ${n.errors} content errors`,cls:"srs-errors"});
+    }
+    function contentProblems(available) {
+      return [...knownErrors.values()].filter(c=>c.content_error && (!activeGroup || c.group===activeGroup) &&
+        (!selectedDeck || (studyConfig ? deckMatches(c,selectedDeck) : legacyDeckContains(manifest.scheduling.decks,c.deck_id,selectedDeck))));
+    }
+    function showErrors(available) {
+      const count=schedulingIndex?.counts(selectedDeck,activeGroup).errors??contentProblems(available).length;
+      if(!count)return;
+      const details=homepage.createEl("details");details.createEl("summary",{text:`Inspect ${count} content errors`});
+      let loaded=false;
+      details.ontoggle=()=>{
+        if(!details.open||loaded)return;loaded=true;
+        for(const category of groupContentErrors(contentProblems(available))){
+          const section=details.createEl("details");section.createEl("summary",{text:`${category.category} · ${category.groups.reduce((n,g)=>n+g.cards.length,0)} errors`});
+          for(const group of category.groups){
+            const bucket=section.createEl("details");bucket.createEl("summary",{text:`${group.type} · ${group.error} · ${group.cards.length} cards`});
+            let offset=0,more;
+            const page=()=>{
+              more?.remove();
+              for(const card of group.cards.slice(offset,offset+50)){
+                const row=bucket.createDiv();row.createEl("p",{text:card.note_uid||card.id});
+                if(card.source?.path)row.createEl("a",{text:"Open source"}).onclick=()=>api.workspace.openLinkText(card.source.path,"","tab");
+              }
+              offset+=50;
+              if(offset<group.cards.length){more=bucket.createEl("button",{text:"Show more cards"});more.onclick=page;}
+            };
+            bucket.ontoggle=()=>{if(bucket.open&&offset===0)page();};
+          }
+        }
+      };
+    }
+

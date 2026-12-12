@@ -1732,3 +1732,63 @@ test('review screen helpers name cards, explain empty queues and react only to r
   assert.ok(!SRS.cardDependsOnPath(card,'wiki/folder-other.md'),'a candidate folder is not a name prefix');
   assert.ok(SRS.cardDependsOnPath({source:{prepare:'prepare_taxonomy_notes'}},'wiki/life/cat.md'));
 });
+
+test('source helpers read note identities, tags and template fields the way cards expect',()=>{
+  assert.equal(SRS.noteBody('---\ntags: a\n---\nBody\n'),'Body\n');
+  assert.equal(SRS.noteBody('No frontmatter'),'No frontmatter');
+  assert.equal(SRS.sourceNoteUid({anki_note_id:12,srs_note_id:'x'}),'anki:12','an Anki id wins');
+  assert.equal(SRS.sourceNoteUid({srs_note_id:'x'}),'local:x');
+  assert.equal(SRS.sourceNoteUid({srs_uid:'y'}),'local:y');
+  assert.deepEqual(SRS.sourceTagList('a  b'),['a','b']);
+  assert.deepEqual(SRS.sourceTagList(['a']),['a']);
+  assert.deepEqual(SRS.sourceTagList(undefined),[]);
+  assert.deepEqual(SRS.blockMetadata({tags:'a b',title:'T'},{front:'F',back:'B',tags:['b','c']}),{tags:['a','b','c'],title:'T',$front:'F',$back:'B'});
+  const manifest={scheduling:{decks:{d1:{name:'Geo::Capitals'}}}};
+  const card={deck_id:'d1',template:{key:'Card 1'},anki_notetype:'Basic'};
+  assert.deepEqual(SRS.templateFields(card,{Front:'x'},{tags:['a','b']},manifest),{Front:'x',Deck:'Geo::Capitals',Subdeck:'Capitals',Card:'Card 1',Type:'Basic',Tags:'a b'});
+  assert.deepEqual(SRS.templateFields({...card,deck_id:'gone'},{},{},manifest),{Deck:'',Subdeck:'',Card:'Card 1',Type:'Basic',Tags:''});
+});
+
+test('data helpers decide deck containment, metadata needs, scan validity and today\'s answers',()=>{
+  const decks={geo:{name:'Geo'},caps:{name:'Geo::Capitals'},geology:{name:'Geology'}};
+  assert.ok(SRS.legacyDeckContains(decks,'caps','geo'));
+  assert.ok(SRS.legacyDeckContains(decks,'geo','geo'));
+  assert.ok(!SRS.legacyDeckContains(decks,'geology','geo'),'a shared name prefix is not a subdeck');
+  assert.ok(!SRS.legacyDeckContains(decks,'missing','geo'),'a card in an unknown deck is outside, not an error');
+  const study={decks:{a:{filter:{tags:['x']}},b:{filter:{groups:['g']}}},profile_rules:[{filter:{properties:{k:'v'}}}]};
+  assert.deepEqual(SRS.metadataFilters(study),[{tags:['x']},{properties:{k:'v'}}]);
+  assert.deepEqual(SRS.metadataFilters(null),[]);
+  const manifest={import_id:'i',revision:1};
+  assert.equal(SRS.contentScanSignature([['b',2,2],['a',1,1]],manifest,'k'),SRS.contentScanSignature([['a',1,1],['b',2,2]],manifest,'k'),'file order does not matter');
+  assert.notEqual(SRS.contentScanSignature([['a',1,1]],manifest,'k'),SRS.contentScanSignature([['a',2,1]],manifest,'k'),'an edited file invalidates results');
+  const timing={timezone:'UTC',rollover_hour:4};
+  const now=Date.UTC(2026,0,10,12);
+  assert.ok(SRS.isTodaysAnswer({kind:'answer',review_time_ms:now-3600e3},timing,now));
+  assert.ok(!SRS.isTodaysAnswer({kind:'answer',review_time_ms:now-86400e3},timing,now));
+  for(const kind of ['card_settings','anki_state','historical_review','scheduling_baseline'])assert.ok(!SRS.isTodaysAnswer({kind,review_time_ms:now},timing,now),kind);
+  assert.equal(SRS.activeCountKind('intraday'),'learning');
+  assert.equal(SRS.activeCountKind('review'),'review');
+  assert.equal(SRS.activeCountKind(null),null);
+  const scan={parsed_files:3,reused_files:2,hashed_files:1};
+  assert.equal(SRS.maintenanceSummary({added:1,updated:2,retired:0,scan},{sourcePath:'a.md'}),'File synced: 1 added · 2 updated · 0 retired. 3 files parsed · 2 reused · 1 hashed.');
+  assert.match(SRS.maintenanceSummary({removable_cards:4,removable_notes:1,scan},{prune:true}),/^Pruned 4 cards and 1 notes\./);
+  assert.match(SRS.maintenanceSummary({added:0,updated:0,cards:9,scan},{}),/^Refresh complete: .* 9 total cards\./);
+});
+
+test('card editor saves only what changed and describes a card\'s statistics',()=>{
+  const card={card_settings:{tags:['a','b'],profile:'p1'}};
+  const form={suspended:false,originalSuspended:false,tagsText:'a, b',profile:'p1'};
+  assert.deepEqual(SRS.cardSettingsChanges(card,form),{},'an untouched form saves nothing');
+  assert.deepEqual(SRS.cardSettingsChanges(card,{...form,tagsText:' b , c,, b '}),{tags:['b','c']});
+  assert.deepEqual(SRS.cardSettingsChanges(card,{...form,profile:''}),{profile:null},'automatic clears the override');
+  assert.deepEqual(SRS.cardSettingsChanges(card,{...form,profile:undefined}),{},'no study configuration, no profile change');
+  assert.deepEqual(SRS.cardSettingsChanges({},{...form,tagsText:'',profile:undefined,suspended:true}),{suspended:true});
+  assert.equal(SRS.cardStatsText(undefined,{lapses:2},false),'2 lifetime lapses');
+  assert.equal(SRS.cardStatsText({attempts:3,again:1,hard:0,duration:90000},{lapses:0,stability:4.25,difficulty:5},true),
+    '3 attempts · 1 Again · 0 Hard · 1.5 min in period · 0 lifetime lapses · stability 4.3 days · difficulty 5.0');
+  assert.match(SRS.reviewHistoryLine({review_time_ms:0,rating:3,duration_ms:2500,kind:'answer'}),/ · Good · 2\.5s · Local$/);
+  assert.match(SRS.reviewHistoryLine({review_time_ms:0,rating:1,kind:'historical_review'}),/ · Again · 0\.0s · Anki$/);
+  const manifest={timing:{timezone:'UTC',rollover_hour:4},scheduling:{decks:{d:{name:'Geo'}}}};
+  assert.equal(SRS.browserRowText({group:'g',template_key:'t',deck_id:'d',card_settings:{tags:['x']}},{suspended:true,day:null},manifest),'Suspended · New · g/t · Geo · x');
+  assert.equal(SRS.browserRowText({anki_ordinal:0,deck_id:'gone'},{suspended:false,day:null},manifest),'Active · New · 0 · ');
+});

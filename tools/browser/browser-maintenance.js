@@ -118,7 +118,7 @@ class CardMaintenance {
   async replaceSource(path,original,text){await this.io.replace(path,original,text);this.seeded.set(path,this.io.stat(path));}
   async source(path,rule,seed){
     let text=await this.io.read(path);if(text===null)throw Error(`Source unavailable: ${path}`);const original=text;
-    const filename=path.split('/').at(-1).replace(/\.md$/i,''),body=()=>text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/,'');
+    const filename=path.split('/').at(-1).replace(/\.md$/i,''),body=()=>noteBody(text);
     if(path.toLowerCase().endsWith('.csv')){
       const rows=parseCSV(text);let changed=false;if(rows.some(row=>!maintenanceIdentity(row)))this.needsSeed.add(path);
       if(seed)for(const row of rows)if(!maintenanceIdentity(row)){row.srs_note_id=crypto.randomUUID();changed=true;}

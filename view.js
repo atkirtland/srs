@@ -3504,6 +3504,36 @@ function browserSessionLabel(deckName,filters){
   const path=filters.path.trim(),text=filters.text.trim();
   return [deckName,path&&path.split("/").at(-1),...filters.tags.map(p=>`${p.exclude?"not ":""}#${p.tag}`),text&&`“${text}”`].filter(Boolean).join(" · ")||"Card browser results";
 }
+
+// The settings a card editor save changes, given what the form shows. Tags are typed
+// comma-separated; `profile` is the profile picker's value ("" for automatic), or
+// undefined without a study configuration.
+function cardSettingsChanges(card,{suspended,originalSuspended,tagsText,profile}){
+  const changes={},tags=[...new Set(tagsText.split(",").map(t=>t.trim()).filter(Boolean))];
+  if(profile!==undefined&&profile!==(card.card_settings?.profile||""))changes.profile=profile||null;
+  if(suspended!==originalSuspended)changes.suspended=suspended;
+  if(canonical(tags)!==canonical(card.card_settings?.tags||[]))changes.tags=tags;
+  return changes;
+}
+
+// The editor's statistics line: activity in the analytics period (once loaded), lifetime
+// lapses, and memory state when the scheduler tracks one.
+function cardStatsText(stats,state,hasReport){
+  const lapses=`${state?.lapses||0} lifetime lapses`;
+  const memory=Number.isFinite(state?.stability)?` · stability ${state.stability.toFixed(1)} days · difficulty ${state.difficulty.toFixed(1)}`:"";
+  return (hasReport?`${stats?.attempts||0} attempts · ${stats?.again||0} Again · ${stats?.hard||0} Hard · ${((stats?.duration||0)/60000).toFixed(1)} min in period · ${lapses}`:lapses)+memory;
+}
+
+// One line of a card's review history.
+function reviewHistoryLine(event){
+  return `${new Date(event.review_time_ms).toLocaleString()} · ${RATING_LABELS[event.rating-1]} · ${((event.duration_ms||0)/1000).toFixed(1)}s · ${event.kind==="historical_review"?"Anki":"Local"}`;
+}
+
+// The status line under a browser row; `day` is the due study day, null for a new card.
+function browserRowText(card,{suspended,day},manifest){
+  const tags=card.card_settings?.tags?.length?" · "+card.card_settings.tags.join(", "):"";
+  return `${suspended?"Suspended":"Active"} · ${day===null?"New":`Due ${dateOfStudyDay(day,manifest.timing)}`} · ${card.group?card.group+"/":""}${card.template_key||card.anki_ordinal} · ${manifest.scheduling?.decks[card.deck_id]?.name||""}${tags}`;
+}
 // Review screen logic: the events an answer or a settings change appends, removing an
 // answer from its log on Undo, and which vault changes the reviewer must react to.
 // The view (view/60-review.js, 75-undo.js, 80-changes.js) does the I/O around these.
@@ -3565,6 +3595,71 @@ function changedPathEffects(path,root,dataRoot){
 function cardDependsOnPath(card,path){
   const source=card.source;
   return source?.prepare==="prepare_president_notes"&&path.startsWith("wiki/people/us-presidents/")||source?.path===path||source?.candidates?.some(p=>path===p||path.startsWith(p+"/"))||source?.prepare==="prepare_taxonomy_notes"&&path.startsWith("wiki/life/");
+}
+// Reading cards out of vault notes: note identities, tags, the fields a template sees,
+// and the summaries the view shows for content checks and maintenance runs.
+// The view (view/10-state.js … 15-card-display.js) does the vault I/O around these.
+
+const FRONTMATTER=/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+// A Markdown note's text without its YAML frontmatter.
+function noteBody(text){return text.replace(FRONTMATTER,"");}
+
+// The note identity a source's properties claim, in the catalog's `note_uid` form.
+function sourceNoteUid(metadata){return metadata?.anki_note_id?`anki:${metadata.anki_note_id}`:`local:${metadata?.srs_note_id||metadata?.srs_uid}`;}
+
+// A source's `tags` property as a list: a YAML list, or a space-separated string.
+function sourceTagList(tags){return Array.isArray(tags)?tags:String(tags||"").split(/\s+/).filter(Boolean);}
+
+// A Markdown block card's properties: its note's, plus the block's own sides and tags.
+function blockMetadata(metadata,block){
+  return {...metadata,$front:block.front,$back:block.back,tags:[...new Set([...sourceTagList(metadata.tags),...block.tags])]};
+}
+
+// Anki's special template fields, added to the note's own fields.
+function templateFields(card,fields,metadata,manifest){
+  const deck=manifest.scheduling?.decks[card.deck_id]?.name;
+  return {...fields,Deck:deck||"",Subdeck:deck?.split("::").at(-1)||"",Card:card.template.key,Type:card.anki_notetype,
+    Tags:Array.isArray(metadata.tags)?metadata.tags.join(" "):String(metadata.tags||"")};
+}
+
+// Deck filters that read note properties or tags. A card needs its source's metadata
+// read before deck and profile membership can be decided only if one of these applies.
+function metadataFilters(studyConfig){
+  return [...Object.values(studyConfig?.decks||{}).map(d=>d.filter),...(studyConfig?.profile_rules||[]).map(r=>r.filter)]
+    .filter(filter=>/"(?:tags|tag_prefixes|properties)"/.test(JSON.stringify(filter)));
+}
+
+// Without a study configuration, decks are Anki's: a deck contains its `::` subdecks.
+function legacyDeckContains(decks,cardDeckId,deckId){
+  const name=decks[cardDeckId]?.name,parent=decks[deckId]?.name;
+  return name===parent||name?.startsWith(parent+"::");
+}
+
+// Content check results stay valid until a source file, the catalog or the configuration changes.
+// `files` are the vault's files outside the SRS folder, as [path,mtime,size].
+function contentScanSignature(files,manifest,configKey){
+  const versions=[...files].sort((a,b)=>a[0].localeCompare(b[0]));
+  return JSON.stringify([manifest.import_id,manifest.revision,configKey,versions]);
+}
+
+// Whether an indexed event is an answer made today, which the review screen counts
+// toward today's limits. Settings, baselines and imported history are not.
+function isTodaysAnswer(event,timing,now){
+  return !["historical_review","scheduling_baseline","card_settings","anki_state"].includes(event.kind)&&studyDay(event.review_time_ms,timing)===studyDay(now,timing);
+}
+
+// Which count label to highlight for the current card's queue.
+function activeCountKind(queue){
+  return queue==="new"?"new":queue==="intraday"||queue==="interday"?"learning":queue==="review"?"review":null;
+}
+
+// The notice shown after a maintenance run.
+function maintenanceSummary(result,{sourcePath,prune}){
+  const scan=result.scan;
+  return (sourcePath?`File synced: ${result.added} added · ${result.updated} updated · ${result.retired} retired.`
+    :prune?`Pruned ${result.removable_cards} cards and ${result.removable_notes} notes.`
+    :`Refresh complete: ${result.added} added · ${result.updated} updated · ${result.cards} total cards.`)
+    +` ${scan.parsed_files} files parsed · ${scan.reused_files} reused · ${scan.hashed_files} hashed.`;
 }
 // In-memory scheduling index. Catalog scans belong to construction, not navigation.
 const INDEX_KINDS = ["new", "review", "intraday", "interday"];
@@ -3897,7 +3992,7 @@ class CardMaintenance {
   async replaceSource(path,original,text){await this.io.replace(path,original,text);this.seeded.set(path,this.io.stat(path));}
   async source(path,rule,seed){
     let text=await this.io.read(path);if(text===null)throw Error(`Source unavailable: ${path}`);const original=text;
-    const filename=path.split('/').at(-1).replace(/\.md$/i,''),body=()=>text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/,'');
+    const filename=path.split('/').at(-1).replace(/\.md$/i,''),body=()=>noteBody(text);
     if(path.toLowerCase().endsWith('.csv')){
       const rows=parseCSV(text);let changed=false;if(rows.some(row=>!maintenanceIdentity(row)))this.needsSeed.add(path);
       if(seed)for(const row of rows)if(!maintenanceIdentity(row)){row.srs_note_id=crypto.randomUUID();changed=true;}
@@ -4148,7 +4243,7 @@ function maintenanceFileChoices(rules,io){
 }
 
   if (globalThis.__SRS_TEST__) {
-    globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserFilterMatches, blankBrowserFilters, frontmatterTagList, browserCardTags, browserSearchFields, browserPickersMatch, cardDueDay, dueFilterMatches, metricMatches, compareBrowserCards, browserRowStatus, planBrowserSession, browserSessionLabel, State, RATING_LABELS, reviewCardName, catalogProjection, emptyQueueMessage, cardSettingsEvent, answerEvent, withoutLastLogEvent, changedPathEffects, cardDependsOnPath, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
+    globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserFilterMatches, blankBrowserFilters, frontmatterTagList, browserCardTags, browserSearchFields, browserPickersMatch, cardDueDay, dueFilterMatches, metricMatches, compareBrowserCards, browserRowStatus, planBrowserSession, browserSessionLabel, cardSettingsChanges, cardStatsText, reviewHistoryLine, browserRowText, State, RATING_LABELS, reviewCardName, catalogProjection, emptyQueueMessage, cardSettingsEvent, answerEvent, withoutLastLogEvent, changedPathEffects, cardDependsOnPath, noteBody, sourceNoteUid, sourceTagList, blockMetadata, templateFields, metadataFilters, legacyDeckContains, contentScanSignature, isTodaysAnswer, activeCountKind, maintenanceSummary, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
       deckTree, queueKind, reviewQueueV2, reviewIntervalLabel, nextStateV2, studyDay, studyDayStart, dayNumber, cardSuspended,
       ReviewIndex, appendReview, validateEvent, saveSchedulerConfig, verifySchedulerConfig, parseCSV, indexRows, configuredCards, initialState};
     return;
@@ -4314,8 +4409,7 @@ function maintenanceFileChoices(rules,io){
     let scanSignature;
     function bindScanProgress(){
       if(scanSignature===undefined){
-        const versions=api.vault.getFiles().filter(f=>!f.path.startsWith(root+"/")).map(f=>[f.path,f.stat?.mtime,f.stat?.size]).sort((a,b)=>a[0].localeCompare(b[0]));
-        scanSignature=JSON.stringify([baseManifest.import_id,baseManifest.revision,configKey,versions]);
+        scanSignature=contentScanSignature(api.vault.getFiles().filter(f=>!f.path.startsWith(root+"/")).map(f=>[f.path,f.stat?.mtime,f.stat?.size]),baseManifest,configKey);
       }
       scanProgress.bind(scanSignature);
     }
@@ -4340,43 +4434,7 @@ function maintenanceFileChoices(rules,io){
     cancelCheck.onclick=()=>{scanProgress.active=false;scanProgress.save();operation++;checking=false;notice.textContent="Content check cancelled; completed results retained.";};
     function resetQueues(){membershipCache.clear();profileCache.clear();schedulingIndex=null;runtimeCards=null;}
     function deckMatches(card,id){return membershipCache.get(id)?.has(card.id)??studyDeckMatches(card,id,studyConfig,manifest);}
-    function inScope(card,deck=selectedDeck){return !card.retired && (!activeGroup||card.group===activeGroup) && (!deck || (studyConfig?deckMatches(card,deck):manifest.scheduling.decks[card.deck_id]?.name===manifest.scheduling.decks[deck]?.name||manifest.scheduling.decks[card.deck_id]?.name.startsWith(manifest.scheduling.decks[deck]?.name+"::")));}
-    async function rendered(card){
-      if(contentCache.has(card.id))return {...card,...contentCache.get(card.id),card_settings:card.card_settings};
-      counters.renders++;const generation=sourceGeneration,key=configKey;
-      let result;try{result={...await resolveSource({...card}),validation:"valid"};}catch(e){result={...card,content_error:e.message,validation:"error"};}
-      if(generation===sourceGeneration&&key===configKey&&!disposed){contentCache.set(card.id,result);
-        if(runtimeCards){const position=runtimePositions.get(card.id);if(position!==undefined)runtimeCards[position]=result;if(result.content_error)knownErrors.set(card.id,result);else knownErrors.delete(card.id);}
-        schedulingIndex?.update(result);}
-      return result;
-    }
-    // Content search needs rendered text, which lives only in contentCache; the persisted
-    // scan progress records just each card's error, so search re-renders uncached cards.
-    async function checkContent(deck=selectedDeck,forSearch=false){
-      if(checking||busy||managerDirty){
-        notice.textContent=managerDirty?"Save or discard card settings before checking content.":checking?"A content check is already running.":"Wait for the current operation to finish, then check content.";return;
-      }
-      bindScanProgress();scanProgress.active=true;scanProgress.deck=deck;scanProgress.group=activeGroup;scanProgress.save();
-      checking=true;const token=++operation;
-      try{const all=(await readSources()).filter(c=>inScope(c,deck));
-        for(let i=0;i<all.length;i++){
-          if(disposed||token!==operation)return;
-          const card=all[i];
-          if(forSearch?!contentCache.has(card.id):!scanProgress.results.has(card.id)){
-            const result=await rendered(card);
-            if(disposed||token!==operation)return;
-            scanProgress.results.set(card.id,result.content_error||null);
-          }
-          if(i%100===0)scanProgress.save();
-          if(i%25===0){notice.textContent=`Checking content: ${i+1}/${all.length}`;await new Promise(resolve=>setTimeout(resolve,0));}
-        }
-      }catch(e){message(e);}finally{
-        if(!disposed){scanProgress.active=false;scanProgress.save();}
-        if(token===operation){checking=false;pending=false;await guardedDraw();}
-      }
-    }
-    checkButton.onclick=()=>checkContent(managing?managerDeck:selectedDeck);
-
+    function inScope(card,deck=selectedDeck){return !card.retired && (!activeGroup||card.group===activeGroup) && (!deck || (studyConfig?deckMatches(card,deck):legacyDeckContains(manifest.scheduling.decks,card.deck_id,deck)));}
     let resolvedCards, resolvedConfig, sourceGeneration = 0, resolvedGeneration = -1;
     const candidateSources = new Map();
     let manifest, baseManifest, studyConfig, studyKey, panel="", cards = [], config, index, states, shown, configKey, started = 0;
@@ -4440,6 +4498,42 @@ function maintenanceFileChoices(rules,io){
       async mkdir(path) {if(!api.vault.getAbstractFileByPath(path))try{await api.vault.createFolder(path);}catch(error){if(!api.vault.getAbstractFileByPath(path))throw error;}},
       async append(path,text) {const f=api.vault.getAbstractFileByPath(path);if(!f)throw Error(`Missing log: ${path}`);await api.vault.append(f,text);}
     };
+    async function rendered(card){
+      if(contentCache.has(card.id))return {...card,...contentCache.get(card.id),card_settings:card.card_settings};
+      counters.renders++;const generation=sourceGeneration,key=configKey;
+      let result;try{result={...await resolveSource({...card}),validation:"valid"};}catch(e){result={...card,content_error:e.message,validation:"error"};}
+      if(generation===sourceGeneration&&key===configKey&&!disposed){contentCache.set(card.id,result);
+        if(runtimeCards){const position=runtimePositions.get(card.id);if(position!==undefined)runtimeCards[position]=result;if(result.content_error)knownErrors.set(card.id,result);else knownErrors.delete(card.id);}
+        schedulingIndex?.update(result);}
+      return result;
+    }
+    // Content search needs rendered text, which lives only in contentCache; the persisted
+    // scan progress records just each card's error, so search re-renders uncached cards.
+    async function checkContent(deck=selectedDeck,forSearch=false){
+      if(checking||busy||managerDirty){
+        notice.textContent=managerDirty?"Save or discard card settings before checking content.":checking?"A content check is already running.":"Wait for the current operation to finish, then check content.";return;
+      }
+      bindScanProgress();scanProgress.active=true;scanProgress.deck=deck;scanProgress.group=activeGroup;scanProgress.save();
+      checking=true;const token=++operation;
+      try{const all=(await readSources()).filter(c=>inScope(c,deck));
+        for(let i=0;i<all.length;i++){
+          if(disposed||token!==operation)return;
+          const card=all[i];
+          if(forSearch?!contentCache.has(card.id):!scanProgress.results.has(card.id)){
+            const result=await rendered(card);
+            if(disposed||token!==operation)return;
+            scanProgress.results.set(card.id,result.content_error||null);
+          }
+          if(i%100===0)scanProgress.save();
+          if(i%25===0){notice.textContent=`Checking content: ${i+1}/${all.length}`;await new Promise(resolve=>setTimeout(resolve,0));}
+        }
+      }catch(e){message(e);}finally{
+        if(!disposed){scanProgress.active=false;scanProgress.save();}
+        if(token===operation){checking=false;pending=false;await guardedDraw();}
+      }
+    }
+    checkButton.onclick=()=>checkContent(managing?managerDeck:selectedDeck);
+
     const maintenanceVersions=globalThis.__srsMaintenanceVersions||(globalThis.__srsMaintenanceVersions=new WeakMap());
     if(!maintenanceVersions.has(api.vault)){
       const versions=new Map();maintenanceVersions.set(api.vault,versions);
@@ -4497,8 +4591,7 @@ function maintenanceFileChoices(rules,io){
           });if(!confirmed)return;}
           const result=await engine.apply(plan);notice.textContent=JSON.stringify(result);
           sessionCache.invalidate();reviewFiles=null;cache.clear();contentCache.clear();metadataCache.clear();candidateSources.clear();taxonomy=null;presidents=null;runtimeDirty=true;catalogDirty=true;indexDirty=true;invalidateScanProgress();sourceGeneration++;resetQueues();
-          const scan=result.scan;
-          maintenanceResult=sourcePath?`File synced: ${result.added} added · ${result.updated} updated · ${result.retired} retired.`:(prune?`Pruned ${result.removable_cards} cards and ${result.removable_notes} notes.`:`Refresh complete: ${result.added} added · ${result.updated} updated · ${result.cards} total cards.`)+` ${scan.parsed_files} files parsed · ${scan.reused_files} reused · ${scan.hashed_files} hashed.`;
+          maintenanceResult=maintenanceSummary(result,{sourcePath,prune});
           maintenanceIssues=result.issues||[];
         });
       }catch(error){maintenanceResult=error.message;}
@@ -4521,8 +4614,126 @@ function maintenanceFileChoices(rules,io){
       const text=await store.read(`${root}/study.json`);
       return {study:text===null?null:validateStudy(JSON.parse(text)),templates:await json(`${root}/config.json`),parts:null};
     }
-    function message(e) {notice.textContent=String(e.message||e);}
-    function clearCard() {swipeAction=null;swipeStart=null;context.empty();front.hidden=false;front.empty();back.empty();actions.empty();secondaryActions.empty();source.empty();cardHeader.hidden=true;cardMenu.hidden=true;cardMenu.open=false;homepage.empty();shown=null;}
+    async function noteAt(file) {
+      let stored=cache.get(file.path);
+      if(!stored || !file.stat || stored.mtime!==file.stat.mtime || stored.size!==file.stat.size || dirty.has(file.path)) {
+        counters.sourceReads++;
+        const text=await api.vault.read(file);
+        if(file.path.endsWith(".csv")) stored={rows:indexRows(parseCSV(text))};
+        else {
+          // Obsidian owns YAML parsing on both supported platforms.
+          const metadata=api.metadataCache.getFileCache(file)?.frontmatter || {};
+          stored={metadata,body:noteBody(text),text};
+        }
+        Object.assign(stored,{mtime:file.stat?.mtime,size:file.stat?.size});cache.set(file.path,stored);dirty.delete(file.path);
+      }
+      return stored;
+    }
+    async function resolveSource(card,metadataOnly=false) {
+      if(!card.template)throw Error("No editable template mapped to this Anki card ordinal");
+      if(!card.template.enabled)throw Error("Template disabled in config/cards.json");
+      if(!card.source)throw Error("Unresolved vault source");
+      if(card.source.error)throw Error(card.source.error);
+      let path=card.source.path;
+      if(!path && card.source.candidates) {
+        const key=canonical(card.source.candidates);
+        if(!candidateSources.has(key)) {
+          const identities=new Map();
+          for(const file of api.vault.getFiles().filter(f=>card.source.candidates.some(p=>f.path===p||f.path.startsWith(p+"/")))) {
+            const note=await noteAt(file);
+            const uids=note.rows ? note.rows.keys() : [sourceNoteUid(note.metadata)];
+            for(const uid of uids) {
+              if(!identities.has(uid))identities.set(uid,[]);
+              identities.get(uid).push(file.path);
+            }
+          }
+          candidateSources.set(key,identities);
+        }
+        const matches=candidateSources.get(key).get(card.note_uid)||[];
+        if(matches.length!==1)throw Error(matches.length?"Duplicate vault source identity":"Unresolved vault source");
+        path=matches[0];
+      }
+      const file=api.vault.getAbstractFileByPath(path);
+      if(!file)throw Error(`Missing vault source: ${path}`);
+      // Membership needs raw properties/tags, never rendered fields or taxonomy preparation.
+      const cachedMetadata=metadataOnly&&card.source.kind!=="block"&&!path.endsWith(".csv")?api.metadataCache.getFileCache(file)?.frontmatter:null;
+      const data=cachedMetadata?{metadata:cachedMetadata}:await noteAt(file);
+      let metadata=data.rows?data.rows.get(card.note_uid):data.metadata;
+      if(card.source.prepare==="prepare_taxonomy_notes") {
+        if(!taxonomy) {
+          const notes=[];
+          for(const f of api.vault.getFiles().filter(f=>f.path.startsWith("wiki/life/")&&f.path.endsWith(".md"))) {
+            const parsed=await noteAt(f);
+            if(Object.keys(parsed.metadata).length)notes.push({path:f.path,filename:f.basename||f.path.split("/").at(-1).replace(/\.md$/,""),metadata:parsed.metadata});
+          }
+          taxonomy=prepareTaxonomy(notes);
+        }
+        metadata=taxonomy.get(path)||metadata;
+      }
+      if(card.source.prepare==="prepare_president_notes") {
+        if(!presidents){
+          const notes=[];
+          for(const f of api.vault.getFiles().filter(f=>f.path.startsWith("wiki/people/us-presidents/")&&f.path.endsWith(".md"))){
+            const parsed=await noteAt(f);
+            notes.push({path:f.path,filename:f.basename||f.path.split("/").at(-1).replace(/\.md$/,""),metadata:parsed.metadata});
+          }
+          presidents=preparePresidents(notes);
+        }
+        metadata=presidents.get(path)||metadata;
+      }
+      if(card.source.kind==="block") {
+        const matches=(data.blocks??=sourceBlocks(data.text)).filter(block=>block.identity===card.note_uid);
+        if(matches.length!==1)throw Error(matches.length?"Duplicate block identity":"Missing Markdown block identity");
+        metadata=blockMetadata(metadata,matches[0]);
+      }
+      if(!metadata)throw Error(`Missing source identity: ${card.note_uid}`);
+      if(card.source.kind!=="block" && !data.rows && (metadata.anki_note_id || metadata.srs_note_id || metadata.srs_uid)) {
+        if(sourceNoteUid(metadata)!==card.note_uid)throw Error("Source identity changed");
+      }
+      const note={metadata,body:data.body,filename:file.basename||file.path.split("/").at(-1).replace(/\.md$/,""),path,lookups:{us_states:US_STATES}};
+      card.properties=metadata;
+      card.source_tags=sourceTagList(metadata.tags);
+      if(metadataOnly)return {...card,source:{...card.source,path},validation:"unchecked"};
+      const fields=fieldsFromNote(card,note);
+      const special=templateFields(card,fields,metadata,manifest);
+      const images=text=>resolveImageEmbeds(text,path,
+        (target,source)=>api.metadataCache.getFirstLinkpathDest(target,source),
+        file=>api.vault.getResourcePath(file));
+      const frontText=images(renderV2(card.template.front,special,card.anki_ordinal,false,config));
+      const backText=images(renderV2(card.template.back,{...special,FrontSide:frontText},card.anki_ordinal,true,config));
+      templateScriptParts(frontText,config.allow_javascript);templateScriptParts(backText,config.allow_javascript);
+      if(!frontText.trim())throw Error("Template produced an empty question");
+      return {...card,source:{...card.source,path},fields,frontText,backText};
+    }
+    async function readSources() {
+      if(resolvedCards && resolvedConfig===configKey && resolvedGeneration===sourceGeneration)return resolvedCards;
+      const generation=sourceGeneration;
+
+      const result=[];
+      const filters=metadataFilters(studyConfig);
+      const prepared=configuredCards(cards,config).map(configured=>{
+        const rule=studyConfig?.source_rules[configured.group];
+        const card=rule && configured.source ? {...configured,source:{...configured.source,fields:rule.fields,prepare:rule.prepare||null}}:configured;
+        return {card,needsMetadata:!card.retired&&filters.some(filter=>studyFilterNeedsMetadata(card,filter,manifest))};
+      });
+      // Fetch each directly located text source once, with bounded concurrency.
+      // Resolution below still reports source errors on the individual card.
+      const files=new Map();
+      for(const {card,needsMetadata} of prepared)if(needsMetadata&&!metadataCache.has(card.id)&&card.source?.path){
+        const file=api.vault.getAbstractFileByPath(card.source.path);
+        if(file&&(card.source.kind==="block"||file.path.endsWith(".csv")||!api.metadataCache.getFileCache(file)?.frontmatter))files.set(file.path,file);
+      }
+      await readCatalogPartitions([...files.values()],async file=>{try{await noteAt(file);}catch{}return [];});
+      for(const {card,needsMetadata} of prepared){
+        try {
+          if(needsMetadata){if(!metadataCache.has(card.id))metadataCache.set(card.id,await resolveSource({...card},true));result.push(metadataCache.get(card.id));}
+          else result.push({...card,validation:"unchecked"});
+        }
+        catch(e) {result.push({...card,content_error:e.message});}
+      }
+      resolvedCards=result;resolvedConfig=configKey;resolvedGeneration=generation;
+      return result;
+    }
     function reviewFileMap(){
       if(!reviewFiles)reviewFiles=new Map(api.vault.getFiles().filter(f=>f.path.startsWith(`${dataRoot}/reviews/`)&&LOG_PATTERN.test(f.path.split("/").at(-1))).map(f=>[f.path,f]));
       return reviewFiles;
@@ -4573,7 +4784,7 @@ function maintenanceFileChoices(rules,io){
           for(const event of changes){
             if(event.kind==='historical_review'||event.kind==='scheduling_baseline'||event.kind==='card_settings')continue;
             touched.add(event.card_id);
-            if(event.kind!=='anki_state'&&!snapshotCache.activityIds.has(event.id)&&studyDay(event.review_time_ms,manifest.timing)===studyDay(Date.now(),manifest.timing)){
+            if(isTodaysAnswer(event,manifest.timing,Date.now())&&!snapshotCache.activityIds.has(event.id)){
               snapshotCache.activityIds.add(event.id);snapshotCache.activity.push(event);schedulingIndex?.addActivity(event);
             }
           }
@@ -4585,127 +4796,6 @@ function maintenanceFileChoices(rules,io){
           indexDirty=false;
         }
       }
-      return result;
-    }
-    async function noteAt(file) {
-      let stored=cache.get(file.path);
-      if(!stored || !file.stat || stored.mtime!==file.stat.mtime || stored.size!==file.stat.size || dirty.has(file.path)) {
-        counters.sourceReads++;
-        const text=await api.vault.read(file);
-        if(file.path.endsWith(".csv")) stored={rows:indexRows(parseCSV(text))};
-        else {
-          // Obsidian owns YAML parsing on both supported platforms.
-          const metadata=api.metadataCache.getFileCache(file)?.frontmatter || {};
-          stored={metadata,body:text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/,""),text};
-        }
-        Object.assign(stored,{mtime:file.stat?.mtime,size:file.stat?.size});cache.set(file.path,stored);dirty.delete(file.path);
-      }
-      return stored;
-    }
-    async function resolveSource(card,metadataOnly=false) {
-      if(!card.template)throw Error("No editable template mapped to this Anki card ordinal");
-      if(!card.template.enabled)throw Error("Template disabled in config/cards.json");
-      if(!card.source)throw Error("Unresolved vault source");
-      if(card.source.error)throw Error(card.source.error);
-      let path=card.source.path;
-      if(!path && card.source.candidates) {
-        const key=canonical(card.source.candidates);
-        if(!candidateSources.has(key)) {
-          const identities=new Map();
-          for(const file of api.vault.getFiles().filter(f=>card.source.candidates.some(p=>f.path===p||f.path.startsWith(p+"/")))) {
-            const note=await noteAt(file);
-            const uids=note.rows ? note.rows.keys() : [note.metadata?.anki_note_id ? `anki:${note.metadata.anki_note_id}` : `local:${(note.metadata?.srs_note_id || note.metadata?.srs_uid)}`];
-            for(const uid of uids) {
-              if(!identities.has(uid))identities.set(uid,[]);
-              identities.get(uid).push(file.path);
-            }
-          }
-          candidateSources.set(key,identities);
-        }
-        const matches=candidateSources.get(key).get(card.note_uid)||[];
-        if(matches.length!==1)throw Error(matches.length?"Duplicate vault source identity":"Unresolved vault source");
-        path=matches[0];
-      }
-      const file=api.vault.getAbstractFileByPath(path);
-      if(!file)throw Error(`Missing vault source: ${path}`);
-      // Membership needs raw properties/tags, never rendered fields or taxonomy preparation.
-      const cachedMetadata=metadataOnly&&card.source.kind!=="block"&&!path.endsWith(".csv")?api.metadataCache.getFileCache(file)?.frontmatter:null;
-      const data=cachedMetadata?{metadata:cachedMetadata}:await noteAt(file);
-      let metadata=data.rows?data.rows.get(card.note_uid):data.metadata;
-      if(card.source.prepare==="prepare_taxonomy_notes") {
-        if(!taxonomy) {
-          const notes=[];
-          for(const f of api.vault.getFiles().filter(f=>f.path.startsWith("wiki/life/")&&f.path.endsWith(".md"))) {
-            const parsed=await noteAt(f);
-            if(Object.keys(parsed.metadata).length)notes.push({path:f.path,filename:f.basename||f.path.split("/").at(-1).replace(/\.md$/,""),metadata:parsed.metadata});
-          }
-          taxonomy=prepareTaxonomy(notes);
-        }
-        metadata=taxonomy.get(path)||metadata;
-      }
-      if(card.source.prepare==="prepare_president_notes") {
-        if(!presidents){
-          const notes=[];
-          for(const f of api.vault.getFiles().filter(f=>f.path.startsWith("wiki/people/us-presidents/")&&f.path.endsWith(".md"))){
-            const parsed=await noteAt(f);
-            notes.push({path:f.path,filename:f.basename||f.path.split("/").at(-1).replace(/\.md$/,""),metadata:parsed.metadata});
-          }
-          presidents=preparePresidents(notes);
-        }
-        metadata=presidents.get(path)||metadata;
-      }
-      if(card.source.kind==="block") {
-        const matches=(data.blocks??=sourceBlocks(data.text)).filter(block=>block.identity===card.note_uid);
-        if(matches.length!==1)throw Error(matches.length?"Duplicate block identity":"Missing Markdown block identity");
-        metadata={...metadata,$front:matches[0].front,$back:matches[0].back,tags:[...new Set([...(Array.isArray(metadata.tags)?metadata.tags:String(metadata.tags||"").split(/\s+/).filter(Boolean)),...matches[0].tags])]};
-      }
-      if(!metadata)throw Error(`Missing source identity: ${card.note_uid}`);
-      if(card.source.kind!=="block" && !data.rows && (metadata.anki_note_id || metadata.srs_note_id || metadata.srs_uid)) {
-        const uid=metadata.anki_note_id?`anki:${metadata.anki_note_id}`:`local:${metadata.srs_note_id || metadata.srs_uid}`;
-        if(uid!==card.note_uid)throw Error("Source identity changed");
-      }
-      const note={metadata,body:data.body,filename:file.basename||file.path.split("/").at(-1).replace(/\.md$/,""),path,lookups:{us_states:US_STATES}};
-      card.properties=metadata;
-      card.source_tags=Array.isArray(metadata.tags)?metadata.tags:String(metadata.tags||"").split(/\s+/).filter(Boolean);
-      if(metadataOnly)return {...card,source:{...card.source,path},validation:"unchecked"};
-      const fields=fieldsFromNote(card,note);
-      const special={...fields,Deck:manifest.scheduling?.decks[card.deck_id]?.name||"",Subdeck:manifest.scheduling?.decks[card.deck_id]?.name.split("::").at(-1)||"",Card:card.template.key,Type:card.anki_notetype,Tags:Array.isArray(metadata.tags)?metadata.tags.join(" "):String(metadata.tags||"")};
-      const images=text=>resolveImageEmbeds(text,path,
-        (target,source)=>api.metadataCache.getFirstLinkpathDest(target,source),
-        file=>api.vault.getResourcePath(file));
-      const frontText=images(renderV2(card.template.front,special,card.anki_ordinal,false,config));
-      const backText=images(renderV2(card.template.back,{...special,FrontSide:frontText},card.anki_ordinal,true,config));
-      templateScriptParts(frontText,config.allow_javascript);templateScriptParts(backText,config.allow_javascript);
-      if(!frontText.trim())throw Error("Template produced an empty question");
-      return {...card,source:{...card.source,path},fields,frontText,backText};
-    }
-    async function readSources() {
-      if(resolvedCards && resolvedConfig===configKey && resolvedGeneration===sourceGeneration)return resolvedCards;
-      const generation=sourceGeneration;
-
-      const result=[];
-      const metadataFilters=[...Object.values(studyConfig?.decks||{}).map(d=>d.filter),...(studyConfig?.profile_rules||[]).map(r=>r.filter)].filter(filter=>/"(?:tags|tag_prefixes|properties)"/.test(JSON.stringify(filter)));
-      const prepared=configuredCards(cards,config).map(configured=>{
-        const rule=studyConfig?.source_rules[configured.group];
-        const card=rule && configured.source ? {...configured,source:{...configured.source,fields:rule.fields,prepare:rule.prepare||null}}:configured;
-        return {card,needsMetadata:!card.retired&&metadataFilters.some(filter=>studyFilterNeedsMetadata(card,filter,manifest))};
-      });
-      // Fetch each directly located text source once, with bounded concurrency.
-      // Resolution below still reports source errors on the individual card.
-      const files=new Map();
-      for(const {card,needsMetadata} of prepared)if(needsMetadata&&!metadataCache.has(card.id)&&card.source?.path){
-        const file=api.vault.getAbstractFileByPath(card.source.path);
-        if(file&&(card.source.kind==="block"||file.path.endsWith(".csv")||!api.metadataCache.getFileCache(file)?.frontmatter))files.set(file.path,file);
-      }
-      await readCatalogPartitions([...files.values()],async file=>{try{await noteAt(file);}catch{}return [];});
-      for(const {card,needsMetadata} of prepared){
-        try {
-          if(needsMetadata){if(!metadataCache.has(card.id))metadataCache.set(card.id,await resolveSource({...card},true));result.push(metadataCache.get(card.id));}
-          else result.push({...card,validation:"unchecked"});
-        }
-        catch(e) {result.push({...card,content_error:e.message});}
-      }
-      resolvedCards=result;resolvedConfig=configKey;resolvedGeneration=generation;
       return result;
     }
     function current(card,baseline,latest) {return latest?{state:latest.state,parent:latest.id}:{state:baseline,parent:`import:${manifest.import_id}:${card.id}`};}
@@ -4721,6 +4811,8 @@ function maintenanceFileChoices(rules,io){
       }
       return state;
     }
+    function message(e) {notice.textContent=String(e.message||e);}
+    function clearCard() {swipeAction=null;swipeStart=null;context.empty();front.hidden=false;front.empty();back.empty();actions.empty();secondaryActions.empty();source.empty();cardHeader.hidden=true;cardMenu.hidden=true;cardMenu.open=false;homepage.empty();shown=null;}
     function displayCardContent(container,text) {
       const {html,scripts}=templateScriptParts(text,config.allow_javascript);
       const side=container.createDiv();
@@ -4729,7 +4821,7 @@ function maintenanceFileChoices(rules,io){
     }
     // `active` is the current card's queue kind; its count label is highlighted.
     function showCounts(el,n,active=null) {
-      const current=active==="new"?"new":active==="intraday"||active==="interday"?"learning":active==="review"?"review":null;
+      const current=activeCountKind(active);
       const label=(kind,text,sep)=>{if(sep)el.createEl("span",{text:" · "});el.createEl("span",{text,cls:`srs-${kind}${kind===current?" srs-active":""}`});};
       label("new",`${n.new ?? n.fresh ?? 0} new`,false);
       label("learning",`${n.learning||0} learning`,true);
@@ -4738,8 +4830,7 @@ function maintenanceFileChoices(rules,io){
     }
     function contentProblems(available) {
       return [...knownErrors.values()].filter(c=>c.content_error && (!activeGroup || c.group===activeGroup) &&
-        (studyConfig ? !selectedDeck || deckMatches(c,selectedDeck) : !selectedDeck || manifest.scheduling.decks[c.deck_id]?.name===manifest.scheduling.decks[selectedDeck]?.name ||
-          manifest.scheduling.decks[c.deck_id]?.name.startsWith(manifest.scheduling.decks[selectedDeck]?.name+"::")));
+        (!selectedDeck || (studyConfig ? deckMatches(c,selectedDeck) : legacyDeckContains(manifest.scheduling.decks,c.deck_id,selectedDeck))));
     }
     function showErrors(available) {
       const count=schedulingIndex?.counts(selectedDeck,activeGroup).errors??contentProblems(available).length;
@@ -5046,68 +5137,15 @@ function maintenanceFileChoices(rules,io){
         const token=operation;editedCardId=card.id;card=await rendered(card);if(disposed||token!==operation||editedCardId!==card.id)return;
         if(!leaveEditor())return;
         for(const [id,button] of rowButtons)button.setAttribute("aria-pressed",String(id===card.id));
-        editedCardId=card.id;managerDirty=false;editor.empty();
-        editor.createEl("h4",{text:label(card)});
-        editor.createEl("p",{text:manifest.scheduling?.decks[card.deck_id]?.name||card.group||"",cls:"srs-muted"});
-        if(!card.content_error) {
-          const preview=editor.createDiv({cls:"srs-card-preview"});
-          preview.createEl("h5",{text:"Question"});displayCardContent(preview,card.frontText);
-          preview.createEl("h5",{text:"Answer"});displayCardContent(preview,card.backText);
-        }
-        const metadata=editor.createEl("details",{cls:"srs-card-metadata"});
-        metadata.createEl("summary",{text:"Card details"});
-        metadata.createEl("p",{text:`${card.anki_notetype||"Card"} · ${card.template_key||`ordinal ${card.anki_ordinal}`}`});
-        metadata.createEl("p",{text:`Card ID: ${card.id}`});
-        if(card.source?.path)editor.createEl("a",{text:"Open source"}).onclick=()=>api.workspace.openLinkText(card.source.path,"","tab");
-        const cardActions=editor.createDiv();
-        // Choosing one card is explicit, so it can be reviewed even if suspended or not due.
-        if(reviewable(card))cardActions.createEl("button",{text:"Review now"}).onclick=()=>{if(leaveEditor())startOnDemand([card.id],label(card),[card.id]);};
-        if(card.source?.path)cardActions.createEl("button",{text:"Browse cards from this note"}).onclick=()=>{managerFilters.path=textInputs.path.value=card.source.path;renderList();};
-        if(card.content_error)editor.createEl("p",{text:card.content_error,cls:"srs-errors"});
-        const statsLine=editor.createEl("p"),attention=editor.createDiv({cls:"srs-attention"});
-        editorStats=()=>{const stats=report?.cards.get(card.id),state=states.get(card.id)?.state,lapses=`${state?.lapses||0} lifetime lapses`;
-          const memory=Number.isFinite(state?.stability)?` · stability ${state.stability.toFixed(1)} days · difficulty ${state.difficulty.toFixed(1)}`:"";
-          statsLine.textContent=(report?`${stats?.attempts||0} attempts · ${stats?.again||0} Again · ${stats?.hard||0} Hard · ${((stats?.duration||0)/60000).toFixed(1)} min in period · ${lapses}`:lapses)+memory;
-          attention.empty();const reasons=audit?.get(card.id);if(!reasons)return;
-          attention.createEl("h5",{text:"Needs attention"});
-          for(const key of reasons){const p=attention.createEl("p");p.createEl("strong",{text:`${AUDIT_REASONS[key].label}: `});p.createSpan({text:`${AUDIT_REASONS[key].description}. ${AUDIT_REASONS[key].advice}`});}};
-        editorStats();
-        const history=editor.createEl("details");history.createEl("summary",{text:"Review history"});
-        let historyLoaded=false;history.ontoggle=async()=>{if(!history.open||historyLoaded)return;historyLoaded=true;
-          try{const events=await index.reviewsFor(card.id);history.createEl("p",{text:`${events.length} attempts (latest 100 shown)`});
-          for(const event of events.slice(0,100))history.createEl("p",{text:`${new Date(event.review_time_ms).toLocaleString()} · ${RATING_LABELS[event.rating-1]} · ${((event.duration_ms||0)/1000).toFixed(1)}s · ${event.kind==="historical_review"?"Anki":"Local"}`});
-          }catch(e){history.createEl("p",{text:e.message});historyLoaded=false;}};
-        const suspension=editor.createEl("label",{text:"Suspended "});
-        const suspended=suspension.createEl("input",{type:"checkbox"});
-        const originalSuspended=cardSuspended(card,states.get(card.id));suspended.checked=originalSuspended;
-        const tagLabel=editor.createEl("label",{text:"Card tags (comma-separated)"});
-        const tags=tagLabel.createEl("input",{type:"text",value:(card.card_settings?.tags||[]).join(", ")});
-        let profileSelect;
-        if(studyConfig){
-          const profileLabel=editor.createEl("label",{text:"Scheduling profile"});
-          profileSelect=profileLabel.createEl("select",{attr:{"aria-label":"Card scheduling profile"}});
-          profileSelect.createEl("option",{value:"",text:`Automatic (${studyConfig.profiles[studyProfileId({...card,card_settings:{...card.card_settings,profile:null}},studyConfig,manifest)].name})`});
-          for(const [id,p] of Object.entries(studyConfig.profiles))profileSelect.createEl("option",{value:id,text:p.name||id});
-          profileSelect.value=card.card_settings?.profile||"";
-        }
-        const changed=editor.createDiv({cls:"srs-muted",attr:{role:"status"}});
-        suspended.onchange=tags.oninput=()=>{managerDirty=true;changed.textContent="Unsaved changes";};
-        if(profileSelect)profileSelect.onchange=()=>{managerDirty=true;changed.textContent="Unsaved changes";};
-        const buttons=editor.createDiv();
-        buttons.createEl("button",{text:"Save card settings",cls:"mod-cta"}).onclick=()=>{
-          const changes={}, nextTags=[...new Set(tags.value.split(",").map(t=>t.trim()).filter(Boolean))];
-          if(profileSelect && profileSelect.value!==(card.card_settings?.profile||""))changes.profile=profileSelect.value||null;
-          if(suspended.checked!==originalSuspended)changes.suspended=suspended.checked;
-          if(canonical(nextTags)!==canonical(card.card_settings?.tags||[]))changes.tags=nextTags;
-          return saveCardSettings(card,changes);
-        };
-        buttons.createEl("button",{text:"Use imported defaults"}).onclick=()=>saveCardSettings(card,{suspended:null,tags:null,...(studyConfig?{profile:null}:{})});
-        buttons.createEl("button",{text:"Close settings"}).onclick=()=>{emptyEditor();editedCardId=null;managerDirty=false;for(const button of rowButtons.values())button.setAttribute("aria-pressed","false");};
+        editedCardId=card.id;managerDirty=false;
+        editorStats=showCardEditor(editor,card,{title:label(card),reviewable:reviewable(card),stats:()=>({report,audit}),
+          browseNote:path=>{managerFilters.path=textInputs.path.value=path;renderList();},
+          close:()=>{emptyEditor();editedCardId=null;managerDirty=false;for(const button of rowButtons.values())button.setAttribute("aria-pressed","false");}});
       }
       function renderList() {
         list.empty();rowButtons.clear();
         const deckName=manifest.scheduling?.decks[managerDeck]?.name,today=dayNumber(Date.now(),manifest.timing);
-        const inDeck=card=>studyConfig ? !managerDeck || deckMatches(card,managerDeck) : !deckName || manifest.scheduling.decks[card.deck_id]?.name===deckName || manifest.scheduling.decks[card.deck_id]?.name.startsWith(deckName+"::");
+        const inDeck=card=>studyConfig ? !managerDeck || deckMatches(card,managerDeck) : !deckName || legacyDeckContains(manifest.scheduling.decks,card.deck_id,managerDeck);
         const matches=entries.filter(({card,fields})=>!card.retired&&metricMatches(card,managerMetric,report,audit)&&dueFilterMatches(dueDay(card),managerFilters,today,manifest.timing)&&
           browserPickersMatch(card,states.get(card.id),managerFilters)&&browserFilterMatches(fields,managerFilters)&&inDeck(card));
         const sortBy={label,dueDay,lapses:card=>states.get(card.id)?.state?.lapses,stats:card=>report?.cards.get(card.id)};
@@ -5129,7 +5167,7 @@ function maintenanceFileChoices(rules,io){
             const reasons=audit?.get(card.id);
             if(reasons)row.createEl("small",{text:reasons.map(key=>AUDIT_REASONS[key].label).join(" · "),cls:"srs-attention-badge"});
             if(card.content_error)row.createEl("small",{text:"Content error",cls:"srs-error-badge"});
-            row.createEl("span",{text:`${suspended?"Suspended":"Active"} · ${day===null?"New":`Due ${dateOfStudyDay(day,manifest.timing)}`} · ${card.group?card.group+"/":""}${card.template_key||card.anki_ordinal} · ${manifest.scheduling?.decks[card.deck_id]?.name||""}${card.card_settings?.tags?.length?" · "+card.card_settings.tags.join(", "):""}`});
+            row.createEl("span",{text:browserRowText(card,{suspended,day},manifest)});
           }
           offset+=50;
           if(offset<matches.length){more=list.createEl("button",{text:"Show more cards"});more.onclick=page;}
@@ -5152,6 +5190,64 @@ function maintenanceFileChoices(rules,io){
         if(!list.isConnected)return;
         report=loaded;audit=auditCards(available,report);showStatsStatus();renderList();editorStats?.();
       },error=>{if(list.isConnected){reportError=error;showStatsStatus();}});
+    }
+    // The card browser's editor pane: a card's preview, details, statistics, history and
+    // settings. `stats()` returns the browser's current {report,audit}, which load in the
+    // background; the returned function redraws the statistics once they arrive.
+    function showCardEditor(editor,card,{title,reviewable,stats,browseNote,close}) {
+      editor.empty();
+      editor.createEl("h4",{text:title});
+      editor.createEl("p",{text:manifest.scheduling?.decks[card.deck_id]?.name||card.group||"",cls:"srs-muted"});
+      if(!card.content_error) {
+        const preview=editor.createDiv({cls:"srs-card-preview"});
+        preview.createEl("h5",{text:"Question"});displayCardContent(preview,card.frontText);
+        preview.createEl("h5",{text:"Answer"});displayCardContent(preview,card.backText);
+      }
+      const metadata=editor.createEl("details",{cls:"srs-card-metadata"});
+      metadata.createEl("summary",{text:"Card details"});
+      metadata.createEl("p",{text:`${card.anki_notetype||"Card"} · ${card.template_key||`ordinal ${card.anki_ordinal}`}`});
+      metadata.createEl("p",{text:`Card ID: ${card.id}`});
+      if(card.source?.path)editor.createEl("a",{text:"Open source"}).onclick=()=>api.workspace.openLinkText(card.source.path,"","tab");
+      const cardActions=editor.createDiv();
+      // Choosing one card is explicit, so it can be reviewed even if suspended or not due.
+      if(reviewable)cardActions.createEl("button",{text:"Review now"}).onclick=()=>{if(leaveEditor())startOnDemand([card.id],title,[card.id]);};
+      if(card.source?.path)cardActions.createEl("button",{text:"Browse cards from this note"}).onclick=()=>browseNote(card.source.path);
+      if(card.content_error)editor.createEl("p",{text:card.content_error,cls:"srs-errors"});
+      const statsLine=editor.createEl("p"),attention=editor.createDiv({cls:"srs-attention"});
+      const refreshStats=()=>{const {report,audit}=stats();
+        statsLine.textContent=cardStatsText(report?.cards.get(card.id),states.get(card.id)?.state,Boolean(report));
+        attention.empty();const reasons=audit?.get(card.id);if(!reasons)return;
+        attention.createEl("h5",{text:"Needs attention"});
+        for(const key of reasons){const p=attention.createEl("p");p.createEl("strong",{text:`${AUDIT_REASONS[key].label}: `});p.createSpan({text:`${AUDIT_REASONS[key].description}. ${AUDIT_REASONS[key].advice}`});}};
+      refreshStats();
+      const history=editor.createEl("details");history.createEl("summary",{text:"Review history"});
+      let historyLoaded=false;history.ontoggle=async()=>{if(!history.open||historyLoaded)return;historyLoaded=true;
+        try{const events=await index.reviewsFor(card.id);history.createEl("p",{text:`${events.length} attempts (latest 100 shown)`});
+        for(const event of events.slice(0,100))history.createEl("p",{text:reviewHistoryLine(event)});
+        }catch(e){history.createEl("p",{text:e.message});historyLoaded=false;}};
+      const suspension=editor.createEl("label",{text:"Suspended "});
+      const suspended=suspension.createEl("input",{type:"checkbox"});
+      const originalSuspended=cardSuspended(card,states.get(card.id));suspended.checked=originalSuspended;
+      const tagLabel=editor.createEl("label",{text:"Card tags (comma-separated)"});
+      const tags=tagLabel.createEl("input",{type:"text",value:(card.card_settings?.tags||[]).join(", ")});
+      let profileSelect;
+      if(studyConfig){
+        const profileLabel=editor.createEl("label",{text:"Scheduling profile"});
+        profileSelect=profileLabel.createEl("select",{attr:{"aria-label":"Card scheduling profile"}});
+        profileSelect.createEl("option",{value:"",text:`Automatic (${studyConfig.profiles[studyProfileId({...card,card_settings:{...card.card_settings,profile:null}},studyConfig,manifest)].name})`});
+        for(const [id,p] of Object.entries(studyConfig.profiles))profileSelect.createEl("option",{value:id,text:p.name||id});
+        profileSelect.value=card.card_settings?.profile||"";
+      }
+      const changed=editor.createDiv({cls:"srs-muted",attr:{role:"status"}});
+      suspended.onchange=tags.oninput=()=>{managerDirty=true;changed.textContent="Unsaved changes";};
+      if(profileSelect)profileSelect.onchange=()=>{managerDirty=true;changed.textContent="Unsaved changes";};
+      const buttons=editor.createDiv();
+      buttons.createEl("button",{text:"Save card settings",cls:"mod-cta"}).onclick=()=>{
+        return saveCardSettings(card,cardSettingsChanges(card,{suspended:suspended.checked,originalSuspended,tagsText:tags.value,profile:profileSelect?.value}));
+      };
+      buttons.createEl("button",{text:"Use imported defaults"}).onclick=()=>saveCardSettings(card,{suspended:null,tags:null,...(studyConfig?{profile:null}:{})});
+      buttons.createEl("button",{text:"Close settings"}).onclick=close;
+      return refreshStats;
     }
     let sourceSearchQuery="";const expandedSources=new Set();
     function showConfiguration(section){

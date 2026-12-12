@@ -146,68 +146,15 @@
         const token=operation;editedCardId=card.id;card=await rendered(card);if(disposed||token!==operation||editedCardId!==card.id)return;
         if(!leaveEditor())return;
         for(const [id,button] of rowButtons)button.setAttribute("aria-pressed",String(id===card.id));
-        editedCardId=card.id;managerDirty=false;editor.empty();
-        editor.createEl("h4",{text:label(card)});
-        editor.createEl("p",{text:manifest.scheduling?.decks[card.deck_id]?.name||card.group||"",cls:"srs-muted"});
-        if(!card.content_error) {
-          const preview=editor.createDiv({cls:"srs-card-preview"});
-          preview.createEl("h5",{text:"Question"});displayCardContent(preview,card.frontText);
-          preview.createEl("h5",{text:"Answer"});displayCardContent(preview,card.backText);
-        }
-        const metadata=editor.createEl("details",{cls:"srs-card-metadata"});
-        metadata.createEl("summary",{text:"Card details"});
-        metadata.createEl("p",{text:`${card.anki_notetype||"Card"} · ${card.template_key||`ordinal ${card.anki_ordinal}`}`});
-        metadata.createEl("p",{text:`Card ID: ${card.id}`});
-        if(card.source?.path)editor.createEl("a",{text:"Open source"}).onclick=()=>api.workspace.openLinkText(card.source.path,"","tab");
-        const cardActions=editor.createDiv();
-        // Choosing one card is explicit, so it can be reviewed even if suspended or not due.
-        if(reviewable(card))cardActions.createEl("button",{text:"Review now"}).onclick=()=>{if(leaveEditor())startOnDemand([card.id],label(card),[card.id]);};
-        if(card.source?.path)cardActions.createEl("button",{text:"Browse cards from this note"}).onclick=()=>{managerFilters.path=textInputs.path.value=card.source.path;renderList();};
-        if(card.content_error)editor.createEl("p",{text:card.content_error,cls:"srs-errors"});
-        const statsLine=editor.createEl("p"),attention=editor.createDiv({cls:"srs-attention"});
-        editorStats=()=>{const stats=report?.cards.get(card.id),state=states.get(card.id)?.state,lapses=`${state?.lapses||0} lifetime lapses`;
-          const memory=Number.isFinite(state?.stability)?` · stability ${state.stability.toFixed(1)} days · difficulty ${state.difficulty.toFixed(1)}`:"";
-          statsLine.textContent=(report?`${stats?.attempts||0} attempts · ${stats?.again||0} Again · ${stats?.hard||0} Hard · ${((stats?.duration||0)/60000).toFixed(1)} min in period · ${lapses}`:lapses)+memory;
-          attention.empty();const reasons=audit?.get(card.id);if(!reasons)return;
-          attention.createEl("h5",{text:"Needs attention"});
-          for(const key of reasons){const p=attention.createEl("p");p.createEl("strong",{text:`${AUDIT_REASONS[key].label}: `});p.createSpan({text:`${AUDIT_REASONS[key].description}. ${AUDIT_REASONS[key].advice}`});}};
-        editorStats();
-        const history=editor.createEl("details");history.createEl("summary",{text:"Review history"});
-        let historyLoaded=false;history.ontoggle=async()=>{if(!history.open||historyLoaded)return;historyLoaded=true;
-          try{const events=await index.reviewsFor(card.id);history.createEl("p",{text:`${events.length} attempts (latest 100 shown)`});
-          for(const event of events.slice(0,100))history.createEl("p",{text:`${new Date(event.review_time_ms).toLocaleString()} · ${RATING_LABELS[event.rating-1]} · ${((event.duration_ms||0)/1000).toFixed(1)}s · ${event.kind==="historical_review"?"Anki":"Local"}`});
-          }catch(e){history.createEl("p",{text:e.message});historyLoaded=false;}};
-        const suspension=editor.createEl("label",{text:"Suspended "});
-        const suspended=suspension.createEl("input",{type:"checkbox"});
-        const originalSuspended=cardSuspended(card,states.get(card.id));suspended.checked=originalSuspended;
-        const tagLabel=editor.createEl("label",{text:"Card tags (comma-separated)"});
-        const tags=tagLabel.createEl("input",{type:"text",value:(card.card_settings?.tags||[]).join(", ")});
-        let profileSelect;
-        if(studyConfig){
-          const profileLabel=editor.createEl("label",{text:"Scheduling profile"});
-          profileSelect=profileLabel.createEl("select",{attr:{"aria-label":"Card scheduling profile"}});
-          profileSelect.createEl("option",{value:"",text:`Automatic (${studyConfig.profiles[studyProfileId({...card,card_settings:{...card.card_settings,profile:null}},studyConfig,manifest)].name})`});
-          for(const [id,p] of Object.entries(studyConfig.profiles))profileSelect.createEl("option",{value:id,text:p.name||id});
-          profileSelect.value=card.card_settings?.profile||"";
-        }
-        const changed=editor.createDiv({cls:"srs-muted",attr:{role:"status"}});
-        suspended.onchange=tags.oninput=()=>{managerDirty=true;changed.textContent="Unsaved changes";};
-        if(profileSelect)profileSelect.onchange=()=>{managerDirty=true;changed.textContent="Unsaved changes";};
-        const buttons=editor.createDiv();
-        buttons.createEl("button",{text:"Save card settings",cls:"mod-cta"}).onclick=()=>{
-          const changes={}, nextTags=[...new Set(tags.value.split(",").map(t=>t.trim()).filter(Boolean))];
-          if(profileSelect && profileSelect.value!==(card.card_settings?.profile||""))changes.profile=profileSelect.value||null;
-          if(suspended.checked!==originalSuspended)changes.suspended=suspended.checked;
-          if(canonical(nextTags)!==canonical(card.card_settings?.tags||[]))changes.tags=nextTags;
-          return saveCardSettings(card,changes);
-        };
-        buttons.createEl("button",{text:"Use imported defaults"}).onclick=()=>saveCardSettings(card,{suspended:null,tags:null,...(studyConfig?{profile:null}:{})});
-        buttons.createEl("button",{text:"Close settings"}).onclick=()=>{emptyEditor();editedCardId=null;managerDirty=false;for(const button of rowButtons.values())button.setAttribute("aria-pressed","false");};
+        editedCardId=card.id;managerDirty=false;
+        editorStats=showCardEditor(editor,card,{title:label(card),reviewable:reviewable(card),stats:()=>({report,audit}),
+          browseNote:path=>{managerFilters.path=textInputs.path.value=path;renderList();},
+          close:()=>{emptyEditor();editedCardId=null;managerDirty=false;for(const button of rowButtons.values())button.setAttribute("aria-pressed","false");}});
       }
       function renderList() {
         list.empty();rowButtons.clear();
         const deckName=manifest.scheduling?.decks[managerDeck]?.name,today=dayNumber(Date.now(),manifest.timing);
-        const inDeck=card=>studyConfig ? !managerDeck || deckMatches(card,managerDeck) : !deckName || manifest.scheduling.decks[card.deck_id]?.name===deckName || manifest.scheduling.decks[card.deck_id]?.name.startsWith(deckName+"::");
+        const inDeck=card=>studyConfig ? !managerDeck || deckMatches(card,managerDeck) : !deckName || legacyDeckContains(manifest.scheduling.decks,card.deck_id,managerDeck);
         const matches=entries.filter(({card,fields})=>!card.retired&&metricMatches(card,managerMetric,report,audit)&&dueFilterMatches(dueDay(card),managerFilters,today,manifest.timing)&&
           browserPickersMatch(card,states.get(card.id),managerFilters)&&browserFilterMatches(fields,managerFilters)&&inDeck(card));
         const sortBy={label,dueDay,lapses:card=>states.get(card.id)?.state?.lapses,stats:card=>report?.cards.get(card.id)};
@@ -229,7 +176,7 @@
             const reasons=audit?.get(card.id);
             if(reasons)row.createEl("small",{text:reasons.map(key=>AUDIT_REASONS[key].label).join(" · "),cls:"srs-attention-badge"});
             if(card.content_error)row.createEl("small",{text:"Content error",cls:"srs-error-badge"});
-            row.createEl("span",{text:`${suspended?"Suspended":"Active"} · ${day===null?"New":`Due ${dateOfStudyDay(day,manifest.timing)}`} · ${card.group?card.group+"/":""}${card.template_key||card.anki_ordinal} · ${manifest.scheduling?.decks[card.deck_id]?.name||""}${card.card_settings?.tags?.length?" · "+card.card_settings.tags.join(", "):""}`});
+            row.createEl("span",{text:browserRowText(card,{suspended,day},manifest)});
           }
           offset+=50;
           if(offset<matches.length){more=list.createEl("button",{text:"Show more cards"});more.onclick=page;}
