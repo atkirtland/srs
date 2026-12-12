@@ -87,8 +87,7 @@ class CardMaintenance {
   check(){if(this.options.cancelled?.())throw Error('Maintenance cancelled; catalog unchanged');}
   async json(path){const text=await this.io.read(path);if(text===null)throw Error(`Missing file: ${path}`);return JSON.parse(text);}
   async inputs(){
-    const names={sources:'config/sources.json',cards:'config/cards.json',decks:'config/decks.json',assignments:'config/profile-rules.json',profiles:'data/profiles.json'};
-    const parts={};for(const [key,path]of Object.entries(names))parts[key]=await this.json(`${this.root}/${path}`);
+    const parts={};for(const [key,path]of Object.entries(CONFIGURATION_FILES))parts[key]=await this.json(`${this.root}/${path}`);
     return {parts,config:composeStudyDocuments(parts),templates:parts.cards,manifest:await this.json(`${this.data}/manifest.json`)};
   }
   files(rule,strict,issues,group,scoped=true){
@@ -140,7 +139,7 @@ class CardMaintenance {
         for(const [offset,marker]of edits.reverse())text=text.slice(0,offset)+(text[offset-1]==='\n'?'':'\n')+marker+text.slice(offset);
         if(text!==original)await this.replaceSource(path,original,text);
       }
-      return this.finishSource(path,text,sourceBlocks(text).map(block=>{maintenanceIdentity(block.identity.startsWith('anki:')?{anki_note_id:block.identity.slice(5)}:{srs_note_id:block.identity.slice(6)});return {path,filename,body:'',identity:block.identity,metadata:{...metadata,$front:block.front,$back:block.back,tags:[...new Set([...(Array.isArray(metadata.tags)?metadata.tags:String(metadata.tags||'').split(/\s+/)),...block.tags])]}};}));
+      return this.finishSource(path,text,sourceBlocks(text).map(block=>{maintenanceIdentity(block.identity.startsWith('anki:')?{anki_note_id:block.identity.slice(5)}:{srs_note_id:block.identity.slice(6)});return {path,filename,body:'',identity:block.identity,metadata:{...metadata,$front:block.front,$back:block.back,tags:[...new Set([...sourceTagList(metadata.tags),...block.tags])]}};}));
     }
     if(!metadata||!Object.keys(metadata).length)return [];
     if(!(String(metadata.anki_note_id||'').trim()||Object.hasOwn(metadata,'srs_note_id')))return [];
@@ -183,7 +182,7 @@ class CardMaintenance {
 
             for(const note of notes.filter(n=>n.identity)){
               const source={path:file.path,kind:rule.kind==='block'?'block':file.path.endsWith('.csv')?'csv':'markdown',fields:rule.fields,...(rule.prepare?{prepare:rule.prepare}:{})};
-              const candidate={group,note_uid:note.identity,source,properties:note.metadata,source_tags:Array.isArray(note.metadata.tags)?note.metadata.tags:String(note.metadata.tags||'').split(/\s+/)};
+              const candidate={group,note_uid:note.identity,source,properties:note.metadata,source_tags:sourceTagList(note.metadata.tags)};
               if(!matchesStudyFilter(candidate,rule.filter||{},input.manifest))continue;
               result.bindings.push({group,note_uid:note.identity,source});
               for(const template of templates.filter(t=>rule.templates.includes(t.key)&&t.enabled!==false)){

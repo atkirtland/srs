@@ -44,7 +44,8 @@ Choose one starting point:
 - **Anki:** follow the import commands below.
 - **Without Anki:** copy `sources`, `cards`, `decks`, and `profile-rules` examples
   from `config/*.example.json` to matching `.json` filenames. Create `data/` and
-  copy `config/profiles.example.json` to `data/profiles.json`. Supply
+  copy `config/profiles.example.json` to `config/profiles.json` and
+  `config/weights.example.json` to `data/weights.json`. Supply
   `examples/notes.csv` in your vault with `question` and `answer` columns, or edit
   the source rules. The example weights are synthetic; train or supply your own
   profile before using them for study.

@@ -190,6 +190,11 @@ BLOCK = re.compile(r'(?m)^[ \t]{0,3}>[ \t]*\[!(?:anki|srs)\](?:-[ \t]*|[ \t]+)([
 BLOCK_ID = re.compile(r'<!--[ \t]*(ID|SRS-ID)[ \t]*:[ \t]*([^\r\n]+?)[ \t]*-->', re.I)
 
 
+def tag_list(tags):
+    """A source's `tags` property as a list: a YAML list, or a string of tags separated by spaces and/or commas."""
+    return [str(t) for t in (tags if isinstance(tags, list) else re.split(r'[\s,]+', str(tags or ''))) if str(t)]
+
+
 def block_notes(path, seed=False):
     """Read existing block identities for desktop deck audits; never seed IDs."""
     if seed:
@@ -209,7 +214,7 @@ def block_notes(path, seed=False):
         identity = f'anki:{next(iter(anki))}' if anki else f'local:{next(iter(local))}' if local else None
         if identity:
             tags = metadata.get('tags', [])
-            tags = list(tags) if isinstance(tags, list) else str(tags).split()
+            tags = tag_list(tags)
             tags = list(dict.fromkeys([*tags, *re.findall(r'(?<![\w/])#([\w/-]+)', match[2])]))
             notes.append((identity, sources.Note(path, {**metadata, 'tags': tags}, '')))
     return notes
@@ -244,4 +249,4 @@ def attach_properties(vault, cards):
         values = cache[cache_key].get('$markdown', cache[cache_key].get(card.get('note_uid'), {}))
         card['properties'] = values
         tags = values.get('tags', [])
-        card['source_tags'] = tags if isinstance(tags, list) else str(tags).split()
+        card['source_tags'] = tag_list(tags)

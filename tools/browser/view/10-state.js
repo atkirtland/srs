@@ -31,12 +31,12 @@
     const cancelCheck=toolBody.createEl("button",{text:"Cancel content check"});
     cancelCheck.onclick=()=>{scanProgress.active=false;scanProgress.save();operation++;checking=false;notice.textContent="Content check cancelled; completed results retained.";};
     function resetQueues(){membershipCache.clear();profileCache.clear();schedulingIndex=null;runtimeCards=null;}
-    function deckMatches(card,id){return membershipCache.get(id)?.has(card.id)??studyDeckMatches(card,id,studyConfig,manifest);}
-    function inScope(card,deck=selectedDeck){return !card.retired && (!activeGroup||card.group===activeGroup) && (!deck || (studyConfig?deckMatches(card,deck):legacyDeckContains(manifest.scheduling.decks,card.deck_id,deck)));}
+    function deckMatches(card,id){return membershipCache.get(id)?.has(card.id)??studyDeckMatches(card,id,configuration,manifest);}
+    function inScope(card,deck=selectedDeck){return !card.retired && (!activeGroup||card.group===activeGroup) && (!deck || deckMatches(card,deck));}
     let resolvedCards, resolvedConfig, sourceGeneration = 0, resolvedGeneration = -1;
     const candidateSources = new Map();
-    let manifest, baseManifest, studyConfig, studyKey, panel="", cards = [], config, index, states, shown, configKey, started = 0;
-    let rawCards=[], noteBindings=[], studyParts=null;
+    let manifest, baseManifest, configuration, configurationKey, panel="", cards = [], config, index, states, shown, configKey, started = 0;
+    let rawCards=[], noteBindings=[], configFiles=null;
     let timeKey="", nextWake=Infinity;
     let busy = false, disposed = false, refreshTimer, pending = false, selectedDeck = null;
     let reviewing = Boolean(input?.group);

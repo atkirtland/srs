@@ -30,7 +30,8 @@ stable identity plus a runtime set of fields, without a second content archive.
 | Source → SRS notes | `config/sources.json` |
 | Notes → cards | `config/cards.json` |
 | Cards → study decks | `config/decks.json` |
-| Scheduling profiles and assignment | `data/profiles.json`, `config/profile-rules.json` |
+| Scheduling profiles and assignment | `config/profiles.json`, `config/profile-rules.json` |
+| Trained scheduler weights | `data/weights.json` |
 | Generated identities and source bindings | `data/notes/`, `data/cards/` |
 | Answers and card-specific settings | `data/reviews/` |
 
@@ -59,7 +60,8 @@ All paths below are relative to this reviewer directory.
 | New card ID generation | [tools/srs_tools/core.py](tools/srs_tools/core.py) → `card_uid()` | UUIDv5 from rule/group, persistent source UID and template key; cloze variants also distinguish ordinal. |
 | Card-specific settings | `data/reviews/<device>-YYYY-MM.jsonl` → `kind: "card_settings"` | Suspension, tags and optional profile override. |
 | Profile assignment rules | `config/profile-rules.json` → `rules` | Optional; first matching filter assigns a profile. Precedence: explicit card override → matching rule → the card's source-rule `profile` in `config/cards.json` → profile stored when the card was created → default profile. |
-| Current scheduling profiles | `data/profiles.json` → `profiles`, `default_profile` | Active weights, retention, steps, interval/daily limits. Training updates this file only. |
+| Current scheduling profiles | `config/profiles.json` → `profiles`, `default_profile` | Retention, steps, interval/daily limits, names. The Profiles screen edits this file. |
+| Trained scheduler weights | `data/weights.json` → `profiles[id]` | FSRS `weights`, `parameter_policy`, `parameter_field`, `source_anki_version`. Written by the Anki import and training (training writes only this file); joined into each profile's `settings` at load. |
 | Card scheduling state | Card partition → `baseline`; latest answer or `anki_state` event → `state` | Due date, stability, difficulty and other scheduling state. |
 | Historical scheduler settings | `data/scheduler-configs/<hash>.json` | Immutable settings referenced by answers through `scheduler_config_id`. |
 | Study decks | `config/decks.json` → `decks` | Named card filters and parents. UI deck edits save here. |
@@ -206,8 +208,9 @@ srs/
     cards.json              SRS note → card rules and templates
     decks.json              study deck filters
     profile-rules.json      scheduling profile assignment filters
+    profiles.json           scheduling profiles (your settings)
   data/
-    profiles.json           active scheduling profiles
+    weights.json            trained FSRS weights per profile
     manifest.json
     imports/<revision>/
       report.json

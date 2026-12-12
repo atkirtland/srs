@@ -37,7 +37,7 @@
       const filters=homepage.createDiv({cls:"srs-deck-filters"});
       const search=filters.createEl("input",{type:"search",value:deckQuery,attr:{placeholder:"Find a deck…","aria-label":"Find a deck"}});
       const expand=filters.createEl("button",{text:"Expand all"}),collapse=filters.createEl("button",{text:"Collapse all"});
-      if(studyConfig)filters.createEl("button",{text:"New deck"}).onclick=()=>{editingDeckId=null;panel="deck";guardedDraw();};
+      filters.createEl("button",{text:"New deck"}).onclick=()=>{editingDeckId=null;panel="deck";guardedDraw();};
       const list=homepage.createDiv({cls:"srs-deck-list"});
       function render() {
         list.empty();const query=deckQuery.trim().toLocaleLowerCase();
@@ -55,7 +55,7 @@
           buttons.createEl("button",{text:"Browse cards",attr:{"aria-label":`Browse cards in ${n.name}`}}).onclick=e=>{
             e.preventDefault();managerDeck=n.id;managerMetric="all";managerFilters=blankBrowserFilters();editedCardId=null;managing=true;guardedDraw();
           };
-          if(studyConfig)buttons.createEl("button",{text:"Edit",attr:{"aria-label":`Edit deck ${n.name}`}}).onclick=e=>{e.preventDefault();editingDeckId=n.id;panel="deck";guardedDraw();};
+          buttons.createEl("button",{text:"Edit",attr:{"aria-label":`Edit deck ${n.name}`}}).onclick=e=>{e.preventDefault();editingDeckId=n.id;panel="deck";guardedDraw();};
           const children=details.createDiv({cls:"srs-subdecks"});build(n.children,children);
           if(!n.children.length)details.open=false;
         }};build(queue.tree,list);

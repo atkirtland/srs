@@ -6,11 +6,17 @@ const FRONTMATTER=/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
 // A Markdown note's text without its YAML frontmatter.
 function noteBody(text){return text.replace(FRONTMATTER,"");}
 
-// The note identity a source's properties claim, in the catalog's `note_uid` form.
-function sourceNoteUid(metadata){return metadata?.anki_note_id?`anki:${metadata.anki_note_id}`:`local:${metadata?.srs_note_id||metadata?.srs_uid}`;}
+// The note identity a source's properties claim, in the catalog's `note_uid` form:
+// Anki ids without leading zeros, local ids lowercased (as maintenanceIdentity writes them).
+function sourceNoteUid(metadata){
+  const anki=String(metadata?.anki_note_id||"").trim();
+  if(anki)return `anki:${/^[0-9]+$/.test(anki)?BigInt(anki):anki}`;
+  return `local:${String(metadata?.srs_note_id||metadata?.srs_uid||"").trim().toLowerCase()}`;
+}
 
-// A source's `tags` property as a list: a YAML list, or a space-separated string.
-function sourceTagList(tags){return Array.isArray(tags)?tags:String(tags||"").split(/\s+/).filter(Boolean);}
+// A source's `tags` property as a list: a YAML list, or a string of tags separated by
+// spaces and/or commas (`a b`, `a, b` and `a,b` are all two tags, as in Obsidian).
+function sourceTagList(tags){return (Array.isArray(tags)?tags:String(tags||"").split(/[\s,]+/)).map(String).filter(Boolean);}
 
 // A Markdown block card's properties: its note's, plus the block's own sides and tags.
 function blockMetadata(metadata,block){
@@ -26,15 +32,9 @@ function templateFields(card,fields,metadata,manifest){
 
 // Deck filters that read note properties or tags. A card needs its source's metadata
 // read before deck and profile membership can be decided only if one of these applies.
-function metadataFilters(studyConfig){
-  return [...Object.values(studyConfig?.decks||{}).map(d=>d.filter),...(studyConfig?.profile_rules||[]).map(r=>r.filter)]
+function metadataFilters(configuration){
+  return [...Object.values(configuration.decks).map(d=>d.filter),...configuration.profile_rules.map(r=>r.filter)]
     .filter(filter=>/"(?:tags|tag_prefixes|properties)"/.test(JSON.stringify(filter)));
-}
-
-// Without a study configuration, decks are Anki's: a deck contains its `::` subdecks.
-function legacyDeckContains(decks,cardDeckId,deckId){
-  const name=decks[cardDeckId]?.name,parent=decks[deckId]?.name;
-  return name===parent||name?.startsWith(parent+"::");
 }
 
 // Content check results stay valid until a source file, the catalog or the configuration changes.

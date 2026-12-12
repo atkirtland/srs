@@ -95,12 +95,15 @@ def initialize(data, config_path, output):
 
 def ensure_profiles(data, configuration):
     """Initialize missing active profiles for a new store using existing rules."""
-    target=data/'profiles.json'
+    target=configuration/'profiles.json'
     if target.exists() or not (configuration/'sources.json').exists():
         return
+    if (data/'weights.json').exists():
+        raise ValueError('Restore config/profiles.json: data/weights.json exists without it')
     profiles,_=imported_profiles(read(data/'manifest.json'))
     references={r['profile'] for r in layout.load_templates(configuration).get('rules',{}).values()}
     references.update(r['profile'] for r in read(configuration/'profile-rules.json')['rules'])
     if references-set(profiles):
-        raise ValueError('Restore data/profiles.json: configuration references custom profiles not present in the imported presets')
-    write(target,dict(format_version=1,profiles=profiles,default_profile=next(iter(profiles))))
+        raise ValueError('Restore config/profiles.json: configuration references custom profiles not present in the imported presets')
+    chosen,trained=layout.split_profiles(profiles,next(iter(profiles)))
+    write(target,chosen);write(data/'weights.json',trained)

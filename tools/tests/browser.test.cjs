@@ -306,7 +306,17 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
     source:{candidates:['vocab.csv'],kind:'csv',fields:[{anki:'word',source:'word',transform:'text'},{anki:'definition',source:'definition',transform:'text'}]}}));
   const put=(path,text)=>files.set(path,{path,extension:path.split('.').at(-1),text,stat:{mtime:Date.now()+files.size,size:text.length}});
   let cardPath='srs/data/imports/r/cards-00000.json';
-  put('srs/data/manifest.json',JSON.stringify(m));put(cardPath,JSON.stringify(cs));put('srs/config.json',JSON.stringify(config));
+  put('srs/data/manifest.json',JSON.stringify(m));put(cardPath,JSON.stringify(cs));
+  const liveStudy=studyConfiguration(m);
+  const putConfig=()=>{
+    put('srs/config/sources.json',JSON.stringify({format_version:1,rules:{test:{sources:['vocab.csv'],fields:cs[0].source.fields.map(({anki,...f})=>({...f,name:anki}))}}}));
+    put('srs/config/cards.json',JSON.stringify({format_version:1,groups:config.groups,rules:{test:{templates:['recognition'],profile:'main'}}}));
+    put('srs/config/decks.json',JSON.stringify({format_version:1,decks:liveStudy.decks}));
+    put('srs/config/profile-rules.json',JSON.stringify({format_version:1,rules:liveStudy.profile_rules}));
+    const profileDocs=SRS.splitProfiles(liveStudy.profiles,'main');
+    put('srs/config/profiles.json',JSON.stringify(profileDocs.profiles));put('srs/data/weights.json',JSON.stringify(profileDocs.weights));
+  };
+  putConfig();
   put('vocab.csv','anki_note_id,word,definition\n1,broken,\n2,ready,answer\n');
   let scans=0;const reads=[];const listeners=new Map();
   const vaultName=`test-ui-${crypto.randomUUID()}`;
@@ -374,7 +384,7 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent.includes('Render selected card')));
   assert.equal([...files.keys()].filter(p=>p.endsWith('.jsonl')).length,0);
   const priorIds=JSON.parse(files.get(cardPath).text).map(c=>c.id);
-  config.groups.test.templates[0].front='Edited {{word}}';put('srs/config.json',JSON.stringify(config));
+  config.groups.test.templates[0].front='Edited {{word}}';putConfig();
   button('Reload reviewer').onclick();await tick();
   for(let i=0;i<100&&!button('Show answer');i++)await tick();
   button('Show answer').onclick();
@@ -480,20 +490,14 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='2 matching cards'));
   const checkedSearch=root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Search cards');checkedSearch.value='not present';checkedSearch.oninput();
   assert.ok(root.querySelectorAll('p').some(e=>e.textContent==='No cards match these filters. Try a different search or deck.'));
-  const liveStudy=studyConfiguration(m);
   liveStudy.decks.all={name:'All cards',parent_id:null,filter:{}};
-  // Upgrade the open reviewer to separate configuration and note bindings.
-  put('srs/config/sources.json',JSON.stringify({format_version:1,rules:{test:{sources:['vocab.csv'],fields:cs[0].source.fields.map(({anki,...f})=>({...f,name:anki}))}}}));
-  put('srs/config/cards.json',JSON.stringify({format_version:1,groups:config.groups,rules:{test:{templates:['recognition'],profile:'main'}}}));
-  put('srs/config/decks.json',JSON.stringify({format_version:1,decks:liveStudy.decks}));
-  put('srs/config/profile-rules.json',JSON.stringify({format_version:1,rules:liveStudy.profile_rules}));
-  put('srs/data/profiles.json',JSON.stringify({format_version:1,profiles:liveStudy.profiles,default_profile:'main'}));
+  // Upgrade the open reviewer to separate note bindings, adding a deck.
+  putConfig();
   const bindings=cs.map((c,i)=>({id:`note-${i}`,uid:c.note_uid,rule_id:c.group,locator:{kind:'csv',path:'vocab.csv'}}));
   const separated=cs.map(({source,group,note_uid,...c},i)=>({...c,note_id:`note-${i}`}));
   cardPath='srs/data/cards/cards-00000.json';
   put(cardPath,JSON.stringify(separated));put('srs/data/notes/notes-00000.json',JSON.stringify(bindings));
   put('srs/data/manifest.json',JSON.stringify({...m,revision:'r2',catalog_layout:'flat',note_partition_count:1}));
-  files.delete('srs/config.json');files.delete('srs/study.json');
   button('Reload reviewer').onclick();
   for(let i=0;i<100&&!button('Profiles');i++)await tick();
   await tick();button('Profiles').onclick();
@@ -501,7 +505,10 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   const retention=root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Main: Desired retention (0–1)');
   assert.ok(retention);retention.value='.91';retention.oninput();
   await button('Save profile').onclick();
-  assert.equal(JSON.parse(files.get('srs/data/profiles.json').text).profiles.main.settings.desired_retention,.91);
+  const savedProfiles=JSON.parse(files.get('srs/config/profiles.json').text).profiles.main.settings;
+  assert.equal(savedProfiles.desired_retention,.91);
+  assert.equal(savedProfiles.weights,undefined,'trained weights stay out of the configuration');
+  assert.deepEqual(JSON.parse(files.get('srs/data/weights.json').text),SRS.splitProfiles(liveStudy.profiles,'main').weights,'a profile save leaves the weights file untouched');
   assert.deepEqual(JSON.parse(files.get(cardPath).text).map(c=>c.id),priorIds);
   button('Decks').onclick();
   for(let i=0;i<100&&!button('Review');i++)await tick();
@@ -679,11 +686,14 @@ test('local and imported Markdown callouts resolve stable block identities',()=>
 
 test('separate configuration and note bindings reproduce scheduling and render multiple cards',()=>{
   const m=manifest(),combined=studyConfiguration(m);
-  const parts={profiles:{format_version:1,profiles:combined.profiles,default_profile:combined.default_profile},
+  const parts={...SRS.splitProfiles(combined.profiles,combined.default_profile),
     sources:{format_version:1,rules:{words:{sources:['words.csv'],fields:[{name:'Front',source:'word',transform:'text',required:true},{name:'Back',source:'definition',transform:'text',required:true}]}}},
     cards:{format_version:1,groups:{},rules:{words:{templates:['forward','reverse'],profile:'main'}}},
     decks:{format_version:1,decks:combined.decks},assignments:{format_version:1,rules:combined.profile_rules}};
   const config=SRS.composeStudyDocuments(parts);
+  assert.deepEqual(config.profiles,combined.profiles,'profiles and weights recombine exactly');
+  assert.equal(parts.profiles.profiles.main.settings.weights,undefined);
+  assert.throws(()=>SRS.composeStudyDocuments({...parts,weights:{format_version:1,profiles:{}}}),/No FSRS weights for profile main in data\/weights.json/);
   const original=cards([0,1,2]);
   const raw=original.map((c,i)=>({...c,note_id:'note',template_key:i===0?'forward':'reverse'}));
   const notes=[{id:'note',uid:'anki:12',rule_id:'words',locator:{path:'words.csv',kind:'csv'}}];
@@ -1149,7 +1159,8 @@ function maintenanceFixture(){
   put('srs/config/sources.json',{format_version:1,rules:{words:rule}});
   put('srs/config/cards.json',{format_version:1,rules:{words:{profile:'p',templates:['read']}},groups:{words:{templates:[template]}}});
   put('srs/config/decks.json',{format_version:1,decks:{}});put('srs/config/profile-rules.json',{format_version:1,rules:[]});
-  put('srs/data/profiles.json',{format_version:1,default_profile:'p',profiles:{p:{settings:options,reviews_per_day:200}}});
+  const profileDocs=SRS.splitProfiles({p:{settings:options,reviews_per_day:200}},'p');
+  put('srs/config/profiles.json',profileDocs.profiles);put('srs/data/weights.json',profileDocs.weights);
   put('srs/data/manifest.json',{...manifest(),revision:'initial',catalog_layout:'flat',partition_count:1,note_partition_count:1});put('srs/data/cards/cards-00000.json',[]);put('srs/data/notes/notes-00000.json',[]);
   put('words.csv','anki_note_id,word\n1,one\n');
   const info=(path,f)=>({path,file:true,mtime:f.mtime,size:f.text.length});
@@ -1684,8 +1695,8 @@ test('card browser sessions take due cards unless toggles add others, and name t
   const filters={...SRS.blankBrowserFilters(),path:'Bio/Cells.md',text:' mitosis ',tags:[{tag:'bio',exclude:false},{tag:'old',exclude:true}]};
   assert.equal(SRS.browserSessionLabel('Science',filters),'Science · Cells.md · #bio · not #old · “mitosis”');
   assert.equal(SRS.browserSessionLabel(undefined,SRS.blankBrowserFilters()),'Card browser results');
-  assert.deepEqual(SRS.frontmatterTagList('a, b  c'),['a','b','c']);
-  assert.deepEqual(SRS.frontmatterTagList(undefined),[]);
+  assert.deepEqual(SRS.sourceTagList('a, b  c'),['a','b','c']);
+  assert.deepEqual(SRS.sourceTagList(undefined),[]);
   assert.deepEqual(SRS.browserCardTags(['#a','b'],{card_settings:{tags:['a','c']}}),['a','b','c']);
 });
 
@@ -1724,7 +1735,7 @@ test('review screen helpers name cards, explain empty queues and react only to r
   const effects=path=>SRS.changedPathEffects(path,'srs','srs/data');
   assert.deepEqual(effects('srs/data/reviews/dev.jsonl'),{reviews:true,catalog:false,config:false});
   assert.deepEqual(effects('srs/data/cards/imports/1/cards-00000.json'),{reviews:false,catalog:true,config:false});
-  assert.deepEqual(effects('srs/study.json'),{reviews:false,catalog:false,config:true});
+  assert.deepEqual(effects('srs/study.json'),{reviews:false,catalog:false,config:false},'the old combined configuration is no longer read');
   assert.deepEqual(effects('wiki/note.md'),{reviews:false,catalog:false,config:false});
   const card={source:{path:'wiki/a.md',candidates:['wiki/folder']}};
   assert.ok(SRS.cardDependsOnPath(card,'wiki/a.md'));
@@ -1740,6 +1751,10 @@ test('source helpers read note identities, tags and template fields the way card
   assert.equal(SRS.sourceNoteUid({srs_note_id:'x'}),'local:x');
   assert.equal(SRS.sourceNoteUid({srs_uid:'y'}),'local:y');
   assert.deepEqual(SRS.sourceTagList('a  b'),['a','b']);
+  assert.deepEqual(SRS.sourceTagList('a,b, c'),['a','b','c'],'commas separate tags too');
+  assert.deepEqual(SRS.sourceTagList([2024,'x']),['2024','x']);
+  assert.equal(SRS.sourceNoteUid({srs_note_id:' AB-CD '}),'local:ab-cd','local ids match the catalog\'s lowercase form');
+  assert.equal(SRS.sourceNoteUid({anki_note_id:'0012'}),'anki:12');
   assert.deepEqual(SRS.sourceTagList(['a']),['a']);
   assert.deepEqual(SRS.sourceTagList(undefined),[]);
   assert.deepEqual(SRS.blockMetadata({tags:'a b',title:'T'},{front:'F',back:'B',tags:['b','c']}),{tags:['a','b','c'],title:'T',$front:'F',$back:'B'});
@@ -1749,15 +1764,9 @@ test('source helpers read note identities, tags and template fields the way card
   assert.deepEqual(SRS.templateFields({...card,deck_id:'gone'},{},{},manifest),{Deck:'',Subdeck:'',Card:'Card 1',Type:'Basic',Tags:''});
 });
 
-test('data helpers decide deck containment, metadata needs, scan validity and today\'s answers',()=>{
-  const decks={geo:{name:'Geo'},caps:{name:'Geo::Capitals'},geology:{name:'Geology'}};
-  assert.ok(SRS.legacyDeckContains(decks,'caps','geo'));
-  assert.ok(SRS.legacyDeckContains(decks,'geo','geo'));
-  assert.ok(!SRS.legacyDeckContains(decks,'geology','geo'),'a shared name prefix is not a subdeck');
-  assert.ok(!SRS.legacyDeckContains(decks,'missing','geo'),'a card in an unknown deck is outside, not an error');
+test('data helpers decide metadata needs, scan validity and today\'s answers',()=>{
   const study={decks:{a:{filter:{tags:['x']}},b:{filter:{groups:['g']}}},profile_rules:[{filter:{properties:{k:'v'}}}]};
   assert.deepEqual(SRS.metadataFilters(study),[{tags:['x']},{properties:{k:'v'}}]);
-  assert.deepEqual(SRS.metadataFilters(null),[]);
   const manifest={import_id:'i',revision:1};
   assert.equal(SRS.contentScanSignature([['b',2,2],['a',1,1]],manifest,'k'),SRS.contentScanSignature([['a',1,1],['b',2,2]],manifest,'k'),'file order does not matter');
   assert.notEqual(SRS.contentScanSignature([['a',1,1]],manifest,'k'),SRS.contentScanSignature([['a',2,1]],manifest,'k'),'an edited file invalidates results');

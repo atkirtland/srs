@@ -32,7 +32,7 @@
       const noteList=textFields.createEl("datalist",{attr:{id:noteListId}});
       for(const path of [...notePaths].sort())noteList.createEl("option",{value:path});
       const pickers=filters.createDiv({cls:"srs-filter-row"});
-      const deck=select(pickers,"Deck",[["","All decks"],...Object.entries(studyConfig?.decks||manifest.scheduling?.decks||{}).sort(([,a],[,b])=>a.name.localeCompare(b.name)).map(([id,d])=>[id,d.name])],managerDeck,"Card deck");
+      const deck=select(pickers,"Deck",[["","All decks"],...Object.entries(configuration.decks).sort(([,a],[,b])=>a.name.localeCompare(b.name)).map(([id,d])=>[id,d.name])],managerDeck,"Card deck");
       const group=select(pickers,"Template group",[["","All groups"],...[...new Set(available.map(c=>c.group).filter(Boolean))].sort().map(g=>[g,g])],managerFilters.group);
       const template=field(pickers,"Template").createEl("select",{attr:{"aria-label":"Template"}});
       // Template keys repeat across groups, so the list follows the chosen group.
@@ -66,7 +66,7 @@
         const path=card.source?.path;if(!path?.endsWith(".md"))return [];
         if(!frontmatterTags.has(path)){
           const file=api.vault.getAbstractFileByPath(path);
-          frontmatterTags.set(path,frontmatterTagList(file&&api.metadataCache.getFileCache(file)?.frontmatter?.tags));
+          frontmatterTags.set(path,sourceTagList(file&&api.metadataCache.getFileCache(file)?.frontmatter?.tags));
         }
         return frontmatterTags.get(path);
       };
@@ -139,7 +139,7 @@
           confirmLarge=true;reviewMatches.textContent=`Confirm: review ${sessionCards.length.toLocaleString()} cards`;
           sessionInfo.textContent="Answers reschedule these cards. Cards answered early gain less memory stability than on-time reviews.";return;
         }
-        const deckName=studyConfig?.decks[managerDeck]?.name||manifest.scheduling?.decks[managerDeck]?.name;
+        const deckName=configuration.decks[managerDeck]?.name;
         startOnDemand([...sessionCards],browserSessionLabel(deckName,managerFilters),sessionSuspended);
       };
       async function edit(card) {
@@ -153,8 +153,8 @@
       }
       function renderList() {
         list.empty();rowButtons.clear();
-        const deckName=manifest.scheduling?.decks[managerDeck]?.name,today=dayNumber(Date.now(),manifest.timing);
-        const inDeck=card=>studyConfig ? !managerDeck || deckMatches(card,managerDeck) : !deckName || legacyDeckContains(manifest.scheduling.decks,card.deck_id,managerDeck);
+        const today=dayNumber(Date.now(),manifest.timing);
+        const inDeck=card=>!managerDeck || deckMatches(card,managerDeck);
         const matches=entries.filter(({card,fields})=>!card.retired&&metricMatches(card,managerMetric,report,audit)&&dueFilterMatches(dueDay(card),managerFilters,today,manifest.timing)&&
           browserPickersMatch(card,states.get(card.id),managerFilters)&&browserFilterMatches(fields,managerFilters)&&inDeck(card));
         const sortBy={label,dueDay,lapses:card=>states.get(card.id)?.state?.lapses,stats:card=>report?.cards.get(card.id)};

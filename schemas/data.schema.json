@@ -4,7 +4,7 @@
     {"$ref": "#/$defs/Manifest"},
     {"$ref": "#/$defs/CardPartition"},
     {"$ref": "#/$defs/NotePartition"},
-    {"$ref": "#/$defs/Profiles"},
+    {"$ref": "#/$defs/Weights"},
     {"$ref": "#/$defs/ImportReport"},
     {"$ref": "#/$defs/Event"},
     {"$ref": "#/$defs/SchedulerConfig"}
@@ -230,13 +230,22 @@
       }
     },
     "NotePartition": {"type": "array", "items": {"$ref": "#/$defs/NoteBinding"}, "maxItems": 250},
-    "Profiles": {
+    "Weights": {
+      "description": "Generated FSRS weights per profile (data/weights.json): from the Anki import, then from training. Joined with config/profiles.json at load.",
       "type": "object", "additionalProperties": false,
-      "required": ["format_version", "profiles", "default_profile"],
+      "required": ["format_version", "profiles"],
       "properties": {
         "format_version": {"const": 1},
-        "profiles": {"$ref": "study.schema.json#/properties/profiles"},
-        "default_profile": {"type": "string"}
+        "profiles": {"type": "object", "additionalProperties": {
+          "type": "object", "additionalProperties": false,
+          "required": ["weights", "parameter_policy"],
+          "properties": {
+            "weights": {"type": "array", "items": {"type": "number"}},
+            "parameter_field": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            "parameter_policy": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            "source_anki_version": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+          }
+        }}
       }
     },
     "Interval": {

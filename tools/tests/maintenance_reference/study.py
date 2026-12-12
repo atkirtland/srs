@@ -212,6 +212,11 @@ BLOCK = re.compile(r'(?m)^[ \t]{0,3}>[ \t]*\[!(?:anki|srs)\](?:-[ \t]*|[ \t]+)([
 BLOCK_ID = re.compile(r'<!--[ \t]*(ID|SRS-ID)[ \t]*:[ \t]*([^\r\n]+?)[ \t]*-->', re.I)
 
 
+def tag_list(tags):
+    """A source's `tags` property as a list: a YAML list, or a string of tags separated by spaces and/or commas."""
+    return [str(t) for t in (tags if isinstance(tags, list) else re.split(r'[\s,]+', str(tags or ''))) if str(t)]
+
+
 def block_notes(path, seed=True):
     text = path.read_text(encoding='utf-8')
     original = text
@@ -241,7 +246,7 @@ def block_notes(path, seed=True):
         back = '\n'.join(re.sub(r'^[ \t]{0,3}>[ \t]?', '', line) for line in m[2].splitlines())
         back = '\n'.join(line for line in back.splitlines() if not re.fullmatch(r'\s*(?:#[^\s#]+\s*)+', line)).strip()
         tags=file_metadata.get('tags', [])
-        tags=list(tags) if isinstance(tags,list) else str(tags).split()
+        tags=tag_list(tags)
         tags=list(dict.fromkeys([*tags,*re.findall(r'(?<![\w/])#([\w/-]+)',m[2])]))
         notes.append((identity, sources.Note(path, {**file_metadata,'$front':m[1].strip(),'$back':back,'tags':tags}, '')))
     for offset, value in reversed(replacements):
@@ -374,7 +379,7 @@ def _discover_uncached(vault, config, templates, manifest, issues=None, note_bin
             if rule.get('prepare'):
                 source['prepare'] = rule['prepare']
             tags=note.metadata.get('tags', [])
-            candidate = dict(group=group, note_uid=identity, source=source, properties=note.metadata, source_tags=tags if isinstance(tags,list) else str(tags).split())
+            candidate = dict(group=group, note_uid=identity, source=source, properties=note.metadata, source_tags=tag_list(tags))
             if not matches(candidate, rule.get('filter', {}), manifest):
                 continue
             if note_bindings is not None:
@@ -553,4 +558,4 @@ def attach_properties(vault, cards):
         values = cache[cache_key].get('$markdown', cache[cache_key].get(card.get('note_uid'), {}))
         card['properties'] = values
         tags = values.get('tags', [])
-        card['source_tags'] = tags if isinstance(tags, list) else str(tags).split()
+        card['source_tags'] = tag_list(tags)

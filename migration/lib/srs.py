@@ -50,7 +50,7 @@ def load_config(path: Path, exports: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(config, dict) or config.get("format_version") != VERSION or not isinstance(config.get("groups"), dict):
         raise SRSError("unsupported SRS configuration")
     # Legacy global defaults are validated only when supplied. Active scheduling
-    # now comes from data/profiles.json and the frozen imported deck settings.
+    # now comes from config/profiles.json, data/weights.json and the frozen imported deck settings.
     if "scheduler" in config:
         scheduler = config["scheduler"]
         if not isinstance(scheduler, dict):

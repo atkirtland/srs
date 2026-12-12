@@ -78,12 +78,13 @@ class LayoutTests(unittest.TestCase):
         self.upgrade()
         config_dir = self.root / 'config'
         previous = layout.load_study(config_dir, self.data)
-        original_files = {p: p.read_bytes() for p in config_dir.glob('*.json')}
+        original_files = {p: p.read_bytes() for p in [*config_dir.glob('*.json'), self.data / 'weights.json'] if p.name != 'profiles.json'}
         replacement = copy.deepcopy(previous)
         replacement['profiles']['vocab']['settings']['desired_retention'] = .9
         layout.save_study(config_dir, replacement, self.data, expected=previous)
         self.assertEqual(layout.load_study(config_dir, self.data), replacement)
-        self.assertTrue(all(p.read_bytes() == content for p, content in original_files.items()))
+        self.assertEqual(study.read(config_dir / 'profiles.json')['profiles']['vocab']['settings']['desired_retention'], .9)
+        self.assertTrue(all(p.read_bytes() == content for p, content in original_files.items()), 'only config/profiles.json changes')
         with self.assertRaisesRegex(ValueError, 'Configuration changed'):
             layout.save_study(config_dir, previous, self.data, expected=previous)
 
@@ -103,7 +104,8 @@ class LayoutTests(unittest.TestCase):
         layout.upgrade(self.root)
         config, manifest, sequences, stats = training.prepare(self.data, self.root / 'config', 'vocab', self.root)
         self.assertTrue(sequences)
-        self.assertEqual(config['profiles'], study.read(self.data / 'profiles.json')['profiles'])
+        self.assertEqual(config['profiles'], layout.join_profiles(study.read(self.root / 'config/profiles.json'), study.read(self.data / 'weights.json')))
+        self.assertNotIn('weights', study.read(self.root / 'config/profiles.json')['profiles']['vocab']['settings'])
 
     def test_training_apply_updates_only_profile_data_in_separate_layout(self):
         self.fixture.training_fixture()
@@ -114,9 +116,27 @@ class LayoutTests(unittest.TestCase):
         manifest = study.read(self.data / 'manifest.json')
         report = training.train(self.data, config_dir, 'vocab', vault=self.root, apply=True, epochs=1)
         self.assertTrue(report['applied'])
-        self.assertEqual(len(study.read(self.data / 'profiles.json')['profiles']['vocab']['settings']['weights']), 21)
-        self.assertTrue(all(p.read_bytes() == contents for p, contents in {**before, **logs}.items()))
+        self.assertEqual(len(study.read(self.data / 'weights.json')['profiles']['vocab']['weights']), 21)
+        self.assertTrue(all(p.read_bytes() == contents for p, contents in {**before, **logs}.items()), 'training never rewrites config/, profiles included')
         self.assertEqual(study.read(self.data / 'manifest.json'), manifest)
+
+    def test_split_profiles_moves_old_file_once_and_loaders_point_to_it(self):
+        self.upgrade()
+        config_dir = self.root / 'config'
+        expected = layout.load_study(config_dir, self.data)
+        profiles_doc = study.read(config_dir / 'profiles.json')
+        old = dict(format_version=1, profiles=expected['profiles'], default_profile=profiles_doc['default_profile'])
+        (config_dir / 'profiles.json').unlink(); (self.data / 'weights.json').unlink()
+        study.write(self.data / 'profiles.json', old)
+        with self.assertRaisesRegex(ValueError, 'split-profiles'):
+            layout.load_study(config_dir, self.data)
+        result = layout.split_profile_file(config_dir, self.data)
+        self.assertEqual(result['profiles'], 1)
+        self.assertFalse((self.data / 'profiles.json').exists())
+        self.assertEqual(layout.load_study(config_dir, self.data), expected)
+        study.write(self.data / 'profiles.json', old)
+        with self.assertRaisesRegex(ValueError, 'Refusing to overwrite'):
+            layout.split_profile_file(config_dir, self.data)
 
     def test_dangling_note_reference_is_diagnosed(self):
         with self.assertRaisesRegex(ValueError, 'Missing SRS note binding'):

@@ -94,7 +94,7 @@
         context.createEl("button",{text:"Back to cards"}).onclick=()=>{onDemand=null;managing=true;guardedDraw();};
         context.createEl("button",{text:"End session"}).onclick=()=>{onDemand=null;reviewing=false;selectedDeck=null;guardedDraw();};
       }else{
-      context.createEl("h2",{text:studyConfig?.decks[selectedDeck]?.name||manifest.scheduling?.decks[selectedDeck]?.name||activeGroup||"All decks"});
+      context.createEl("h2",{text:configuration.decks[selectedDeck]?.name||activeGroup||"All decks"});
       context.createEl("button",{text:"Browse cards"}).onclick=()=>{managerDeck=selectedDeck||"";managerMetric="all";managerFilters=blankBrowserFilters();editedCardId=null;managing=true;guardedDraw();};
       }
 
@@ -169,7 +169,7 @@
           const next=adapter.nextState({card,state:value.state,manifest,now,rating});
           const schedulerConfigId=await saveSchedulerConfig(store,`${dataRoot}/scheduler-configs`,adapter);
           const event=answerEvent({card,value,next,rating,now,started,early,schedulerConfigId,deviceId,manifest,
-            profileId:studyConfig?studyProfileId(card,studyConfig,manifest):undefined});
+            profileId:studyProfileId(card,configuration,manifest)});
           validateEvent(event,manifest.import_id);
           const logPath=await appendReview(store,`${dataRoot}/reviews`,event);
           undoStack.push({event,path:logPath,deck:selectedDeck,group:activeGroup,priorLatest,previousState,onDemand:session});

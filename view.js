@@ -3203,13 +3203,35 @@ async function readCatalogPartitions(paths,read){
   }));
   return results.flat();
 }
+// Profile settings the tool generates rather than the user chooses: FSRS weights and
+// where they came from. They live in data/weights.json, the rest in config/profiles.json.
+const TRAINED_SETTINGS=["weights","parameter_field","parameter_policy","source_anki_version"];
+// Runtime profiles back into the two documents (srs_tools/layout.py split_profiles).
+function splitProfiles(profiles,default_profile){
+  const chosen={},trained={};
+  for(const [id,profile] of Object.entries(profiles)){
+    const settings=profile.settings||{};
+    chosen[id]={...profile,settings:Object.fromEntries(Object.entries(settings).filter(([k])=>!TRAINED_SETTINGS.includes(k)))};
+    trained[id]=Object.fromEntries(TRAINED_SETTINGS.filter(k=>k in settings).map(k=>[k,settings[k]]));
+  }
+  return {profiles:{format_version:1,profiles:chosen,default_profile},weights:{format_version:1,profiles:trained}};
+}
+// Each configured profile's settings plus its trained weights.
+function joinProfiles(profilesDoc,weightsDoc){
+  const missing=Object.keys(profilesDoc.profiles).find(id=>!Object.hasOwn(weightsDoc.profiles,id));
+  if(missing)throw Error(`No FSRS weights for profile ${missing} in data/weights.json`);
+  return Object.fromEntries(Object.entries(profilesDoc.profiles).map(([id,p])=>[id,{...p,settings:{...p.settings,...weightsDoc.profiles[id]}}]));
+}
+// Where each configuration document is stored, relative to the SRS folder.
+const CONFIGURATION_FILES={sources:"config/sources.json",cards:"config/cards.json",decks:"config/decks.json",
+  assignments:"config/profile-rules.json",profiles:"config/profiles.json",weights:"data/weights.json"};
 // Editable study configuration is independent of imported scheduling baselines.
 function composeStudyDocuments(parts) {
   for(const doc of Object.values(parts))if(doc?.format_version!==1)throw Error("Unsupported configuration layout");
   const source_rules={};
   for(const [id,rule] of Object.entries(parts.sources.rules))source_rules[id]={...rule,
     fields:rule.fields.map(f=>{const {name,...rest}=f;return name===undefined?rest:{...rest,anki:name};}),...parts.cards.rules[id]};
-  return validateStudy({format_version:1,profiles:parts.profiles.profiles,default_profile:parts.profiles.default_profile,
+  return validateStudy({format_version:1,profiles:joinProfiles(parts.profiles,parts.weights),default_profile:parts.profiles.default_profile,
     source_rules,decks:parts.decks.decks,profile_rules:parts.assignments.rules});
 }
 function hydrateCatalog(cards,notes,study) {
@@ -3391,8 +3413,7 @@ function blankBrowserFilters(){
 // Tags. A picked tag also matches its children (#a picks #a/b and a::b), ignoring case.
 function normalizeTag(tag){return String(tag).replace(/^#/,"").replaceAll("::","/").toLocaleLowerCase();}
 function tagMatches(tags,pick){const p=normalizeTag(pick);return tags.some(tag=>{const t=normalizeTag(tag);return t===p||t.startsWith(p+"/");});}
-// Frontmatter `tags` may be a list or a space- or comma-separated string.
-function frontmatterTagList(tags){return (Array.isArray(tags)?tags:String(tags||"").split(/[\s,]+/)).map(String).filter(Boolean);}
+// A card's tags: its source's (see sourceTagList) plus any set on the card.
 function browserCardTags(sourceTags,card){return [...new Set([...sourceTags,...(card.card_settings?.tags||[])].map(tag=>String(tag).replace(/^#/,"")))];}
 
 // The values each text field searches. `text` (Any field) covers all of them and more.
@@ -3587,7 +3608,7 @@ function changedPathEffects(path,root,dataRoot){
   if(path.startsWith(`${dataRoot}/reviews/`))return {reviews:true,catalog:false,config:false};
   return {reviews:false,
     catalog:path===`${dataRoot}/manifest.json`||path===`${dataRoot}/catalog.pending.json`||path.startsWith(`${dataRoot}/cards/`)||path.startsWith(`${dataRoot}/notes/`),
-    config:path.startsWith(`${root}/config/`)||[`${root}/config.json`,`${root}/study.json`,`${dataRoot}/profiles.json`].includes(path)};
+    config:path.startsWith(`${root}/config/`)||path===`${dataRoot}/weights.json`};
 }
 
 // Whether a card's content is read from `path`: its source note, a candidate note or
@@ -3604,11 +3625,17 @@ const FRONTMATTER=/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
 // A Markdown note's text without its YAML frontmatter.
 function noteBody(text){return text.replace(FRONTMATTER,"");}
 
-// The note identity a source's properties claim, in the catalog's `note_uid` form.
-function sourceNoteUid(metadata){return metadata?.anki_note_id?`anki:${metadata.anki_note_id}`:`local:${metadata?.srs_note_id||metadata?.srs_uid}`;}
+// The note identity a source's properties claim, in the catalog's `note_uid` form:
+// Anki ids without leading zeros, local ids lowercased (as maintenanceIdentity writes them).
+function sourceNoteUid(metadata){
+  const anki=String(metadata?.anki_note_id||"").trim();
+  if(anki)return `anki:${/^[0-9]+$/.test(anki)?BigInt(anki):anki}`;
+  return `local:${String(metadata?.srs_note_id||metadata?.srs_uid||"").trim().toLowerCase()}`;
+}
 
-// A source's `tags` property as a list: a YAML list, or a space-separated string.
-function sourceTagList(tags){return Array.isArray(tags)?tags:String(tags||"").split(/\s+/).filter(Boolean);}
+// A source's `tags` property as a list: a YAML list, or a string of tags separated by
+// spaces and/or commas (`a b`, `a, b` and `a,b` are all two tags, as in Obsidian).
+function sourceTagList(tags){return (Array.isArray(tags)?tags:String(tags||"").split(/[\s,]+/)).map(String).filter(Boolean);}
 
 // A Markdown block card's properties: its note's, plus the block's own sides and tags.
 function blockMetadata(metadata,block){
@@ -3624,15 +3651,9 @@ function templateFields(card,fields,metadata,manifest){
 
 // Deck filters that read note properties or tags. A card needs its source's metadata
 // read before deck and profile membership can be decided only if one of these applies.
-function metadataFilters(studyConfig){
-  return [...Object.values(studyConfig?.decks||{}).map(d=>d.filter),...(studyConfig?.profile_rules||[]).map(r=>r.filter)]
+function metadataFilters(configuration){
+  return [...Object.values(configuration.decks).map(d=>d.filter),...configuration.profile_rules.map(r=>r.filter)]
     .filter(filter=>/"(?:tags|tag_prefixes|properties)"/.test(JSON.stringify(filter)));
-}
-
-// Without a study configuration, decks are Anki's: a deck contains its `::` subdecks.
-function legacyDeckContains(decks,cardDeckId,deckId){
-  const name=decks[cardDeckId]?.name,parent=decks[deckId]?.name;
-  return name===parent||name?.startsWith(parent+"::");
 }
 
 // Content check results stay valid until a source file, the catalog or the configuration changes.
@@ -3961,8 +3982,7 @@ class CardMaintenance {
   check(){if(this.options.cancelled?.())throw Error('Maintenance cancelled; catalog unchanged');}
   async json(path){const text=await this.io.read(path);if(text===null)throw Error(`Missing file: ${path}`);return JSON.parse(text);}
   async inputs(){
-    const names={sources:'config/sources.json',cards:'config/cards.json',decks:'config/decks.json',assignments:'config/profile-rules.json',profiles:'data/profiles.json'};
-    const parts={};for(const [key,path]of Object.entries(names))parts[key]=await this.json(`${this.root}/${path}`);
+    const parts={};for(const [key,path]of Object.entries(CONFIGURATION_FILES))parts[key]=await this.json(`${this.root}/${path}`);
     return {parts,config:composeStudyDocuments(parts),templates:parts.cards,manifest:await this.json(`${this.data}/manifest.json`)};
   }
   files(rule,strict,issues,group,scoped=true){
@@ -4014,7 +4034,7 @@ class CardMaintenance {
         for(const [offset,marker]of edits.reverse())text=text.slice(0,offset)+(text[offset-1]==='\n'?'':'\n')+marker+text.slice(offset);
         if(text!==original)await this.replaceSource(path,original,text);
       }
-      return this.finishSource(path,text,sourceBlocks(text).map(block=>{maintenanceIdentity(block.identity.startsWith('anki:')?{anki_note_id:block.identity.slice(5)}:{srs_note_id:block.identity.slice(6)});return {path,filename,body:'',identity:block.identity,metadata:{...metadata,$front:block.front,$back:block.back,tags:[...new Set([...(Array.isArray(metadata.tags)?metadata.tags:String(metadata.tags||'').split(/\s+/)),...block.tags])]}};}));
+      return this.finishSource(path,text,sourceBlocks(text).map(block=>{maintenanceIdentity(block.identity.startsWith('anki:')?{anki_note_id:block.identity.slice(5)}:{srs_note_id:block.identity.slice(6)});return {path,filename,body:'',identity:block.identity,metadata:{...metadata,$front:block.front,$back:block.back,tags:[...new Set([...sourceTagList(metadata.tags),...block.tags])]}};}));
     }
     if(!metadata||!Object.keys(metadata).length)return [];
     if(!(String(metadata.anki_note_id||'').trim()||Object.hasOwn(metadata,'srs_note_id')))return [];
@@ -4057,7 +4077,7 @@ class CardMaintenance {
 
             for(const note of notes.filter(n=>n.identity)){
               const source={path:file.path,kind:rule.kind==='block'?'block':file.path.endsWith('.csv')?'csv':'markdown',fields:rule.fields,...(rule.prepare?{prepare:rule.prepare}:{})};
-              const candidate={group,note_uid:note.identity,source,properties:note.metadata,source_tags:Array.isArray(note.metadata.tags)?note.metadata.tags:String(note.metadata.tags||'').split(/\s+/)};
+              const candidate={group,note_uid:note.identity,source,properties:note.metadata,source_tags:sourceTagList(note.metadata.tags)};
               if(!matchesStudyFilter(candidate,rule.filter||{},input.manifest))continue;
               result.bindings.push({group,note_uid:note.identity,source});
               for(const template of templates.filter(t=>rule.templates.includes(t.key)&&t.enabled!==false)){
@@ -4243,7 +4263,7 @@ function maintenanceFileChoices(rules,io){
 }
 
   if (globalThis.__SRS_TEST__) {
-    globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserFilterMatches, blankBrowserFilters, frontmatterTagList, browserCardTags, browserSearchFields, browserPickersMatch, cardDueDay, dueFilterMatches, metricMatches, compareBrowserCards, browserRowStatus, planBrowserSession, browserSessionLabel, cardSettingsChanges, cardStatsText, reviewHistoryLine, browserRowText, State, RATING_LABELS, reviewCardName, catalogProjection, emptyQueueMessage, cardSettingsEvent, answerEvent, withoutLastLogEvent, changedPathEffects, cardDependsOnPath, noteBody, sourceNoteUid, sourceTagList, blockMetadata, templateFields, metadataFilters, legacyDeckContains, contentScanSignature, isTodaysAnswer, activeCountKind, maintenanceSummary, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
+    globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, splitProfiles, joinProfiles, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserFilterMatches, blankBrowserFilters, browserCardTags, browserSearchFields, browserPickersMatch, cardDueDay, dueFilterMatches, metricMatches, compareBrowserCards, browserRowStatus, planBrowserSession, browserSessionLabel, cardSettingsChanges, cardStatsText, reviewHistoryLine, browserRowText, State, RATING_LABELS, reviewCardName, catalogProjection, emptyQueueMessage, cardSettingsEvent, answerEvent, withoutLastLogEvent, changedPathEffects, cardDependsOnPath, noteBody, sourceNoteUid, sourceTagList, blockMetadata, templateFields, metadataFilters, contentScanSignature, isTodaysAnswer, activeCountKind, maintenanceSummary, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
       deckTree, queueKind, reviewQueueV2, reviewIntervalLabel, nextStateV2, studyDay, studyDayStart, dayNumber, cardSuspended,
       ReviewIndex, appendReview, validateEvent, saveSchedulerConfig, verifySchedulerConfig, parseCSV, indexRows, configuredCards, initialState};
     return;
@@ -4433,12 +4453,12 @@ function maintenanceFileChoices(rules,io){
     const cancelCheck=toolBody.createEl("button",{text:"Cancel content check"});
     cancelCheck.onclick=()=>{scanProgress.active=false;scanProgress.save();operation++;checking=false;notice.textContent="Content check cancelled; completed results retained.";};
     function resetQueues(){membershipCache.clear();profileCache.clear();schedulingIndex=null;runtimeCards=null;}
-    function deckMatches(card,id){return membershipCache.get(id)?.has(card.id)??studyDeckMatches(card,id,studyConfig,manifest);}
-    function inScope(card,deck=selectedDeck){return !card.retired && (!activeGroup||card.group===activeGroup) && (!deck || (studyConfig?deckMatches(card,deck):legacyDeckContains(manifest.scheduling.decks,card.deck_id,deck)));}
+    function deckMatches(card,id){return membershipCache.get(id)?.has(card.id)??studyDeckMatches(card,id,configuration,manifest);}
+    function inScope(card,deck=selectedDeck){return !card.retired && (!activeGroup||card.group===activeGroup) && (!deck || deckMatches(card,deck));}
     let resolvedCards, resolvedConfig, sourceGeneration = 0, resolvedGeneration = -1;
     const candidateSources = new Map();
-    let manifest, baseManifest, studyConfig, studyKey, panel="", cards = [], config, index, states, shown, configKey, started = 0;
-    let rawCards=[], noteBindings=[], studyParts=null;
+    let manifest, baseManifest, configuration, configurationKey, panel="", cards = [], config, index, states, shown, configKey, started = 0;
+    let rawCards=[], noteBindings=[], configFiles=null;
     let timeKey="", nextWake=Infinity;
     let busy = false, disposed = false, refreshTimer, pending = false, selectedDeck = null;
     let reviewing = Boolean(input?.group);
@@ -4606,13 +4626,13 @@ function maintenanceFileChoices(rules,io){
     async function cachedConfiguration(){if(!runtimeCache||runtimeDirty){runtimeCache=await measure("Configuration",runtimeConfiguration);runtimeDirty=false;}return runtimeCache;}
     async function runtimeConfiguration(){
       if(await store.read(`${dataRoot}/catalog.pending.json`)!==null)throw Error("Catalog update in progress; reopen this view to recover it.");
-      if(await store.read(`${root}/config/sources.json`)!==null){
-        const parts={};
-        await Promise.all(Object.entries({sources:"config/sources.json",cards:"config/cards.json",decks:"config/decks.json",assignments:"config/profile-rules.json",profiles:"data/profiles.json"}).map(async([key,path])=>{parts[key]=await json(`${root}/${path}`);}));
-        return {study:composeStudyDocuments(parts),templates:parts.cards,parts};
-      }
-      const text=await store.read(`${root}/study.json`);
-      return {study:text===null?null:validateStudy(JSON.parse(text)),templates:await json(`${root}/config.json`),parts:null};
+      if(await store.read(`${root}/config/sources.json`)===null)
+        throw Error(`Missing SRS configuration in ${root}/config/. Create it once from migration/: uv run python migrate.py init-study`);
+      if(await store.read(`${root}/config/profiles.json`)===null&&await store.read(`${dataRoot}/profiles.json`)!==null)
+        throw Error("Scheduling profiles are still in data/profiles.json. Split them once from tools/: uv run python srs.py split-profiles");
+      const parts={};
+      await Promise.all(Object.entries(CONFIGURATION_FILES).map(async([key,path])=>{parts[key]=await json(`${root}/${path}`);}));
+      return {study:composeStudyDocuments(parts),templates:parts.cards,parts};
     }
     async function noteAt(file) {
       let stored=cache.get(file.path);
@@ -4710,9 +4730,9 @@ function maintenanceFileChoices(rules,io){
       const generation=sourceGeneration;
 
       const result=[];
-      const filters=metadataFilters(studyConfig);
+      const filters=metadataFilters(configuration);
       const prepared=configuredCards(cards,config).map(configured=>{
-        const rule=studyConfig?.source_rules[configured.group];
+        const rule=configuration.source_rules[configured.group];
         const card=rule && configured.source ? {...configured,source:{...configured.source,fields:rule.fields,prepare:rule.prepare||null}}:configured;
         return {card,needsMetadata:!card.retired&&filters.some(filter=>studyFilterNeedsMetadata(card,filter,manifest))};
       });
@@ -4746,13 +4766,13 @@ function maintenanceFileChoices(rules,io){
     async function applyCardSettings(events) {
       if(!events.length)return true;
       if(events.some(event=>Object.hasOwn(event.changes,"profile")))return false;
-      const profileOf=card=>{try{return studyProfileId(card,studyConfig,manifest);}catch(e){return `error:${e.message}`;}};
-      const decksOf=card=>[...studyMemberships([card],studyConfig,manifest)].filter(([,ids])=>ids.has(card.id)).map(([id])=>id).join("\n");
+      const profileOf=card=>{try{return studyProfileId(card,configuration,manifest);}catch(e){return `error:${e.message}`;}};
+      const decksOf=card=>[...studyMemberships([card],configuration,manifest)].filter(([,ids])=>ids.has(card.id)).map(([id])=>id).join("\n");
       const updates=[];
       for(const id of new Set(events.map(event=>event.card_id))){
         const settings=await index.cardSettingsFor(id),position=runtimePositions.get(id),card=runtimeCards?.[position];
         const next=card&&{...card,card_settings:settings};
-        if(next&&studyConfig&&(decksOf(card)!==decksOf(next)||profileOf(card)!==profileOf(next)))return false;
+        if(next&&(decksOf(card)!==decksOf(next)||profileOf(card)!==profileOf(next)))return false;
         updates.push({id,settings,position,next});
       }
       for(const {id,settings,position,next} of updates){
@@ -4830,7 +4850,7 @@ function maintenanceFileChoices(rules,io){
     }
     function contentProblems(available) {
       return [...knownErrors.values()].filter(c=>c.content_error && (!activeGroup || c.group===activeGroup) &&
-        (!selectedDeck || (studyConfig ? deckMatches(c,selectedDeck) : legacyDeckContains(manifest.scheduling.decks,c.deck_id,selectedDeck))));
+        (!selectedDeck || deckMatches(c,selectedDeck)));
     }
     function showErrors(available) {
       const count=schedulingIndex?.counts(selectedDeck,activeGroup).errors??contentProblems(available).length;
@@ -4898,7 +4918,7 @@ function maintenanceFileChoices(rules,io){
       const filters=homepage.createDiv({cls:"srs-deck-filters"});
       const search=filters.createEl("input",{type:"search",value:deckQuery,attr:{placeholder:"Find a deck…","aria-label":"Find a deck"}});
       const expand=filters.createEl("button",{text:"Expand all"}),collapse=filters.createEl("button",{text:"Collapse all"});
-      if(studyConfig)filters.createEl("button",{text:"New deck"}).onclick=()=>{editingDeckId=null;panel="deck";guardedDraw();};
+      filters.createEl("button",{text:"New deck"}).onclick=()=>{editingDeckId=null;panel="deck";guardedDraw();};
       const list=homepage.createDiv({cls:"srs-deck-list"});
       function render() {
         list.empty();const query=deckQuery.trim().toLocaleLowerCase();
@@ -4916,7 +4936,7 @@ function maintenanceFileChoices(rules,io){
           buttons.createEl("button",{text:"Browse cards",attr:{"aria-label":`Browse cards in ${n.name}`}}).onclick=e=>{
             e.preventDefault();managerDeck=n.id;managerMetric="all";managerFilters=blankBrowserFilters();editedCardId=null;managing=true;guardedDraw();
           };
-          if(studyConfig)buttons.createEl("button",{text:"Edit",attr:{"aria-label":`Edit deck ${n.name}`}}).onclick=e=>{e.preventDefault();editingDeckId=n.id;panel="deck";guardedDraw();};
+          buttons.createEl("button",{text:"Edit",attr:{"aria-label":`Edit deck ${n.name}`}}).onclick=e=>{e.preventDefault();editingDeckId=n.id;panel="deck";guardedDraw();};
           const children=details.createDiv({cls:"srs-subdecks"});build(n.children,children);
           if(!n.children.length)details.open=false;
         }};build(queue.tree,list);
@@ -5023,7 +5043,7 @@ function maintenanceFileChoices(rules,io){
       const noteList=textFields.createEl("datalist",{attr:{id:noteListId}});
       for(const path of [...notePaths].sort())noteList.createEl("option",{value:path});
       const pickers=filters.createDiv({cls:"srs-filter-row"});
-      const deck=select(pickers,"Deck",[["","All decks"],...Object.entries(studyConfig?.decks||manifest.scheduling?.decks||{}).sort(([,a],[,b])=>a.name.localeCompare(b.name)).map(([id,d])=>[id,d.name])],managerDeck,"Card deck");
+      const deck=select(pickers,"Deck",[["","All decks"],...Object.entries(configuration.decks).sort(([,a],[,b])=>a.name.localeCompare(b.name)).map(([id,d])=>[id,d.name])],managerDeck,"Card deck");
       const group=select(pickers,"Template group",[["","All groups"],...[...new Set(available.map(c=>c.group).filter(Boolean))].sort().map(g=>[g,g])],managerFilters.group);
       const template=field(pickers,"Template").createEl("select",{attr:{"aria-label":"Template"}});
       // Template keys repeat across groups, so the list follows the chosen group.
@@ -5057,7 +5077,7 @@ function maintenanceFileChoices(rules,io){
         const path=card.source?.path;if(!path?.endsWith(".md"))return [];
         if(!frontmatterTags.has(path)){
           const file=api.vault.getAbstractFileByPath(path);
-          frontmatterTags.set(path,frontmatterTagList(file&&api.metadataCache.getFileCache(file)?.frontmatter?.tags));
+          frontmatterTags.set(path,sourceTagList(file&&api.metadataCache.getFileCache(file)?.frontmatter?.tags));
         }
         return frontmatterTags.get(path);
       };
@@ -5130,7 +5150,7 @@ function maintenanceFileChoices(rules,io){
           confirmLarge=true;reviewMatches.textContent=`Confirm: review ${sessionCards.length.toLocaleString()} cards`;
           sessionInfo.textContent="Answers reschedule these cards. Cards answered early gain less memory stability than on-time reviews.";return;
         }
-        const deckName=studyConfig?.decks[managerDeck]?.name||manifest.scheduling?.decks[managerDeck]?.name;
+        const deckName=configuration.decks[managerDeck]?.name;
         startOnDemand([...sessionCards],browserSessionLabel(deckName,managerFilters),sessionSuspended);
       };
       async function edit(card) {
@@ -5144,8 +5164,8 @@ function maintenanceFileChoices(rules,io){
       }
       function renderList() {
         list.empty();rowButtons.clear();
-        const deckName=manifest.scheduling?.decks[managerDeck]?.name,today=dayNumber(Date.now(),manifest.timing);
-        const inDeck=card=>studyConfig ? !managerDeck || deckMatches(card,managerDeck) : !deckName || legacyDeckContains(manifest.scheduling.decks,card.deck_id,managerDeck);
+        const today=dayNumber(Date.now(),manifest.timing);
+        const inDeck=card=>!managerDeck || deckMatches(card,managerDeck);
         const matches=entries.filter(({card,fields})=>!card.retired&&metricMatches(card,managerMetric,report,audit)&&dueFilterMatches(dueDay(card),managerFilters,today,manifest.timing)&&
           browserPickersMatch(card,states.get(card.id),managerFilters)&&browserFilterMatches(fields,managerFilters)&&inDeck(card));
         const sortBy={label,dueDay,lapses:card=>states.get(card.id)?.state?.lapses,stats:card=>report?.cards.get(card.id)};
@@ -5230,22 +5250,19 @@ function maintenanceFileChoices(rules,io){
       const originalSuspended=cardSuspended(card,states.get(card.id));suspended.checked=originalSuspended;
       const tagLabel=editor.createEl("label",{text:"Card tags (comma-separated)"});
       const tags=tagLabel.createEl("input",{type:"text",value:(card.card_settings?.tags||[]).join(", ")});
-      let profileSelect;
-      if(studyConfig){
-        const profileLabel=editor.createEl("label",{text:"Scheduling profile"});
-        profileSelect=profileLabel.createEl("select",{attr:{"aria-label":"Card scheduling profile"}});
-        profileSelect.createEl("option",{value:"",text:`Automatic (${studyConfig.profiles[studyProfileId({...card,card_settings:{...card.card_settings,profile:null}},studyConfig,manifest)].name})`});
-        for(const [id,p] of Object.entries(studyConfig.profiles))profileSelect.createEl("option",{value:id,text:p.name||id});
-        profileSelect.value=card.card_settings?.profile||"";
-      }
+      const profileLabel=editor.createEl("label",{text:"Scheduling profile"});
+      const profileSelect=profileLabel.createEl("select",{attr:{"aria-label":"Card scheduling profile"}});
+      profileSelect.createEl("option",{value:"",text:`Automatic (${configuration.profiles[studyProfileId({...card,card_settings:{...card.card_settings,profile:null}},configuration,manifest)].name})`});
+      for(const [id,p] of Object.entries(configuration.profiles))profileSelect.createEl("option",{value:id,text:p.name||id});
+      profileSelect.value=card.card_settings?.profile||"";
       const changed=editor.createDiv({cls:"srs-muted",attr:{role:"status"}});
       suspended.onchange=tags.oninput=()=>{managerDirty=true;changed.textContent="Unsaved changes";};
-      if(profileSelect)profileSelect.onchange=()=>{managerDirty=true;changed.textContent="Unsaved changes";};
+      profileSelect.onchange=()=>{managerDirty=true;changed.textContent="Unsaved changes";};
       const buttons=editor.createDiv();
       buttons.createEl("button",{text:"Save card settings",cls:"mod-cta"}).onclick=()=>{
-        return saveCardSettings(card,cardSettingsChanges(card,{suspended:suspended.checked,originalSuspended,tagsText:tags.value,profile:profileSelect?.value}));
+        return saveCardSettings(card,cardSettingsChanges(card,{suspended:suspended.checked,originalSuspended,tagsText:tags.value,profile:profileSelect.value}));
       };
-      buttons.createEl("button",{text:"Use imported defaults"}).onclick=()=>saveCardSettings(card,{suspended:null,tags:null,...(studyConfig?{profile:null}:{})});
+      buttons.createEl("button",{text:"Use imported defaults"}).onclick=()=>saveCardSettings(card,{suspended:null,tags:null,profile:null});
       buttons.createEl("button",{text:"Close settings"}).onclick=close;
       return refreshStats;
     }
@@ -5253,8 +5270,7 @@ function maintenanceFileChoices(rules,io){
     function showConfiguration(section){
       if(section==="deck"){showDeckEditor();return;}
       homepage.createEl("h2",{text:section==="profiles"?"Scheduling profiles":"Sources"});
-      if(!studyConfig){homepage.createEl("p",{text:"Create the study configuration once from migration/: uv run python migrate.py init-study"});return;}
-      homepage.createEl("button",{text:panel==="profiles"?"Open scheduling profiles":"Open source rules"}).onclick=()=>api.workspace.openLinkText(`${root}/${studyParts?(panel==="profiles"?"data/profiles.json":"config/sources.json"):"study.json"}`,"","tab");
+      homepage.createEl("button",{text:panel==="profiles"?"Open scheduling profiles":"Open source rules"}).onclick=()=>api.workspace.openLinkText(`${root}/${panel==="profiles"?"config/profiles.json":"config/sources.json"}`,"","tab");
       if(section==="sources"){
         const filters=homepage.createDiv({cls:"srs-card-filters"});
         const search=filters.createEl("input",{type:"search",value:sourceSearchQuery,placeholder:"Search source files or rules…",attr:{"aria-label":"Search source files or rules"}});
@@ -5265,7 +5281,7 @@ function maintenanceFileChoices(rules,io){
           if(!choices){
             const files=api.vault.getFiles().map(f=>({path:f.path,file:true,mtime:f.stat.mtime,size:f.stat.size}));
             const byPath=new Map(files.map(f=>[f.path,f]));
-            choices=maintenanceFileChoices(studyConfig.source_rules,{
+            choices=maintenanceFileChoices(configuration.source_rules,{
               files:()=>files,stat:path=>byPath.get(path)||(api.vault.getAbstractFileByPath(path)?{path,file:false}:null)
             });
           }return choices;
@@ -5290,7 +5306,7 @@ function maintenanceFileChoices(rules,io){
           const matches=text=>terms.every(term=>text.toLocaleLowerCase().includes(term));
           const files=terms.length?getChoices().filter(file=>matches(file.path+' '+file.rules.join(' '))):[];
           if(terms.length)results.createEl("p",{text:`${files.length} matching files`});
-          for(const [id,rule]of Object.entries(studyConfig.source_rules)){
+          for(const [id,rule]of Object.entries(configuration.source_rules)){
             if(terms.length&&!matches(id+' '+rule.sources.join(' '))&&!files.some(file=>file.rules.includes(id)))continue;
             const row=rulesList.createEl("details",{cls:"srs-source-rule"});
             const summary=row.createEl("summary");summary.createEl("span",{text:id});
@@ -5301,7 +5317,7 @@ function maintenanceFileChoices(rules,io){
             const fill=()=>{
               if(filled)return;filled=true;
               body.createEl("p",{text:rule.sources.join(", ")});body.createEl("p",{text:`Templates: ${rule.templates.join(", ")}`});
-              body.createEl("p",{text:`New cards use: ${studyConfig.profiles[rule.profile].name||rule.profile}`});
+              body.createEl("p",{text:`New cards use: ${configuration.profiles[rule.profile].name||rule.profile}`});
               const selected=selectedFiles();
               body.createEl("p",{text:`${selected.length} source files`,cls:"srs-muted"});fileRows(body,selected);
             };
@@ -5313,7 +5329,7 @@ function maintenanceFileChoices(rules,io){
       }
       homepage.createEl("p",{text:"Changes apply to future answers. Current memory states and due dates are preserved. Imported deck limits and daily counters remain in force."});
       const profileForms=[];
-      for(const [id,profile] of Object.entries(studyConfig.profiles)){
+      for(const [id,profile] of Object.entries(configuration.profiles)){
         const row=homepage.createEl("details",{cls:"srs-profile"});row.createEl("summary",{text:profile.name||id});
         row.createEl("p",{text:`Train on desktop from tools/: uv run python srs.py train --profile ${id} --apply`});
         const fields={};profileForms.push(row);
@@ -5327,7 +5343,7 @@ function maintenanceFileChoices(rules,io){
         row.createEl("button",{text:"Save profile",cls:"mod-cta"}).onclick=async()=>{
           if(busy)return;busy=true;
           try{
-            const replacement=JSON.parse(JSON.stringify(studyConfig)),next=replacement.profiles[id];
+            const replacement=JSON.parse(JSON.stringify(configuration)),next=replacement.profiles[id];
             next.name=fields.name.value.trim()||id;next.reviews_per_day=Number(fields.reviews_per_day.value);
             for(const key of ["desired_retention","new_cards_per_day"])next.settings[key]=Number(fields[key].value);
             for(const key of ["learning_steps","relearning_steps"])next.settings[key]=fields[key].value.trim()?fields[key].value.split(",").map(x=>Number(x.trim())):[];
@@ -5343,18 +5359,18 @@ function maintenanceFileChoices(rules,io){
       validateStudy(replacement);
       await withStoreLock(identity,async()=>{
         const latest=await runtimeConfiguration();
-        if(canonical(latest.study)!==studyKey)throw Error("Study configuration changed; discard changes, Refresh and retry");
-        let path=`${root}/study.json`,before=studyConfig,after=replacement;
-        if(studyParts){
-          const changed=[];
-          if(canonical(replacement.profiles)!==canonical(studyConfig.profiles)||replacement.default_profile!==studyConfig.default_profile)
-            changed.push({path:`${dataRoot}/profiles.json`,before:studyParts.profiles,after:{format_version:1,profiles:replacement.profiles,default_profile:replacement.default_profile}});
-          if(canonical(replacement.decks)!==canonical(studyConfig.decks))
-            changed.push({path:`${root}/config/decks.json`,before:studyParts.decks,after:{format_version:1,decks:replacement.decks}});
-          if(canonical(replacement.source_rules)!==canonical(studyConfig.source_rules)||canonical(replacement.profile_rules)!==canonical(studyConfig.profile_rules))throw Error("Edit source and assignment rules in config/");
-          if(!changed.length)return;if(changed.length!==1)throw Error("Save one configuration document at a time");
-          ({path,before,after}=changed[0]);
-        }
+        if(canonical(latest.study)!==configurationKey)throw Error("Configuration changed; discard changes, Refresh and retry");
+        const changed=[];
+        const profileDocs=splitProfiles(replacement.profiles,replacement.default_profile);
+        if(canonical(profileDocs.profiles)!==canonical(configFiles.profiles))
+          changed.push({path:`${root}/config/profiles.json`,before:configFiles.profiles,after:profileDocs.profiles});
+        if(canonical(profileDocs.weights)!==canonical(configFiles.weights))
+          changed.push({path:`${dataRoot}/weights.json`,before:configFiles.weights,after:profileDocs.weights});
+        if(canonical(replacement.decks)!==canonical(configuration.decks))
+          changed.push({path:`${root}/config/decks.json`,before:configFiles.decks,after:{format_version:1,decks:replacement.decks}});
+        if(canonical(replacement.source_rules)!==canonical(configuration.source_rules)||canonical(replacement.profile_rules)!==canonical(configuration.profile_rules))throw Error("Edit source and assignment rules in config/");
+        if(!changed.length)return;if(changed.length!==1)throw Error("Save one configuration document at a time");
+        const [{path,before,after}]=changed;
         const file=api.vault.getAbstractFileByPath(path);
         const update=text=>{if(canonical(JSON.parse(text))!==canonical(before))throw Error("Configuration changed; discard changes, Refresh and retry");return JSON.stringify(after,null,2)+"\n";};
         if(api.vault.process)await api.vault.process(file,update);
@@ -5363,14 +5379,14 @@ function maintenanceFileChoices(rules,io){
       });
     }
     function showDeckEditor(){
-      const previous=editingDeckId && studyConfig.decks[editingDeckId];
+      const previous=editingDeckId && configuration.decks[editingDeckId];
       homepage.createEl("h2",{text:previous?"Edit study deck":"New study deck"});
       homepage.createEl("p",{text:"A study deck selects existing cards. It does not create cards or change their schedules. Parent decks also include their children's selections."});
       const form=homepage.createDiv({cls:"srs-card-editor"});
       const name=form.createEl("label",{text:"Name"}).createEl("input",{type:"text",value:previous?.name||"",attr:{"aria-label":"Deck name"}});
       const parent=form.createEl("label",{text:"Parent deck"}).createEl("select",{attr:{"aria-label":"Parent deck"}});
       parent.createEl("option",{value:"",text:"None"});
-      for(const [id,deck] of Object.entries(studyConfig.decks))if(id!==editingDeckId)parent.createEl("option",{value:id,text:deck.name});parent.value=previous?.parent_id||"";
+      for(const [id,deck] of Object.entries(configuration.decks))if(id!==editingDeckId)parent.createEl("option",{value:id,text:deck.name});parent.value=previous?.parent_id||"";
       const mode=form.createEl("label",{text:"Select cards using"}).createEl("select",{attr:{"aria-label":"Deck filter mode"}});
       if(previous)mode.createEl("option",{value:"existing",text:"Keep existing filter"});mode.createEl("option",{value:"sources",text:"Source paths, templates and tags"});mode.value=previous?"existing":"sources";
       const inputs={};
@@ -5387,7 +5403,7 @@ function maintenanceFileChoices(rules,io){
         if(busy)return;busy=true;
         try{
           if(!name.value.trim())throw Error("Give the deck a name");
-          const replacement=JSON.parse(JSON.stringify(studyConfig)),id=editingDeckId||name.value.trim().toLocaleLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")||crypto.randomUUID();
+          const replacement=JSON.parse(JSON.stringify(configuration)),id=editingDeckId||name.value.trim().toLocaleLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")||crypto.randomUUID();
           if(!editingDeckId && replacement.decks[id])throw Error("A deck with that ID already exists; choose another name");
           const filter=mode.value==="existing"?previous.filter:Object.fromEntries(Object.entries(inputs).map(([key,field])=>[key,field.value.split(",").map(x=>x.trim()).filter(Boolean)]).filter(([,values])=>values.length));
           replacement.decks[id]={name:name.value.trim(),parent_id:parent.value||null,filter};
@@ -5492,7 +5508,7 @@ function maintenanceFileChoices(rules,io){
         context.createEl("button",{text:"Back to cards"}).onclick=()=>{onDemand=null;managing=true;guardedDraw();};
         context.createEl("button",{text:"End session"}).onclick=()=>{onDemand=null;reviewing=false;selectedDeck=null;guardedDraw();};
       }else{
-      context.createEl("h2",{text:studyConfig?.decks[selectedDeck]?.name||manifest.scheduling?.decks[selectedDeck]?.name||activeGroup||"All decks"});
+      context.createEl("h2",{text:configuration.decks[selectedDeck]?.name||activeGroup||"All decks"});
       context.createEl("button",{text:"Browse cards"}).onclick=()=>{managerDeck=selectedDeck||"";managerMetric="all";managerFilters=blankBrowserFilters();editedCardId=null;managing=true;guardedDraw();};
       }
 
@@ -5567,7 +5583,7 @@ function maintenanceFileChoices(rules,io){
           const next=adapter.nextState({card,state:value.state,manifest,now,rating});
           const schedulerConfigId=await saveSchedulerConfig(store,`${dataRoot}/scheduler-configs`,adapter);
           const event=answerEvent({card,value,next,rating,now,started,early,schedulerConfigId,deviceId,manifest,
-            profileId:studyConfig?studyProfileId(card,studyConfig,manifest):undefined});
+            profileId:studyProfileId(card,configuration,manifest)});
           validateEvent(event,manifest.import_id);
           const logPath=await appendReview(store,`${dataRoot}/reviews`,event);
           undoStack.push({event,path:logPath,deck:selectedDeck,group:activeGroup,priorLatest,previousState,onDemand:session});
@@ -5590,17 +5606,17 @@ function maintenanceFileChoices(rules,io){
       if(freshManifest.revision!==baseManifest.revision){invalidateScanProgress();await loadCatalog(freshManifest);resolvedCards=null;contentCache.clear();metadataCache.clear();resetQueues();}
       const loaded=await cachedConfiguration();
       if(runtimeLoaded!==loaded||runtimeBase!==baseManifest){
-        studyConfig=loaded.study;studyParts=loaded.parts;studyKey=canonical(studyConfig);
-        manifest=studyConfig?studyRuntimeManifest(baseManifest,studyConfig):baseManifest;
-        config=loaded.templates;const nextConfigKey=canonical({templates:config,study:studyConfig});
+        configuration=loaded.study;configFiles=loaded.parts;configurationKey=canonical(configuration);
+        manifest=studyRuntimeManifest(baseManifest,configuration);
+        config=loaded.templates;const nextConfigKey=canonical({templates:config,study:configuration});
         if(configKey!==nextConfigKey){scanSignature=undefined;contentCache.clear();metadataCache.clear();resolvedCards=null;resetQueues();operation++;}
         configKey=nextConfigKey;runtimeLoaded=loaded;runtimeBase=baseManifest;
       }
       catalogDirty=false;
-      if(selectedDeck&&!(studyConfig?.decks[selectedDeck]||(!studyConfig&&manifest.scheduling?.decks[selectedDeck]))){selectedDeck=null;reviewing=false;}
+      if(selectedDeck&&!configuration.decks[selectedDeck]){selectedDeck=null;reviewing=false;}
       savePosition();
       const nextHydrationKey=baseManifest.revision+":"+configKey;
-      if(hydrationKey!==nextHydrationKey){cards=baseManifest.note_partition_count===undefined?rawCards:hydrateCatalog(rawCards,noteBindings,studyConfig);hydrationKey=nextHydrationKey;}
+      if(hydrationKey!==nextHydrationKey){cards=baseManifest.note_partition_count===undefined?rawCards:hydrateCatalog(rawCards,noteBindings,configuration);hydrationKey=nextHydrationKey;}
       const today=dayNumber(Date.now(),manifest.timing);
       if(!snapshotCache||indexDirty||snapshotCache.today!==today){
         await measure("Review index",()=>withStoreLock(identity,async()=>{
@@ -5620,7 +5636,7 @@ function maintenanceFileChoices(rules,io){
           if(scanProgress.results.get(card.id))card={...card,content_error:scanProgress.results.get(card.id),validation:"error"};
           if(contentCache.has(card.id))card={...card,...contentCache.get(card.id)};
           const value={...card,card_settings:snapshot.settings.get(card.id)||{}};
-          if(studyConfig){if(!profileCache.has(card.id)){try{studyProfileId(value,studyConfig,manifest);profileCache.set(card.id,null);}catch(e){profileCache.set(card.id,e.message);}}if(profileCache.get(card.id))value.content_error=profileCache.get(card.id);}
+          if(configuration){if(!profileCache.has(card.id)){try{studyProfileId(value,configuration,manifest);profileCache.set(card.id,null);}catch(e){profileCache.set(card.id,e.message);}}if(profileCache.get(card.id))value.content_error=profileCache.get(card.id);}
           runtimePositions.set(card.id,i);if(value.content_error)knownErrors.set(card.id,value);return value;
         }));
         runtimeSources=sources;runtimeSnapshot=snapshot;schedulingIndex=null;
@@ -5632,10 +5648,10 @@ function maintenanceFileChoices(rules,io){
         }
         statesSnapshot=snapshot;statesRevision=baseManifest.revision;
       }
-      if(manifest.scheduling&&studyConfig&&!membershipCache.size)membershipCache=await measure("Deck membership",()=>studyMemberships(available,studyConfig,manifest));
+      if(manifest.scheduling&&configuration&&!membershipCache.size)membershipCache=await measure("Deck membership",()=>studyMemberships(available,configuration,manifest));
       const clockNow=Date.now();
       if(schedulingIndex&&!schedulingIndex.advance(clockNow))schedulingIndex=null;
-      if(manifest.scheduling&&!schedulingIndex){counters.schedulingBuilds++;schedulingIndex=await measure("Scheduling index",()=>new SchedulingIndex(available,states,manifest,snapshot.activity,clockNow,studyConfig?membershipCache:null));for(const id of skipped)schedulingIndex.bury(id);}
+      if(manifest.scheduling&&!schedulingIndex){counters.schedulingBuilds++;schedulingIndex=await measure("Scheduling index",()=>new SchedulingIndex(available,states,manifest,snapshot.activity,clockNow,configuration?membershipCache:null));for(const id of skipped)schedulingIndex.bury(id);}
       nextWake=schedulingIndex?.nextWake??Infinity;
       timeKey=String(schedulingIndex?.today??today);
       return {snapshot,available};
@@ -5647,7 +5663,7 @@ function maintenanceFileChoices(rules,io){
       sessionCache.save(identity,readyEpoch,{runtimeDirty,catalogDirty,dirty:[...dirty],sourceFiles:cache,
         baseManifest,rawCards,noteBindings,cards,knownCardIds,
         runtimeCache,snapshotCache,hydrationKey,statesSnapshot,statesRevision,states,
-        runtimeLoaded,runtimeBase,studyConfig,studyParts,studyKey,manifest,config,configKey,
+        runtimeLoaded,runtimeBase,configuration,configFiles,configurationKey,manifest,config,configKey,
         resolvedCards,resolvedConfig,resolvedGeneration,sourceGeneration,
         runtimeCards,runtimeSources,runtimeSnapshot,runtimePositions,knownErrors,
         membershipCache,profileCache,schedulingIndex,contentCache,metadataCache,scanSignature});
@@ -5655,7 +5671,7 @@ function maintenanceFileChoices(rules,io){
     function restoreRuntime({value:saved,changes}){
       ({baseManifest,rawCards,noteBindings,cards,knownCardIds,
         runtimeCache,snapshotCache,hydrationKey,statesSnapshot,statesRevision,states,
-        runtimeLoaded,runtimeBase,studyConfig,studyParts,studyKey,manifest,config,configKey,
+        runtimeLoaded,runtimeBase,configuration,configFiles,configurationKey,manifest,config,configKey,
         resolvedCards,resolvedConfig,resolvedGeneration,sourceGeneration,
         runtimeCards,runtimeSources,runtimeSnapshot,runtimePositions,knownErrors,
         membershipCache,profileCache,schedulingIndex,contentCache,metadataCache,scanSignature}=saved);

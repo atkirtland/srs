@@ -7,7 +7,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"lib"))
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"tools/tests"))
 import bootstrap
 import test_study as ongoing_fixtures
-from srs_tools import study
+from srs_tools import study, layout
 
 class BootstrapTests(unittest.TestCase):
     setUp=ongoing_fixtures.StudyTests.setUp
@@ -29,7 +29,7 @@ class BootstrapTests(unittest.TestCase):
         study.write(directory/'cards.json',{**self.templates,'rules':{}})
         with patch.dict(bootstrap.sources.EXPORTS, {'words':bootstrap.sources.Export('words.csv','Basic',())}):
             result=bootstrap.initialize(self.data,directory,directory)
-        self.assertEqual(study.read(self.data/'profiles.json')['profiles'],result['profiles'])
+        self.assertEqual(layout.join_profiles(study.read(directory/'profiles.json'),study.read(self.data/'weights.json')),result['profiles'])
         self.assertEqual(study.read(directory/'sources.json')['rules']['words']['sources'],['words.csv'])
         self.assertIn('note_partition_count',study.read(self.data/'manifest.json'))
         self.assertFalse(self.study.exists())
@@ -42,9 +42,10 @@ class BootstrapTests(unittest.TestCase):
         study.write(directory/'cards.json',{'format_version':1,'groups':{},'rules':{}})
         study.write(directory/'profile-rules.json',{'format_version':1,'rules':[]})
         bootstrap.ensure_profiles(self.data,directory)
-        target=self.data/'profiles.json'
-        self.assertEqual(study.read(target)['profiles']['preset-1']['settings']['weights'],ongoing_fixtures.WEIGHTS)
-        original=target.read_bytes()
+        target,weights=directory/'profiles.json',self.data/'weights.json'
+        self.assertEqual(study.read(weights)['profiles']['preset-1']['weights'],ongoing_fixtures.WEIGHTS)
+        self.assertNotIn('weights',study.read(target)['profiles']['preset-1']['settings'])
+        original=target.read_bytes(),weights.read_bytes()
         bootstrap.ensure_profiles(self.data,directory)
-        self.assertEqual(target.read_bytes(),original)
+        self.assertEqual((target.read_bytes(),weights.read_bytes()),original)
 

@@ -3,13 +3,13 @@
     async function cachedConfiguration(){if(!runtimeCache||runtimeDirty){runtimeCache=await measure("Configuration",runtimeConfiguration);runtimeDirty=false;}return runtimeCache;}
     async function runtimeConfiguration(){
       if(await store.read(`${dataRoot}/catalog.pending.json`)!==null)throw Error("Catalog update in progress; reopen this view to recover it.");
-      if(await store.read(`${root}/config/sources.json`)!==null){
-        const parts={};
-        await Promise.all(Object.entries({sources:"config/sources.json",cards:"config/cards.json",decks:"config/decks.json",assignments:"config/profile-rules.json",profiles:"data/profiles.json"}).map(async([key,path])=>{parts[key]=await json(`${root}/${path}`);}));
-        return {study:composeStudyDocuments(parts),templates:parts.cards,parts};
-      }
-      const text=await store.read(`${root}/study.json`);
-      return {study:text===null?null:validateStudy(JSON.parse(text)),templates:await json(`${root}/config.json`),parts:null};
+      if(await store.read(`${root}/config/sources.json`)===null)
+        throw Error(`Missing SRS configuration in ${root}/config/. Create it once from migration/: uv run python migrate.py init-study`);
+      if(await store.read(`${root}/config/profiles.json`)===null&&await store.read(`${dataRoot}/profiles.json`)!==null)
+        throw Error("Scheduling profiles are still in data/profiles.json. Split them once from tools/: uv run python srs.py split-profiles");
+      const parts={};
+      await Promise.all(Object.entries(CONFIGURATION_FILES).map(async([key,path])=>{parts[key]=await json(`${root}/${path}`);}));
+      return {study:composeStudyDocuments(parts),templates:parts.cards,parts};
     }
     async function noteAt(file) {
       let stored=cache.get(file.path);
@@ -107,9 +107,9 @@
       const generation=sourceGeneration;
 
       const result=[];
-      const filters=metadataFilters(studyConfig);
+      const filters=metadataFilters(configuration);
       const prepared=configuredCards(cards,config).map(configured=>{
-        const rule=studyConfig?.source_rules[configured.group];
+        const rule=configuration.source_rules[configured.group];
         const card=rule && configured.source ? {...configured,source:{...configured.source,fields:rule.fields,prepare:rule.prepare||null}}:configured;
         return {card,needsMetadata:!card.retired&&filters.some(filter=>studyFilterNeedsMetadata(card,filter,manifest))};
       });

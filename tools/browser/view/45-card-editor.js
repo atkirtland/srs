@@ -37,22 +37,19 @@
       const originalSuspended=cardSuspended(card,states.get(card.id));suspended.checked=originalSuspended;
       const tagLabel=editor.createEl("label",{text:"Card tags (comma-separated)"});
       const tags=tagLabel.createEl("input",{type:"text",value:(card.card_settings?.tags||[]).join(", ")});
-      let profileSelect;
-      if(studyConfig){
-        const profileLabel=editor.createEl("label",{text:"Scheduling profile"});
-        profileSelect=profileLabel.createEl("select",{attr:{"aria-label":"Card scheduling profile"}});
-        profileSelect.createEl("option",{value:"",text:`Automatic (${studyConfig.profiles[studyProfileId({...card,card_settings:{...card.card_settings,profile:null}},studyConfig,manifest)].name})`});
-        for(const [id,p] of Object.entries(studyConfig.profiles))profileSelect.createEl("option",{value:id,text:p.name||id});
-        profileSelect.value=card.card_settings?.profile||"";
-      }
+      const profileLabel=editor.createEl("label",{text:"Scheduling profile"});
+      const profileSelect=profileLabel.createEl("select",{attr:{"aria-label":"Card scheduling profile"}});
+      profileSelect.createEl("option",{value:"",text:`Automatic (${configuration.profiles[studyProfileId({...card,card_settings:{...card.card_settings,profile:null}},configuration,manifest)].name})`});
+      for(const [id,p] of Object.entries(configuration.profiles))profileSelect.createEl("option",{value:id,text:p.name||id});
+      profileSelect.value=card.card_settings?.profile||"";
       const changed=editor.createDiv({cls:"srs-muted",attr:{role:"status"}});
       suspended.onchange=tags.oninput=()=>{managerDirty=true;changed.textContent="Unsaved changes";};
-      if(profileSelect)profileSelect.onchange=()=>{managerDirty=true;changed.textContent="Unsaved changes";};
+      profileSelect.onchange=()=>{managerDirty=true;changed.textContent="Unsaved changes";};
       const buttons=editor.createDiv();
       buttons.createEl("button",{text:"Save card settings",cls:"mod-cta"}).onclick=()=>{
-        return saveCardSettings(card,cardSettingsChanges(card,{suspended:suspended.checked,originalSuspended,tagsText:tags.value,profile:profileSelect?.value}));
+        return saveCardSettings(card,cardSettingsChanges(card,{suspended:suspended.checked,originalSuspended,tagsText:tags.value,profile:profileSelect.value}));
       };
-      buttons.createEl("button",{text:"Use imported defaults"}).onclick=()=>saveCardSettings(card,{suspended:null,tags:null,...(studyConfig?{profile:null}:{})});
+      buttons.createEl("button",{text:"Use imported defaults"}).onclick=()=>saveCardSettings(card,{suspended:null,tags:null,profile:null});
       buttons.createEl("button",{text:"Close settings"}).onclick=close;
       return refreshStats;
     }

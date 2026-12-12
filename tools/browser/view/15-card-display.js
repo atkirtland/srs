@@ -17,7 +17,7 @@
     }
     function contentProblems(available) {
       return [...knownErrors.values()].filter(c=>c.content_error && (!activeGroup || c.group===activeGroup) &&
-        (!selectedDeck || (studyConfig ? deckMatches(c,selectedDeck) : legacyDeckContains(manifest.scheduling.decks,c.deck_id,selectedDeck))));
+        (!selectedDeck || deckMatches(c,selectedDeck)));
     }
     function showErrors(available) {
       const count=schedulingIndex?.counts(selectedDeck,activeGroup).errors??contentProblems(available).length;

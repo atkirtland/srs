@@ -20,7 +20,7 @@ and `kind` inside each record.
 ```text
 data/
   manifest.json
-  profiles.json
+  weights.json
   scheduler-configs/
     <sha256>.json
   imports/<revision>/
@@ -48,7 +48,8 @@ available through these schema references:
 | File or record | Schema reference |
 | --- | --- |
 | `data/manifest.json` | `schemas/data.schema.json#/$defs/Manifest` |
-| `data/profiles.json` | `schemas/data.schema.json#/$defs/Profiles` |
+| `data/weights.json` | `schemas/data.schema.json#/$defs/Weights` |
+| `config/profiles.json` | `schemas/config.schema.json#/$defs/Profiles` |
 | `notes-*.json` | `schemas/data.schema.json#/$defs/NotePartition` |
 | `cards-*.json` | `schemas/data.schema.json#/$defs/CardPartition` |
 | `scheduler-configs/<sha256>.json` | `schemas/data.schema.json#/$defs/SchedulerConfig` |
@@ -378,7 +379,7 @@ Files are immutable and retained across configuration changes and reimports.
 Missing/corrupt files produce a diagnostic; the writer never overwrites them.
 Sync this directory alongside monthly logs. Old configurations support auditing
 past answers; future answers continue to use current settings with the saved
-card state. `data/profiles.json` supplies current scheduler settings. The manifest
+card state. `config/profiles.json` and `data/weights.json` supply current scheduler settings. The manifest
 retains frozen imported timing, hierarchy, baseline counters and deck overrides.
 
 ### Card settings change: `card_settings`
@@ -400,7 +401,7 @@ and imported scheduling baselines:
 ```
 
 Only changed fields are written. Optional `profile` is a scheduling-profile ID
-from `data/profiles.json`; null restores automatic profile assignment. `suspended` is a
+from `config/profiles.json`; null restores automatic profile assignment. `suspended` is a
 boolean and `tags` is a list of
 unique, nonempty strings. A null value removes an override; the index retains
 its timestamp so an older edit cannot resurrect it. Omitted fields stay unchanged.
@@ -462,14 +463,17 @@ The editable documents (all `format_version: 1`) are:
 | `config/cards.json` | `groups`, `rules` | Template definitions and per-source-rule selected templates and scheduling profile. |
 | `config/decks.json` | `decks` | Named study filters and parents. |
 | `config/profile-rules.json` | `rules` | Ordered filter-based profile assignments. |
-| `data/profiles.json` | `profiles`, `default_profile` | Active scheduling settings and default profile ID. |
+| `config/profiles.json` | `profiles`, `default_profile` | Scheduling settings you choose (retention, steps, limits) and the default profile ID. |
+| `data/weights.json` | `profiles` | Generated FSRS `weights` and `parameter_policy` per profile, from the Anki import or training. Loaders join them into each profile's `settings`. |
 
 See [schemas/config.schema.json](schemas/config.schema.json) for the four rule
 files and [schemas/data.schema.json](schemas/data.schema.json) for profiles and
 generated metadata. [schemas/study.schema.json](schemas/study.schema.json)
 describes the old combined/runtime representation, not a required stored file.
 
-Legacy `study.json`/`config.json` representations remain readable; there is no
+The reviewer requires these files and reports a missing `config/sources.json` as an
+error; it no longer reads the legacy `study.json`/`config.json` representations.
+The Python tools still accept them (`--study path/to/study.json`); there is no
 `upgrade-layout` CLI command. The [architecture reference](ARCHITECTURE.md#configuration-and-storage-locations)
 documents filters, profile precedence, and daily budgets.
 
@@ -492,8 +496,8 @@ time. Its immutable `scheduler_config_id` still records the actual interval
 parameters, independent of subsequent profile edits. The trainer reads all
 monthly logs, deduplicates IDs, selects the winning answer ancestry and excludes
 manual/rescheduling observations. It groups histories by the current profile
-assignment, including card-specific overrides. It can update `data/profiles.json` but
-never rewrites answers, card states, imported baselines, or scheduler archives.
+assignment, including card-specific overrides. It can update `data/weights.json` but
+never rewrites configuration, answers, card states, imported baselines, or scheduler archives.
 Training keeps same-day reviews as history inputs, but excludes zero-gap
 prediction targets from fitting and evaluation. `same_day_targets_excluded`
 counts formerly eligible zero-gap endpoints after a long-term review; the

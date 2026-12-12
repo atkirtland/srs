@@ -22,7 +22,8 @@ class JavascriptParityTests(unittest.TestCase):
         layout.upgrade(fixture.root)
         initial=layout.read(fixture.data/'manifest.json')
         files={f'srs/config/{name}':json.dumps(doc) for name,doc in layout.documents(config,fixture.templates).items()}
-        files['srs/data/profiles.json']=(fixture.data/'profiles.json').read_text()
+        files['srs/config/profiles.json']=(fixture.root/'config/profiles.json').read_text()
+        files['srs/data/weights.json']=(fixture.data/'weights.json').read_text()
         files['srs/data/manifest.json']=json.dumps(initial)
         from srs_tools import store
         for path in store.partition_paths(initial)+store.note_paths(initial):files['srs/data/'+path]=(fixture.data/path).read_text()

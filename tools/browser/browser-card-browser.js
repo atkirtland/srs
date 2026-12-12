@@ -10,8 +10,7 @@ function blankBrowserFilters(){
 // Tags. A picked tag also matches its children (#a picks #a/b and a::b), ignoring case.
 function normalizeTag(tag){return String(tag).replace(/^#/,"").replaceAll("::","/").toLocaleLowerCase();}
 function tagMatches(tags,pick){const p=normalizeTag(pick);return tags.some(tag=>{const t=normalizeTag(tag);return t===p||t.startsWith(p+"/");});}
-// Frontmatter `tags` may be a list or a space- or comma-separated string.
-function frontmatterTagList(tags){return (Array.isArray(tags)?tags:String(tags||"").split(/[\s,]+/)).map(String).filter(Boolean);}
+// A card's tags: its source's (see sourceTagList) plus any set on the card.
 function browserCardTags(sourceTags,card){return [...new Set([...sourceTags,...(card.card_settings?.tags||[])].map(tag=>String(tag).replace(/^#/,"")))];}
 
 // The values each text field searches. `text` (Any field) covers all of them and more.

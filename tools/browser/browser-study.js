@@ -62,13 +62,35 @@ async function readCatalogPartitions(paths,read){
   }));
   return results.flat();
 }
+// Profile settings the tool generates rather than the user chooses: FSRS weights and
+// where they came from. They live in data/weights.json, the rest in config/profiles.json.
+const TRAINED_SETTINGS=["weights","parameter_field","parameter_policy","source_anki_version"];
+// Runtime profiles back into the two documents (srs_tools/layout.py split_profiles).
+function splitProfiles(profiles,default_profile){
+  const chosen={},trained={};
+  for(const [id,profile] of Object.entries(profiles)){
+    const settings=profile.settings||{};
+    chosen[id]={...profile,settings:Object.fromEntries(Object.entries(settings).filter(([k])=>!TRAINED_SETTINGS.includes(k)))};
+    trained[id]=Object.fromEntries(TRAINED_SETTINGS.filter(k=>k in settings).map(k=>[k,settings[k]]));
+  }
+  return {profiles:{format_version:1,profiles:chosen,default_profile},weights:{format_version:1,profiles:trained}};
+}
+// Each configured profile's settings plus its trained weights.
+function joinProfiles(profilesDoc,weightsDoc){
+  const missing=Object.keys(profilesDoc.profiles).find(id=>!Object.hasOwn(weightsDoc.profiles,id));
+  if(missing)throw Error(`No FSRS weights for profile ${missing} in data/weights.json`);
+  return Object.fromEntries(Object.entries(profilesDoc.profiles).map(([id,p])=>[id,{...p,settings:{...p.settings,...weightsDoc.profiles[id]}}]));
+}
+// Where each configuration document is stored, relative to the SRS folder.
+const CONFIGURATION_FILES={sources:"config/sources.json",cards:"config/cards.json",decks:"config/decks.json",
+  assignments:"config/profile-rules.json",profiles:"config/profiles.json",weights:"data/weights.json"};
 // Editable study configuration is independent of imported scheduling baselines.
 function composeStudyDocuments(parts) {
   for(const doc of Object.values(parts))if(doc?.format_version!==1)throw Error("Unsupported configuration layout");
   const source_rules={};
   for(const [id,rule] of Object.entries(parts.sources.rules))source_rules[id]={...rule,
     fields:rule.fields.map(f=>{const {name,...rest}=f;return name===undefined?rest:{...rest,anki:name};}),...parts.cards.rules[id]};
-  return validateStudy({format_version:1,profiles:parts.profiles.profiles,default_profile:parts.profiles.default_profile,
+  return validateStudy({format_version:1,profiles:joinProfiles(parts.profiles,parts.weights),default_profile:parts.profiles.default_profile,
     source_rules,decks:parts.decks.decks,profile_rules:parts.assignments.rules});
 }
 function hydrateCatalog(cards,notes,study) {

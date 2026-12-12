@@ -13,6 +13,9 @@
     },
     {
       "$ref": "#/$defs/ProfileRules"
+    },
+    {
+      "$ref": "#/$defs/Profiles"
     }
   ],
   "$defs": {
@@ -248,6 +251,87 @@
         }
       },
       "additionalProperties": false
+    },
+    "Profiles": {
+      "description": "Scheduling profiles you choose. FSRS weights are generated and live in data/weights.json (data.schema.json#/$defs/Weights).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format_version",
+        "profiles",
+        "default_profile"
+      ],
+      "properties": {
+        "format_version": {
+          "const": 1
+        },
+        "default_profile": {
+          "type": "string"
+        },
+        "profiles": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "name",
+              "settings",
+              "reviews_per_day"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "imported_preset": {
+                "type": "string"
+              },
+              "reviews_per_day": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "settings": {
+                "allOf": [
+                  {
+                    "$ref": "data.schema.json#/$defs/SchedulerOptions"
+                  },
+                  {
+                    "required": [
+                      "learning_steps",
+                      "relearning_steps"
+                    ]
+                  },
+                  {
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "weights"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "parameter_field"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "parameter_policy"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "source_anki_version"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

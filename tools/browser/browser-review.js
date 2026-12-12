@@ -51,7 +51,7 @@ function changedPathEffects(path,root,dataRoot){
   if(path.startsWith(`${dataRoot}/reviews/`))return {reviews:true,catalog:false,config:false};
   return {reviews:false,
     catalog:path===`${dataRoot}/manifest.json`||path===`${dataRoot}/catalog.pending.json`||path.startsWith(`${dataRoot}/cards/`)||path.startsWith(`${dataRoot}/notes/`),
-    config:path.startsWith(`${root}/config/`)||[`${root}/config.json`,`${root}/study.json`,`${dataRoot}/profiles.json`].includes(path)};
+    config:path.startsWith(`${root}/config/`)||path===`${dataRoot}/weights.json`};
 }
 
 // Whether a card's content is read from `path`: its source note, a candidate note or

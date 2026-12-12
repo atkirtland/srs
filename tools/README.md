@@ -12,7 +12,7 @@ uv run python srs.py train --profile preset-1 --apply --output ../training.json
 uv run python srs.py audit-decks
 ```
 
-Choose a profile ID from **Profiles** or `../data/profiles.json`. Training previews
+Choose a profile ID from **Profiles** or `../config/profiles.json`. Training previews
 by default; `--apply` updates future answers without changing saved schedules or
 history. `audit-decks` reports cards matching a parent but none of its children;
 exit codes are 0 for clear, 1 for gaps, and 2 for failure.

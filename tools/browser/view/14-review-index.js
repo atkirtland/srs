@@ -10,13 +10,13 @@
     async function applyCardSettings(events) {
       if(!events.length)return true;
       if(events.some(event=>Object.hasOwn(event.changes,"profile")))return false;
-      const profileOf=card=>{try{return studyProfileId(card,studyConfig,manifest);}catch(e){return `error:${e.message}`;}};
-      const decksOf=card=>[...studyMemberships([card],studyConfig,manifest)].filter(([,ids])=>ids.has(card.id)).map(([id])=>id).join("\n");
+      const profileOf=card=>{try{return studyProfileId(card,configuration,manifest);}catch(e){return `error:${e.message}`;}};
+      const decksOf=card=>[...studyMemberships([card],configuration,manifest)].filter(([,ids])=>ids.has(card.id)).map(([id])=>id).join("\n");
       const updates=[];
       for(const id of new Set(events.map(event=>event.card_id))){
         const settings=await index.cardSettingsFor(id),position=runtimePositions.get(id),card=runtimeCards?.[position];
         const next=card&&{...card,card_settings:settings};
-        if(next&&studyConfig&&(decksOf(card)!==decksOf(next)||profileOf(card)!==profileOf(next)))return false;
+        if(next&&(decksOf(card)!==decksOf(next)||profileOf(card)!==profileOf(next)))return false;
         updates.push({id,settings,position,next});
       }
       for(const {id,settings,position,next} of updates){

@@ -15,6 +15,9 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     train = commands.add_parser('train', help='train standalone FSRS using the unified review logs')
     audit = commands.add_parser('audit-decks', help='flag parent matches outside all child decks (read-only)')
+    split = commands.add_parser('split-profiles', help='one-time move of data/profiles.json to config/profiles.json and data/weights.json')
+    split.add_argument('--data', type=Path, default=REVIEWER / 'data')
+    split.add_argument('--config', type=Path, default=REVIEWER / 'config', help='configuration directory')
     for command in (train, audit):
         command.add_argument('--data', type=Path, default=REVIEWER / 'data')
         command.add_argument('--study', type=Path, help='legacy study.json or configuration directory (default: --config)')
@@ -27,6 +30,10 @@ def main(argv=None):
     train.add_argument('--epochs', type=int, default=5)
     args = parser.parse_args(argv)
     try:
+        if args.command == 'split-profiles':
+            from .layout import split_profile_file
+            print(json.dumps(split_profile_file(args.config, args.data), indent=2))
+            return 0
         if args.command == 'audit-decks':
             from .audit import audit_decks
             result = audit_decks(args.vault.resolve(), args.data, args.study or args.config)

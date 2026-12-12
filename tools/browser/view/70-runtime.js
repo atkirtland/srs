@@ -7,17 +7,17 @@
       if(freshManifest.revision!==baseManifest.revision){invalidateScanProgress();await loadCatalog(freshManifest);resolvedCards=null;contentCache.clear();metadataCache.clear();resetQueues();}
       const loaded=await cachedConfiguration();
       if(runtimeLoaded!==loaded||runtimeBase!==baseManifest){
-        studyConfig=loaded.study;studyParts=loaded.parts;studyKey=canonical(studyConfig);
-        manifest=studyConfig?studyRuntimeManifest(baseManifest,studyConfig):baseManifest;
-        config=loaded.templates;const nextConfigKey=canonical({templates:config,study:studyConfig});
+        configuration=loaded.study;configFiles=loaded.parts;configurationKey=canonical(configuration);
+        manifest=studyRuntimeManifest(baseManifest,configuration);
+        config=loaded.templates;const nextConfigKey=canonical({templates:config,study:configuration});
         if(configKey!==nextConfigKey){scanSignature=undefined;contentCache.clear();metadataCache.clear();resolvedCards=null;resetQueues();operation++;}
         configKey=nextConfigKey;runtimeLoaded=loaded;runtimeBase=baseManifest;
       }
       catalogDirty=false;
-      if(selectedDeck&&!(studyConfig?.decks[selectedDeck]||(!studyConfig&&manifest.scheduling?.decks[selectedDeck]))){selectedDeck=null;reviewing=false;}
+      if(selectedDeck&&!configuration.decks[selectedDeck]){selectedDeck=null;reviewing=false;}
       savePosition();
       const nextHydrationKey=baseManifest.revision+":"+configKey;
-      if(hydrationKey!==nextHydrationKey){cards=baseManifest.note_partition_count===undefined?rawCards:hydrateCatalog(rawCards,noteBindings,studyConfig);hydrationKey=nextHydrationKey;}
+      if(hydrationKey!==nextHydrationKey){cards=baseManifest.note_partition_count===undefined?rawCards:hydrateCatalog(rawCards,noteBindings,configuration);hydrationKey=nextHydrationKey;}
       const today=dayNumber(Date.now(),manifest.timing);
       if(!snapshotCache||indexDirty||snapshotCache.today!==today){
         await measure("Review index",()=>withStoreLock(identity,async()=>{
@@ -37,7 +37,7 @@
           if(scanProgress.results.get(card.id))card={...card,content_error:scanProgress.results.get(card.id),validation:"error"};
           if(contentCache.has(card.id))card={...card,...contentCache.get(card.id)};
           const value={...card,card_settings:snapshot.settings.get(card.id)||{}};
-          if(studyConfig){if(!profileCache.has(card.id)){try{studyProfileId(value,studyConfig,manifest);profileCache.set(card.id,null);}catch(e){profileCache.set(card.id,e.message);}}if(profileCache.get(card.id))value.content_error=profileCache.get(card.id);}
+          if(configuration){if(!profileCache.has(card.id)){try{studyProfileId(value,configuration,manifest);profileCache.set(card.id,null);}catch(e){profileCache.set(card.id,e.message);}}if(profileCache.get(card.id))value.content_error=profileCache.get(card.id);}
           runtimePositions.set(card.id,i);if(value.content_error)knownErrors.set(card.id,value);return value;
         }));
         runtimeSources=sources;runtimeSnapshot=snapshot;schedulingIndex=null;
@@ -49,10 +49,10 @@
         }
         statesSnapshot=snapshot;statesRevision=baseManifest.revision;
       }
-      if(manifest.scheduling&&studyConfig&&!membershipCache.size)membershipCache=await measure("Deck membership",()=>studyMemberships(available,studyConfig,manifest));
+      if(manifest.scheduling&&configuration&&!membershipCache.size)membershipCache=await measure("Deck membership",()=>studyMemberships(available,configuration,manifest));
       const clockNow=Date.now();
       if(schedulingIndex&&!schedulingIndex.advance(clockNow))schedulingIndex=null;
-      if(manifest.scheduling&&!schedulingIndex){counters.schedulingBuilds++;schedulingIndex=await measure("Scheduling index",()=>new SchedulingIndex(available,states,manifest,snapshot.activity,clockNow,studyConfig?membershipCache:null));for(const id of skipped)schedulingIndex.bury(id);}
+      if(manifest.scheduling&&!schedulingIndex){counters.schedulingBuilds++;schedulingIndex=await measure("Scheduling index",()=>new SchedulingIndex(available,states,manifest,snapshot.activity,clockNow,configuration?membershipCache:null));for(const id of skipped)schedulingIndex.bury(id);}
       nextWake=schedulingIndex?.nextWake??Infinity;
       timeKey=String(schedulingIndex?.today??today);
       return {snapshot,available};
@@ -64,7 +64,7 @@
       sessionCache.save(identity,readyEpoch,{runtimeDirty,catalogDirty,dirty:[...dirty],sourceFiles:cache,
         baseManifest,rawCards,noteBindings,cards,knownCardIds,
         runtimeCache,snapshotCache,hydrationKey,statesSnapshot,statesRevision,states,
-        runtimeLoaded,runtimeBase,studyConfig,studyParts,studyKey,manifest,config,configKey,
+        runtimeLoaded,runtimeBase,configuration,configFiles,configurationKey,manifest,config,configKey,
         resolvedCards,resolvedConfig,resolvedGeneration,sourceGeneration,
         runtimeCards,runtimeSources,runtimeSnapshot,runtimePositions,knownErrors,
         membershipCache,profileCache,schedulingIndex,contentCache,metadataCache,scanSignature});
@@ -72,7 +72,7 @@
     function restoreRuntime({value:saved,changes}){
       ({baseManifest,rawCards,noteBindings,cards,knownCardIds,
         runtimeCache,snapshotCache,hydrationKey,statesSnapshot,statesRevision,states,
-        runtimeLoaded,runtimeBase,studyConfig,studyParts,studyKey,manifest,config,configKey,
+        runtimeLoaded,runtimeBase,configuration,configFiles,configurationKey,manifest,config,configKey,
         resolvedCards,resolvedConfig,resolvedGeneration,sourceGeneration,
         runtimeCards,runtimeSources,runtimeSnapshot,runtimePositions,knownErrors,
         membershipCache,profileCache,schedulingIndex,contentCache,metadataCache,scanSignature}=saved);
