@@ -3237,18 +3237,6 @@ function validateStudyFilter(query) {
     for(const value of Object.values(query.properties))if(value && typeof value==="object" && !Array.isArray(value) && (Object.keys(value).join()!=="exists"||typeof value.exists!=="boolean"))throw Error("Unknown property filter operator");
   }
 }
-// Card browser search. Each text field matches its own value: every word must appear,
-// case-insensitively. A picked tag also matches its children (#a picks #a/b and a::b).
-function normalizeTag(tag){return String(tag).replace(/^#/,"").replaceAll("::","/").toLocaleLowerCase();}
-function tagMatches(tags,pick){const p=normalizeTag(pick);return tags.some(tag=>{const t=normalizeTag(tag);return t===p||t.startsWith(p+"/");});}
-function browserFilterMatches(fields,filter){
-  const words=(value,query)=>{const v=String(value||"").toLocaleLowerCase();return query.toLocaleLowerCase().split(/\s+/).filter(Boolean).every(w=>v.includes(w));};
-  for(const key of ["text","front","back","path","id"])if(filter[key]?.trim()&&!words(fields[key],filter[key]))return false;
-  const picks=filter.tags||[],include=picks.filter(p=>!p.exclude).map(p=>p.tag);
-  if(picks.some(p=>p.exclude&&tagMatches(fields.tags,p.tag)))return false;
-  if(include.length&&!(filter.tagMode==="any"?include.some(t=>tagMatches(fields.tags,t)):include.every(t=>tagMatches(fields.tags,t))))return false;
-  return true;
-}
 function matchesStudyFilter(card,query,manifest) {
   if(query.all && !query.all.every(q=>matchesStudyFilter(card,q,manifest)))return false;
   if(query.any && !query.any.some(q=>matchesStudyFilter(card,q,manifest)))return false;
@@ -3390,6 +3378,131 @@ function sourceBlocks(text) {
     return [{identity:anki.length?`anki:${anki[0]}`:`local:${local[0]}`,
       front:m[1].trim(),tags:[...new Set([...m[2].matchAll(/(?<![\w/])#([\p{L}\p{N}_/-]+)/gu)].map(t=>t[1]))],back:m[2].split(/\r?\n/).map(l=>l.replace(/^[ \t]{0,3}>[ \t]?/,"")).filter(l=>!/^\s*(?:#[^\s#]+\s*)+$/.test(l)).join("\n").trim()}];
   });
+}
+// Card browser logic: which cards match the filters, how they sort, and which of them
+// a "Review these cards" session takes. The view (view/40-card-browser.js) draws the
+// screen and passes card state in, so this file can be tested without a DOM.
+// `value` is a card's entry in the review state map (states.get(card.id)).
+
+function blankBrowserFilters(){
+  return {text:"",front:"",back:"",path:"",id:"",status:"all",group:"",template:"",tags:[],tagMode:"all",due:"all",dueFrom:"",dueTo:""};
+}
+
+// Tags. A picked tag also matches its children (#a picks #a/b and a::b), ignoring case.
+function normalizeTag(tag){return String(tag).replace(/^#/,"").replaceAll("::","/").toLocaleLowerCase();}
+function tagMatches(tags,pick){const p=normalizeTag(pick);return tags.some(tag=>{const t=normalizeTag(tag);return t===p||t.startsWith(p+"/");});}
+// Frontmatter `tags` may be a list or a space- or comma-separated string.
+function frontmatterTagList(tags){return (Array.isArray(tags)?tags:String(tags||"").split(/[\s,]+/)).map(String).filter(Boolean);}
+function browserCardTags(sourceTags,card){return [...new Set([...sourceTags,...(card.card_settings?.tags||[])].map(tag=>String(tag).replace(/^#/,"")))];}
+
+// The values each text field searches. `text` (Any field) covers all of them and more.
+function browserSearchFields(card,tags,deckName){
+  const paths=[card.source?.path,...(card.source?.candidates||[])].filter(Boolean).join(" ");
+  return {front:card.frontText,back:card.backText,path:paths,id:[card.id,card.note_uid].join(" "),tags,
+    text:[card.id,card.note_uid,card.group,card.anki_notetype,card.template_key,paths,deckName,card.frontText,card.backText,card.content_error,...tags].join(" ")};
+}
+
+// Text fields and tags: every word of a text field must appear in its value, case-insensitively.
+function browserFilterMatches(fields,filter){
+  const words=(value,query)=>{const v=String(value||"").toLocaleLowerCase();return query.toLocaleLowerCase().split(/\s+/).filter(Boolean).every(w=>v.includes(w));};
+  for(const key of ["text","front","back","path","id"])if(filter[key]?.trim()&&!words(fields[key],filter[key]))return false;
+  const picks=filter.tags||[],include=picks.filter(p=>!p.exclude).map(p=>p.tag);
+  if(picks.some(p=>p.exclude&&tagMatches(fields.tags,p.tag)))return false;
+  if(include.length&&!(filter.tagMode==="any"?include.some(t=>tagMatches(fields.tags,t)):include.every(t=>tagMatches(fields.tags,t))))return false;
+  return true;
+}
+
+// Template group, template and status pickers.
+function browserPickersMatch(card,value,filter){
+  if(filter.group&&card.group!==filter.group)return false;
+  if(filter.template&&card.template_key!==filter.template)return false;
+  if(filter.status==="all")return true;
+  if(filter.status==="errors")return Boolean(card.content_error);
+  return cardSuspended(card,value)===(filter.status==="suspended");
+}
+
+// Study days and dates. Day 0 is timing.day_zero.
+function studyDayOfDate(date,timing){return date?Math.round((Date.parse(date)-Date.parse(timing.day_zero))/86400000):null;}
+function dateOfStudyDay(day,timing){return new Date(Date.parse(timing.day_zero)+day*86400000).toISOString().slice(0,10);}
+
+// Study day the card is next due, or null for new cards. Day-based reviews keep
+// Anki's day number; learning and FSRS-scheduled cards carry a timestamp.
+function cardDueDay(card,value,timing){
+  const state=value?.state,q=state?.queue??card.queue;
+  if(q===0)return null;
+  const day=state?.anki_due??card.anki_due;
+  if(day!==undefined&&q!==1&&q!==4)return day;
+  const time=state?.due??card.due_ms;
+  return Number.isFinite(time)?dayNumber(time,timing):null;
+}
+
+// The Due picker. `day` is cardDueDay's result.
+function dueFilterMatches(day,filter,today,timing){
+  const due=filter.due;
+  if(due==="all")return true;
+  if(due==="new")return day===null;
+  if(day===null)return false;
+  if(due==="overdue")return day<today;if(due==="today")return day<=today;if(due==="tomorrow")return day===today+1;
+  if(due==="week")return day<=today+7;if(due==="month")return day<=today+30;
+  const from=studyDayOfDate(filter.dueFrom,timing),to=studyDayOfDate(filter.dueTo,timing);
+  return (from===null||day>=from)&&(to===null||day<=to);
+}
+
+// The Review history picker, plus selections made from analytics charts
+// (source:, fail:min:max, week:n). `report` is reviewAnalytics output, `audit` reviewAudit's.
+function metricMatches(card,metric,report,audit){
+  if(metric==="all")return true;
+  // Lapse, stability and duplicate signals apply to cards not reviewed in the period.
+  if(metric==="attention")return audit?.has(card.id)||false;
+  if(metric.startsWith("attention:"))return audit?.get(card.id)?.includes(metric.slice(10))||false;
+  const m=report?.cards.get(card.id);if(!m)return false;
+  if(metric==="reviewed")return true;if(metric==="difficult")return m.again>=3;if(metric==="time")return m.duration>0;
+  if(metric.startsWith("source:"))return (card.source_id||card.group||card.anki_notetype||"Other")===metric.slice(7);
+  if(metric.startsWith("fail:")){const [,min,max]=metric.split(":");return m.again>=Number(min)&&m.again<=Number(max);}
+  if(metric.startsWith("week:"))return report.weekCards.get(Number(metric.slice(5)))?.has(card.id)||false;
+  return false;
+}
+
+// Sort order. Statistic sorts put the largest first; ties fall back to card ID.
+function compareBrowserCards(sort,a,b,{label,dueDay,lapses,stats}){
+  if(sort==="name")return label(a).localeCompare(label(b));
+  if(sort==="due")return (dueDay(a)??Infinity)-(dueDay(b)??Infinity)||a.id.localeCompare(b.id);
+  const value=card=>(sort==="lapses"?lapses(card):stats(card)?.[sort])||0;
+  return value(b)-value(a)||a.id.localeCompare(b.id);
+}
+
+// Row colour: new, learning, review (due) or waiting (a review card not yet due).
+// Suspension is drawn separately, so a suspended card keeps its status colour and counts
+// as due once its due day has come.
+function browserRowStatus(card,value,manifest,now){
+  const fsrs=value?.state?.state??(card.queue===0?State.New:card.card_type===3?State.Relearning:card.card_type===2?State.Review:State.Learning);
+  const suspended=cardSuspended(card,value),day=cardDueDay(card,value,manifest.timing);
+  const due=suspended?day!==null&&day<=dayNumber(now,manifest.timing):queueKind(card,value,manifest,now);
+  return {kind:fsrs===State.New?"new":fsrs!==State.Review?"learning":due?"review":"waiting",suspended,day};
+}
+
+// Cards a "Review these cards" session takes. Due cards always join; new, not-yet-due and
+// suspended cards join only when `include` turns them on. `unavailable(card)` names why a
+// card can never be answered (retired, content errors…), or returns null.
+function planBrowserSession(cards,{include,unavailable,valueOf,manifest,now}){
+  const today=dayNumber(now,manifest.timing),ids=[],suspendedIds=[],skipped=new Map();
+  const skip=reason=>skipped.set(reason,(skipped.get(reason)||0)+1);
+  for(const card of cards){
+    const reason=unavailable(card);
+    if(reason){skip(reason);continue;}
+    const value=valueOf(card),suspended=cardSuspended(card,value),day=cardDueDay(card,value,manifest.timing);
+    if(suspended&&!include.suspended){skip("suspended");continue;}
+    if(day===null){if(!include.new){skip("new");continue;}}
+    else if(!(suspended?day<=today:queueKind(card,value,manifest,now))&&!include.notDue){skip("not yet due");continue;}
+    ids.push(card.id);if(suspended)suspendedIds.push(card.id);
+  }
+  return {ids,suspended:suspendedIds,skipped};
+}
+
+// Name for a session started from the browser, built from the filters in use.
+function browserSessionLabel(deckName,filters){
+  const path=filters.path.trim(),text=filters.text.trim();
+  return [deckName,path&&path.split("/").at(-1),...filters.tags.map(p=>`${p.exclude?"not ":""}#${p.tag}`),text&&`“${text}”`].filter(Boolean).join(" · ")||"Card browser results";
 }
 // In-memory scheduling index. Catalog scans belong to construction, not navigation.
 const INDEX_KINDS = ["new", "review", "intraday", "interday"];
@@ -3973,7 +4086,7 @@ function maintenanceFileChoices(rules,io){
 }
 
   if (globalThis.__SRS_TEST__) {
-    globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserFilterMatches, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
+    globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserFilterMatches, blankBrowserFilters, frontmatterTagList, browserCardTags, browserSearchFields, browserPickersMatch, cardDueDay, dueFilterMatches, metricMatches, compareBrowserCards, browserRowStatus, planBrowserSession, browserSessionLabel, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
       deckTree, queueKind, reviewQueueV2, reviewIntervalLabel, nextStateV2, studyDay, studyDayStart, dayNumber, cardSuspended,
       ReviewIndex, appendReview, validateEvent, saveSchedulerConfig, verifySchedulerConfig, parseCSV, indexRows, configuredCards, initialState};
     return;
@@ -4224,8 +4337,7 @@ function maintenanceFileChoices(rules,io){
     }
     let deckQuery="", expandedDecks=new Set(), editingDeckId=null;
     // Card browser filters; the deck, review filter and sort are set separately by callers.
-    const blankFilters=()=>({text:"",front:"",back:"",path:"",id:"",status:"all",group:"",template:"",tags:[],tagMode:"all",due:"all",dueFrom:"",dueTo:""});
-    let managing=false, managerFilters=blankFilters(), managerDeck="", editedCardId=null, managerDirty=false;
+    let managing=false, managerFilters=blankBrowserFilters(), managerDeck="", editedCardId=null, managerDirty=false;
     // An on-demand session reviews a fixed list of cards chosen in the card browser,
     // whether or not they are due. Cards leave it once answered, unless still learning.
     let onDemand=null;const ON_DEMAND_CONFIRM=100;
@@ -4649,7 +4761,7 @@ function maintenanceFileChoices(rules,io){
           const buttons=summary.createDiv({cls:"srs-deck-actions"});
           buttons.createEl("button",{text:"Review",attr:{"aria-label":`Review ${n.name}`}}).onclick=e=>{e.preventDefault();selectedDeck=n.id;onDemand=null;reviewing=true;guardedDraw();};
           buttons.createEl("button",{text:"Browse cards",attr:{"aria-label":`Browse cards in ${n.name}`}}).onclick=e=>{
-            e.preventDefault();managerDeck=n.id;managerMetric="all";managerFilters=blankFilters();editedCardId=null;managing=true;guardedDraw();
+            e.preventDefault();managerDeck=n.id;managerMetric="all";managerFilters=blankBrowserFilters();editedCardId=null;managing=true;guardedDraw();
           };
           if(studyConfig)buttons.createEl("button",{text:"Edit",attr:{"aria-label":`Edit deck ${n.name}`}}).onclick=e=>{e.preventDefault();editingDeckId=n.id;panel="deck";guardedDraw();};
           const children=details.createDiv({cls:"srs-subdecks"});build(n.children,children);
@@ -4690,7 +4802,7 @@ function maintenanceFileChoices(rules,io){
     function openAnalyzedCards(metric="all"){
       // Attention lists put the cards costing the most review time first.
       panel="";managing=true;managerMetric=metric;managerSort=metric==="time"||metric.startsWith("attention")?"duration":"again";
-      managerFilters=blankFilters();managerDeck="";editedCardId=null;guardedDraw();
+      managerFilters=blankBrowserFilters();managerDeck="";editedCardId=null;guardedDraw();
     }
     function showAnalytics(available){
       homepage.createEl("h2",{text:"Review analytics"});
@@ -4791,12 +4903,12 @@ function maintenanceFileChoices(rules,io){
         if(card.source_tags)return card.source_tags;
         const path=card.source?.path;if(!path?.endsWith(".md"))return [];
         if(!frontmatterTags.has(path)){
-          const file=api.vault.getAbstractFileByPath(path),tags=file&&api.metadataCache.getFileCache(file)?.frontmatter?.tags;
-          frontmatterTags.set(path,(Array.isArray(tags)?tags:String(tags||"").split(/[\s,]+/)).map(String).filter(Boolean));
+          const file=api.vault.getAbstractFileByPath(path);
+          frontmatterTags.set(path,frontmatterTagList(file&&api.metadataCache.getFileCache(file)?.frontmatter?.tags));
         }
         return frontmatterTags.get(path);
       };
-      const cardTags=card=>[...new Set([...sourceTags(card),...(card.card_settings?.tags||[])].map(tag=>tag.replace(/^#/,"")))];
+      const cardTags=card=>browserCardTags(sourceTags(card),card);
       const tagCounts=new Map();
       for(const card of available)if(!card.retired)for(const tag of cardTags(card))tagCounts.set(tag,(tagCounts.get(tag)||0)+1);
       const tagRow=filters.createDiv({cls:"srs-filter-row srs-tag-filter"});
@@ -4838,52 +4950,26 @@ function maintenanceFileChoices(rules,io){
       const list=browser.createDiv({cls:"srs-card-list"}), editor=browser.createDiv({cls:"srs-card-editor"});
       const emptyEditor=()=>{editor.empty();editor.createEl("p",{text:"Select a card to preview its question and answer, suspend it, or edit its tags.",cls:"srs-empty"});};
       emptyEditor();
-      const entries=available.map(card=>{
-        const tags=cardTags(card),paths=[card.source?.path,...(card.source?.candidates||[])].filter(Boolean).join(" ");
-        const fields={front:card.frontText,back:card.backText,path:paths,id:[card.id,card.note_uid].join(" "),tags,
-          text:[card.id,card.note_uid,card.group,card.anki_notetype,card.template_key,paths,manifest.scheduling?.decks[card.deck_id]?.name,card.frontText,card.backText,card.content_error,...tags].join(" ")};
-        return {card,fields};
-      });
+      const entries=available.map(card=>({card,fields:browserSearchFields(card,cardTags(card),manifest.scheduling?.decks[card.deck_id]?.name)}));
       const searchContent=homepage.createEl("button",{text:"Search card content"});
       searchContent.onclick=()=>checkContent(managerDeck,true);
       const unchecked=available.filter(c=>inScope(c,managerDeck)&&!contentCache.has(c.id)).length;
       if(unchecked)homepage.createEl("p",{text:`${unchecked} unchecked cards; content search and error results are incomplete until you check content.`,cls:"srs-muted"});
       const rowButtons=new Map();
-      // Study day the card is next due, or null for new cards. Day-based reviews keep
-      // Anki's day number; learning and FSRS-scheduled cards carry a timestamp.
-      const dueDay=card=>{
-        const state=states.get(card.id)?.state,q=state?.queue??card.queue;
-        if(q===0)return null;
-        const day=state?.anki_due??card.anki_due;
-        if(day!==undefined&&q!==1&&q!==4)return day;
-        const time=state?.due??card.due_ms;
-        return Number.isFinite(time)?dayNumber(time,manifest.timing):null;
-      };
-      const dateDay=date=>date?Math.round((Date.parse(date)-Date.parse(manifest.timing.day_zero))/86400000):null;
-      const dayDate=day=>new Date(Date.parse(manifest.timing.day_zero)+day*86400000).toISOString().slice(0,10);
+      const dueDay=card=>cardDueDay(card,states.get(card.id),manifest.timing);
       const label=card=>(card.frontText||card.note_uid||card.id).replace(/<[^>]*>/g," ").replace(/\s+/g," ").trim().slice(0,140);
       // Cards an on-demand session can never answer, and why.
       const unavailable=card=>card.retired?"retired":card.content_error?"with content errors":skipped.has(card.id)?"buried":null;
       const reviewable=card=>!unavailable(card);
-      // Due cards always join; new, not-yet-due and suspended cards join only when toggled on.
-      // A suspended card counts as due when its due day has come, as in the row colours.
       function updateReview(shown){
-        confirmLarge=false;sessionCards=[];sessionSuspended=[];
-        const now=Date.now(),today=dayNumber(now,manifest.timing),skip=new Map(),add=(reason)=>skip.set(reason,(skip.get(reason)||0)+1);
-        for(const card of shown){
-          const reason=unavailable(card);
-          if(reason){add(reason);continue;}
-          const suspended=cardSuspended(card,states.get(card.id)),day=dueDay(card);
-          if(suspended&&!reviewInclude.suspended){add("suspended");continue;}
-          if(day===null){if(!reviewInclude.new){add("new");continue;}}
-          else if(!(suspended?day<=today:queueKind(card,states.get(card.id),manifest,now))&&!reviewInclude.notDue){add("not yet due");continue;}
-          sessionCards.push(card.id);if(suspended)sessionSuspended.push(card.id);
-        }
+        confirmLarge=false;
+        const plan=planBrowserSession(shown,{include:reviewInclude,unavailable,valueOf:card=>states.get(card.id),manifest,now:Date.now()});
+        sessionCards=plan.ids;sessionSuspended=plan.suspended;
         const waiting=!report&&managerMetric!=="all";
         reviewMatches.disabled=waiting||!sessionCards.length;
         reviewMatches.textContent=`Review these ${sessionCards.length.toLocaleString()} cards`;
         sessionInfo.textContent=waiting?"Waiting for review statistics…":
-          [...skip].map(([reason,n])=>`${n.toLocaleString()} ${reason} skipped`).join(" · ");
+          [...plan.skipped].map(([reason,n])=>`${n.toLocaleString()} ${reason} skipped`).join(" · ");
       }
       reviewMatches.onclick=()=>{
         if(!sessionCards.length||!leaveEditor())return;
@@ -4892,7 +4978,7 @@ function maintenanceFileChoices(rules,io){
           sessionInfo.textContent="Answers reschedule these cards. Cards answered early gain less memory stability than on-time reviews.";return;
         }
         const deckName=studyConfig?.decks[managerDeck]?.name||manifest.scheduling?.decks[managerDeck]?.name;
-        startOnDemand([...sessionCards],[deckName,managerFilters.path.trim()&&managerFilters.path.trim().split("/").at(-1),...managerFilters.tags.map(p=>`${p.exclude?"not ":""}#${p.tag}`),managerFilters.text.trim()&&`“${managerFilters.text.trim()}”`].filter(Boolean).join(" · ")||"Card browser results",sessionSuspended);
+        startOnDemand([...sessionCards],browserSessionLabel(deckName,managerFilters),sessionSuspended);
       };
       async function edit(card) {
         const token=operation;editedCardId=card.id;card=await rendered(card);if(disposed||token!==operation||editedCardId!==card.id)return;
@@ -4958,37 +5044,12 @@ function maintenanceFileChoices(rules,io){
       }
       function renderList() {
         list.empty();rowButtons.clear();
-                const deckName=manifest.scheduling?.decks[managerDeck]?.name;
-        const today=dayNumber(Date.now(),manifest.timing),from=dateDay(managerFilters.dueFrom),to=dateDay(managerFilters.dueTo),managerDue=managerFilters.due;
-        const selectedDue=card=>{
-          if(managerDue==="all")return true;
-          const day=dueDay(card);
-          if(managerDue==="new")return day===null;
-          if(day===null)return false;
-          if(managerDue==="overdue")return day<today;if(managerDue==="today")return day<=today;if(managerDue==="tomorrow")return day===today+1;
-          if(managerDue==="week")return day<=today+7;if(managerDue==="month")return day<=today+30;
-          return (from===null||day>=from)&&(to===null||day<=to);
-        };
-        const selectedMetric=card=>{
-          if(managerMetric==="all")return true;
-          // Lapse, stability and duplicate signals apply to cards not reviewed in the period.
-          if(managerMetric==="attention")return audit?.has(card.id)||false;
-          if(managerMetric.startsWith("attention:"))return audit?.get(card.id)?.includes(managerMetric.slice(10))||false;
-          const m=report?.cards.get(card.id);if(!m)return false;
-          if(managerMetric==="reviewed")return true;if(managerMetric==="difficult")return m.again>=3;if(managerMetric==="time")return m.duration>0;
-          if(managerMetric.startsWith("source:"))return (card.source_id||card.group||card.anki_notetype||"Other")===managerMetric.slice(7);
-          if(managerMetric.startsWith("fail:")){const [,min,max]=managerMetric.split(":");return m.again>=Number(min)&&m.again<=Number(max);}
-          if(managerMetric.startsWith("week:"))return report.weekCards.get(Number(managerMetric.slice(5)))?.has(card.id)||false;
-          return false;
-        };
-        const {group:managerGroup,template:managerTemplate,status:managerStatus}=managerFilters;
-        const matches=entries.filter(({card,fields})=>selectedMetric(card)&&selectedDue(card)&&!card.retired && (!managerGroup||card.group===managerGroup) && (!managerTemplate||card.template_key===managerTemplate) && browserFilterMatches(fields,managerFilters) &&
-          (managerStatus==="all" || (managerStatus==="errors" ? Boolean(card.content_error) : cardSuspended(card,states.get(card.id))===(managerStatus==="suspended"))) &&
-          (studyConfig ? !managerDeck || deckMatches(card,managerDeck) : !deckName || manifest.scheduling.decks[card.deck_id]?.name===deckName || manifest.scheduling.decks[card.deck_id]?.name.startsWith(deckName+"::")));
-        const dueOrder=card=>dueDay(card)??Infinity;
-        matches.sort((a,b)=>managerSort==="name"?label(a.card).localeCompare(label(b.card)):
-          managerSort==="due"?dueOrder(a.card)-dueOrder(b.card)||a.card.id.localeCompare(b.card.id):
-          ((managerSort==="lapses"?states.get(b.card.id)?.state?.lapses:report?.cards.get(b.card.id)?.[managerSort])||0)-((managerSort==="lapses"?states.get(a.card.id)?.state?.lapses:report?.cards.get(a.card.id)?.[managerSort])||0)||a.card.id.localeCompare(b.card.id));
+        const deckName=manifest.scheduling?.decks[managerDeck]?.name,today=dayNumber(Date.now(),manifest.timing);
+        const inDeck=card=>studyConfig ? !managerDeck || deckMatches(card,managerDeck) : !deckName || manifest.scheduling.decks[card.deck_id]?.name===deckName || manifest.scheduling.decks[card.deck_id]?.name.startsWith(deckName+"::");
+        const matches=entries.filter(({card,fields})=>!card.retired&&metricMatches(card,managerMetric,report,audit)&&dueFilterMatches(dueDay(card),managerFilters,today,manifest.timing)&&
+          browserPickersMatch(card,states.get(card.id),managerFilters)&&browserFilterMatches(fields,managerFilters)&&inDeck(card));
+        const sortBy={label,dueDay,lapses:card=>states.get(card.id)?.state?.lapses,stats:card=>report?.cards.get(card.id)};
+        matches.sort((a,b)=>compareBrowserCards(managerSort,a.card,b.card,sortBy));
         summary.textContent=!report&&managerMetric!=="all"?"Loading review statistics…":`${matches.length.toLocaleString()} matching cards`;
         updateReview(matches.map(m=>m.card));
         if(!matches.length&&(report||managerMetric==="all"))list.createEl("p",{text:"No cards match these filters. Try a different search or deck.",cls:"srs-empty"});
@@ -4997,12 +5058,7 @@ function maintenanceFileChoices(rules,io){
           if(more)more.remove();
           const now=Date.now();
           for(const {card} of matches.slice(offset,offset+50)) {
-            const fsrs=states.get(card.id)?.state?.state??(card.queue===0?State.New:card.card_type===3?State.Relearning:card.card_type===2?State.Review:State.Learning);
-            // Review cards that are not due yet get a muted tint instead of green.
-            // Suspension is drawn separately, so a suspended card keeps its status colour.
-            const suspended=cardSuspended(card,states.get(card.id)),day=dueDay(card);
-            const due=suspended?day!==null&&day<=dayNumber(now,manifest.timing):queueKind(card,states.get(card.id),manifest,now);
-            const kind=fsrs===State.New?"new":fsrs!==State.Review?"learning":due?"review":"waiting";
+            const {kind,suspended,day}=browserRowStatus(card,states.get(card.id),manifest,now);
             const row=list.createDiv({cls:`srs-card-row srs-row-${kind}${suspended?" srs-row-suspended":""}`});
             const button=row.createEl("button",{text:label(card),attr:{"aria-label":`Edit ${label(card)}`,"aria-pressed":String(editedCardId===card.id)}});
             rowButtons.set(card.id,button);button.onclick=()=>edit(card);
@@ -5011,7 +5067,7 @@ function maintenanceFileChoices(rules,io){
             const reasons=audit?.get(card.id);
             if(reasons)row.createEl("small",{text:reasons.map(key=>AUDIT_REASONS[key].label).join(" · "),cls:"srs-attention-badge"});
             if(card.content_error)row.createEl("small",{text:"Content error",cls:"srs-error-badge"});
-            row.createEl("span",{text:`${suspended?"Suspended":"Active"} · ${day===null?"New":`Due ${dayDate(day)}`} · ${card.group?card.group+"/":""}${card.template_key||card.anki_ordinal} · ${manifest.scheduling?.decks[card.deck_id]?.name||""}${card.card_settings?.tags?.length?" · "+card.card_settings.tags.join(", "):""}`});
+            row.createEl("span",{text:`${suspended?"Suspended":"Active"} · ${day===null?"New":`Due ${dateOfStudyDay(day,manifest.timing)}`} · ${card.group?card.group+"/":""}${card.template_key||card.anki_ordinal} · ${manifest.scheduling?.decks[card.deck_id]?.name||""}${card.card_settings?.tags?.length?" · "+card.card_settings.tags.join(", "):""}`});
           }
           offset+=50;
           if(offset<matches.length){more=list.createEl("button",{text:"Show more cards"});more.onclick=page;}
@@ -5027,7 +5083,7 @@ function maintenanceFileChoices(rules,io){
       dueFrom.onchange=()=>{managerFilters.dueFrom=dueFrom.value;renderList();};
       dueTo.onchange=()=>{managerFilters.dueTo=dueTo.value;renderList();};
       // Clearing keeps the deck and sort; the review-history filter returns to all cards.
-      clear.onclick=()=>{managerFilters=blankFilters();managerMetric="all";editedCardId=null;guardedDraw();};
+      clear.onclick=()=>{managerFilters=blankBrowserFilters();managerMetric="all";editedCardId=null;guardedDraw();};
       renderList();
       const selected=available.find(card=>card.id===editedCardId);if(selected)edit(selected);
       if(!report)loadAnalytics({quiet:true}).then(loaded=>{
@@ -5332,7 +5388,7 @@ function maintenanceFileChoices(rules,io){
         context.createEl("button",{text:"End session"}).onclick=()=>{onDemand=null;reviewing=false;selectedDeck=null;guardedDraw();};
       }else{
       context.createEl("h2",{text:studyConfig?.decks[selectedDeck]?.name||manifest.scheduling?.decks[selectedDeck]?.name||activeGroup||"All decks"});
-      context.createEl("button",{text:"Browse cards"}).onclick=()=>{managerDeck=selectedDeck||"";managerMetric="all";managerFilters=blankFilters();editedCardId=null;managing=true;guardedDraw();};
+      context.createEl("button",{text:"Browse cards"}).onclick=()=>{managerDeck=selectedDeck||"";managerMetric="all";managerFilters=blankBrowserFilters();editedCardId=null;managing=true;guardedDraw();};
       }
 
       // Session skips do not change states, event logs, or the displayed counts.

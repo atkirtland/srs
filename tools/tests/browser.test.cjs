@@ -6,6 +6,8 @@ const {indexedDB}=require('fake-indexeddb');
 globalThis.__SRS_TEST__=true;
 vm.runInThisContext(fs.readFileSync(require('node:path').join(__dirname,'../../view.js'),'utf8'));
 const {SRS}=globalThis;
+const viewDir=require('node:path').join(__dirname,'../browser/view');
+const viewSource=()=>fs.readdirSync(viewDir).filter(f=>f.endsWith('.js')).sort().map(f=>fs.readFileSync(require('node:path').join(viewDir,f),'utf8')).join('');
 const timing={timezone:'America/Chicago',rollover_hour:3,day_zero:'2000-01-01'};
 const now=Date.parse('2026-11-14T16:00:00Z');
 const day=SRS.dayNumber(now,timing);
@@ -865,7 +867,7 @@ if (word && sentence) sentence.textContent = sentence.textContent.replace(word, 
 });
 
 test('background redraws wait for content checking to finish without cancelling the scan',async()=>{
-  const source=fs.readFileSync(require('node:path').join(__dirname,'../browser/browser-view.js'),'utf8');
+  const source=viewSource();
   const scan=source.slice(source.indexOf('    async function checkContent('),source.indexOf('    checkButton.onclick='));
   const draw=source.slice(source.indexOf('    async function guardedDraw()'),source.indexOf('\n',source.indexOf('    async function guardedDraw()')));
   const sandbox={setTimeout,checked:[],draws:0};
@@ -886,7 +888,7 @@ test('background redraws wait for content checking to finish without cancelling 
 });
 
 test('scheduled wakeups preserve a running scan and unsaved edits, then refresh when idle',()=>{
-  const source=fs.readFileSync(require('node:path').join(__dirname,'../browser/browser-view.js'),'utf8');
+  const source=viewSource();
   const timer=source.split('\n').find(line=>line.includes('component.registerInterval(setInterval('));
   const sandbox={Date,callbacks:[],draws:0,setInterval:fn=>{sandbox.callbacks.push(fn);},component:{registerInterval(){}},dayNumber:()=>1};
   vm.createContext(sandbox);
@@ -958,7 +960,7 @@ test('content check checkpoints survive view replacement, resume unfinished work
 });
 
 test('an interrupted content scan resumes from completed cards after the view is recreated',async()=>{
- const source=fs.readFileSync(require('node:path').join(__dirname,'../browser/browser-view.js'),'utf8');
+ const source=viewSource();
  const scan=source.slice(source.indexOf('    async function checkContent('),source.indexOf('    checkButton.onclick='));
  const saved=new Map(),storage={getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v)},checked=[];
  async function run(interrupt){
@@ -983,7 +985,7 @@ test('an interrupted content scan resumes from completed cards after the view is
 });
 
 test('content search re-renders cards whose text was dropped even when the scan already recorded them',async()=>{
- const source=fs.readFileSync(require('node:path').join(__dirname,'../browser/browser-view.js'),'utf8');
+ const source=viewSource();
  const scan=source.slice(source.indexOf('    async function checkContent('),source.indexOf('    checkButton.onclick='));
  const saved=new Map(),storage={getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v)};
  const progress=new SRS.ContentCheckProgress(storage,'search');progress.bind('same-sources');
@@ -1621,4 +1623,68 @@ test('card browser filters match each field separately and pick tags hierarchica
   assert.equal(match({tags:[{tag:'bio'},{tag:'chem'}],tagMode:'any'}),true);
   assert.equal(match({tags:[{tag:'exam',exclude:true}]}),false,'excluded tags remove cards');
   assert.equal(match({tags:[{tag:'chem',exclude:true}],tagMode:'any'}),true);
+});
+
+test('card browser due, metric and picker filters select the intended cards',()=>{
+  const manifest={timing,scheduling:{collection:{}}},blank=SRS.blankBrowserFilters();
+  const review={id:'r',queue:2,card_type:2,anki_due:day+3},fresh={id:'n',queue:0,card_type:0},learning={id:'l',queue:1,card_type:1,due_ms:now+86400000};
+  assert.equal(SRS.cardDueDay(review,undefined,timing),day+3);
+  assert.equal(SRS.cardDueDay(fresh,undefined,timing),null);
+  assert.equal(SRS.cardDueDay(learning,undefined,timing),day+1);
+  assert.equal(SRS.cardDueDay(review,{state:{queue:2,anki_due:day-1}},timing),day-1,'review state overrides the imported card');
+  const due=(d,filter)=>SRS.dueFilterMatches(d,{...blank,...filter},day,timing);
+  assert.equal(due(null,{due:'new'}),true);assert.equal(due(day,{due:'new'}),false);
+  assert.equal(due(day-1,{due:'overdue'}),true);assert.equal(due(day,{due:'overdue'}),false);
+  assert.equal(due(day+1,{due:'tomorrow'}),true);assert.equal(due(day+8,{due:'week'}),false);
+  const date=SRS.dateOfStudyDay(day+3,timing);
+  assert.equal(SRS.studyDayOfDate(date,timing),day+3);
+  assert.equal(due(day+3,{due:'range',dueFrom:date,dueTo:date}),true);
+  assert.equal(due(day+4,{due:'range',dueFrom:date,dueTo:''}),true);
+  assert.equal(due(day+2,{due:'range',dueFrom:date}),false);
+
+  const report={cards:new Map([['r',{again:4,duration:0}],['l',{again:1,duration:5}]]),weekCards:new Map([[2,new Set(['l'])]])};
+  const audit=new Map([['n',['leech']]]);
+  const metric=(card,m)=>SRS.metricMatches(card,m,report,audit);
+  assert.deepEqual([review,fresh,learning].filter(c=>metric(c,'difficult')).map(c=>c.id),['r']);
+  assert.deepEqual([review,fresh,learning].filter(c=>metric(c,'time')).map(c=>c.id),['l']);
+  assert.deepEqual([review,fresh,learning].filter(c=>metric(c,'attention:leech')).map(c=>c.id),['n']);
+  assert.deepEqual([review,fresh,learning].filter(c=>metric(c,'fail:1:3')).map(c=>c.id),['l']);
+  assert.deepEqual([review,fresh,learning].filter(c=>metric(c,'week:2')).map(c=>c.id),['l']);
+
+  const suspended={...review,id:'s',card_settings:{suspended:true}},broken={...review,id:'e',content_error:'bad'};
+  const pick=filter=>[review,suspended,broken].filter(c=>SRS.browserPickersMatch(c,undefined,{...blank,...filter})).map(c=>c.id);
+  assert.deepEqual(pick({status:'suspended'}),['s']);
+  assert.deepEqual(pick({status:'active'}),['r','e']);
+  assert.deepEqual(pick({status:'errors'}),['e']);
+  assert.deepEqual(SRS.browserRowStatus(review,undefined,manifest,now),{kind:'waiting',suspended:false,day:day+3});
+  assert.equal(SRS.browserRowStatus({...review,anki_due:day},undefined,manifest,now).kind,'review');
+  assert.equal(SRS.browserRowStatus(fresh,undefined,manifest,now).kind,'new');
+});
+
+test('card browser sessions take due cards unless toggles add others, and name themselves from the filters',()=>{
+  const manifest={timing,scheduling:{collection:{}}};
+  const dueCard={id:'d',queue:2,card_type:2,anki_due:day},later={id:'w',queue:2,card_type:2,anki_due:day+5},fresh={id:'n',queue:0,card_type:0};
+  const pausedDue={id:'p',queue:2,card_type:2,anki_due:day-1,card_settings:{suspended:true}},retired={id:'x',queue:2,anki_due:day,retired:true};
+  const plan=include=>SRS.planBrowserSession([dueCard,later,fresh,pausedDue,retired],{include:{new:false,notDue:false,suspended:false,...include},
+    unavailable:c=>c.retired?'retired':null,valueOf:()=>undefined,manifest,now});
+  const none=plan({});
+  assert.deepEqual(none.ids,['d']);
+  assert.deepEqual([...none.skipped],[['not yet due',1],['new',1],['suspended',1],['retired',1]]);
+  assert.deepEqual(plan({new:true,notDue:true}).ids,['d','w','n']);
+  const withSuspended=plan({suspended:true});
+  assert.deepEqual(withSuspended.ids,['d','p'],'a suspended card joins once its due day has come');
+  assert.deepEqual(withSuspended.suspended,['p']);
+
+  const label=c=>c.name,cards=[{id:'a',name:'b',again:1},{id:'b',name:'a',again:3},{id:'c',name:'c',again:3}];
+  const order=sort=>[...cards].sort((x,y)=>SRS.compareBrowserCards(sort,x,y,{label,dueDay:c=>({a:2,b:null,c:1})[c.id],lapses:()=>0,stats:c=>c})).map(c=>c.id);
+  assert.deepEqual(order('name'),['b','a','c']);
+  assert.deepEqual(order('due'),['c','a','b'],'new cards sort last');
+  assert.deepEqual(order('again'),['b','c','a'],'largest first, ties by ID');
+
+  const filters={...SRS.blankBrowserFilters(),path:'Bio/Cells.md',text:' mitosis ',tags:[{tag:'bio',exclude:false},{tag:'old',exclude:true}]};
+  assert.equal(SRS.browserSessionLabel('Science',filters),'Science · Cells.md · #bio · not #old · “mitosis”');
+  assert.equal(SRS.browserSessionLabel(undefined,SRS.blankBrowserFilters()),'Card browser results');
+  assert.deepEqual(SRS.frontmatterTagList('a, b  c'),['a','b','c']);
+  assert.deepEqual(SRS.frontmatterTagList(undefined),[]);
+  assert.deepEqual(SRS.browserCardTags(['#a','b'],{card_settings:{tags:['a','c']}}),['a','b','c']);
 });

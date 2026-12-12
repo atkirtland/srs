@@ -1,0 +1,152 @@
+  (async () => {
+    const api = dv.app, component = dv.component;
+    const root = input?.root || "ankobs-srs", dataRoot = `${root}/data`;
+    const identity = `ankobs-srs:${api.vault.getName()}:${root}`;
+    // Dataview re-runs this script on the same component when a hidden view is shown
+    // after any indexed file changed, after emptying the container but without
+    // unloading the previous run. Reattach that live reviewer instead of loading a
+    // second copy; only a run that failed to start is replaced.
+    const liveViews=component.__srsLiveViews||(component.__srsLiveViews=new Map());
+    const liveKey=`${identity}:${input?.group||""}`;
+    const previousView=liveViews.get(liveKey);
+    if(previousView?.reusable()){dv.container.appendChild(previousView.host);previousView.resume();return;}
+    previousView?.dispose();
+    const host = dv.container.createDiv({cls:"ankobs-srs"});
+    const notice = host.createDiv({cls:"srs-notice",attr:{role:"status","aria-live":"polite"}}), controls = host.createDiv({cls:"srs-toolbar"});
+    const home = controls.createEl("button",{text:"Decks"});
+    // Answers this session can still take back, newest last. Each undo removes the
+    // newest log line, so they come off strictly in reverse order.
+    const undoStack=[],UNDO_LIMIT=50;
+    const undoReview=()=>undoStack[undoStack.length-1];
+    const manage = controls.createEl("button",{text:"Cards"});
+    const analyticsButton=controls.createEl("button",{text:"Analytics"});
+    const profilesButton=controls.createEl("button",{text:"Profiles"});
+    const sourcesButton=controls.createEl("button",{text:"Sources"});
+    const tools = controls.createEl("details",{cls:"srs-tools"});
+    tools.createEl("summary",{text:"Tools"});
+    const toolBody = tools.createDiv();
+    const deviceSelect = toolBody.createEl("select",{attr:{"aria-label":"This device"}});
+    const refresh = toolBody.createEl("button",{text:"Reload reviewer"});
+    const rebuild = toolBody.createEl("button",{text:"Rebuild local index"});
+    const content = host.createDiv({cls:"srs-content"});
+    const context = content.createDiv({cls:"srs-context"});
+    const counts = content.createDiv({cls:"srs-counts"}), homepage = content.createDiv();
+    const cardHeader=content.createDiv({cls:"srs-card-header"});
+    const front=content.createDiv({cls:"srs-front"}), back=content.createDiv({cls:"srs-back"});
+    const actions = host.createDiv({cls:"srs-actions"});
+    const answerFeedback=host.createDiv({cls:"srs-answer-feedback",attr:{role:"status","aria-live":"polite","aria-atomic":"true"}});
+    const secondaryActions=host.createDiv({cls:"srs-secondary-actions"});
+    let swipeAction=null,swipeStart=null;
+    const interactive="button,a,input,textarea,select,summary,details,[contenteditable],audio,video";
+    content.addEventListener("touchstart",event=>{
+      swipeStart=null;
+      if(event.touches.length!==1||event.target.closest(interactive)||globalThis.getSelection?.()?.toString())return;
+      const t=event.touches[0];swipeStart={x:t.clientX,y:t.clientY,time:Date.now(),action:swipeAction};
+    },{passive:true});
+    content.addEventListener("touchmove",event=>{
+      if(!swipeStart)return;
+      if(event.touches.length!==1){swipeStart=null;return;}
+      const t=event.touches[0];
+      if(Math.abs(t.clientY-swipeStart.y)>24&&Math.abs(t.clientY-swipeStart.y)>Math.abs(t.clientX-swipeStart.x))swipeStart=null;
+    },{passive:true});
+    content.addEventListener("touchcancel",()=>{swipeStart=null;},{passive:true});
+    content.addEventListener("touchend",event=>{
+      const start=swipeStart;swipeStart=null;
+      if(!start||busy||!start.action||start.action!==swipeAction||globalThis.getSelection?.()?.toString())return;
+      const t=event.changedTouches[0];
+      const direction=reviewSwipe(t.clientX-start.x,t.clientY-start.y,Date.now()-start.time);
+      if(direction)start.action(direction);
+    },{passive:true});
+    const cardName=cardHeader.createEl("h3",{cls:"srs-card-name"});
+    const cardMenu=cardHeader.createEl("details",{cls:"srs-tools srs-card-menu"});
+    cardMenu.createEl("summary",{text:"⋯",attr:{"aria-label":"Card actions"}});
+    const cardMenuBody=cardMenu.createDiv();
+    const source=cardMenuBody.createDiv();
+    const undoButton=cardMenuBody.createEl("button",{text:"Undo review"});
+    undoButton.disabled=true;
+    cardMenu.hidden=true;
+    cardHeader.hidden=true;
+    // While reviewing, the reviewer fills the visible part of the note's own scroll
+    // container (reading view or Live Preview) and that container stops scrolling,
+    // so the toolbar and answer buttons stay put and only the card scrolls. Sizing
+    // from the container, not the window, keeps the buttons above Obsidian's mobile
+    // navigation bar and header.
+    let lockedScroller=null,lockedOverflow="",scrollerObserver=null,topGap=0;
+    function unlockScroller(){
+      if(!lockedScroller)return;
+      lockedScroller.style.overflowY=lockedOverflow;scrollerObserver?.disconnect();lockedScroller=null;
+    }
+    function sizeReviewer(){
+      if(disposed||host.isConnected===false||!host.getBoundingClientRect)return;
+      const top=Math.max(0,host.getBoundingClientRect().top);
+      host.style?.setProperty("--srs-top",`${top}px`);
+      if(host.getAttribute?.("data-reviewing")!=="true"){
+        unlockScroller();host.style?.removeProperty?.("--srs-height");
+        if(topGap){topGap=0;host.style.marginTop="";}
+        return;
+      }
+      const scroller=host.closest?.(".markdown-preview-view, .cm-scroller")||host.closest?.(".view-content");
+      if(scroller!==lockedScroller){
+        unlockScroller();
+        if(scroller){
+          lockedScroller=scroller;lockedOverflow=scroller.style.overflowY;
+          if(globalThis.ResizeObserver){scrollerObserver??=new ResizeObserver(()=>sizeReviewer());scrollerObserver.observe(scroller);}
+        }
+      }
+      if(scroller)scroller.style.overflowY="hidden";
+      // A hidden tab measures as zero; its observer re-sizes once it is shown.
+      const box=host.getBoundingClientRect();if(!box.width&&!box.height)return;
+      const band=visibleBand(scroller);
+      if(scroller&&Number.isFinite(band.top))scroller.scrollTop+=host.getBoundingClientRect().top-band.top;
+      // A reviewer at the very top of the note cannot scroll any lower, so it is
+      // pushed below whatever covers the top instead.
+      const natural=host.getBoundingClientRect().top-topGap;
+      topGap=Number.isFinite(band.top)?Math.max(0,Math.ceil(band.top-natural)):0;
+      host.style.marginTop=topGap?`${topGap}px`:"";
+      const height=Math.floor(band.bottom-(natural+topGap));
+      if(Number.isFinite(height)&&height>=200)host.style.setProperty("--srs-height",`${height}px`);
+      else host.style?.removeProperty?.("--srs-height");
+    }
+    // The part of the screen the reviewer can use. On mobile the note's scroll area
+    // runs under the status bar and camera cutout, and Obsidian's header, bottom bar
+    // and editing toolbar float over it, so each of those is cut off the top or bottom.
+    function visibleBand(scroller){
+      const viewport=globalThis.visualViewport,screenHeight=globalThis.innerHeight||Infinity;
+      let top=viewport?viewport.offsetTop:0,bottom=viewport?viewport.offsetTop+viewport.height:screenHeight;
+      if(scroller){
+        const frame=scroller.getBoundingClientRect();
+        if(frame.height>0){top=Math.max(top,frame.top);bottom=Math.min(bottom,frame.bottom);}
+      }
+      const inset=safeInsets();
+      top=Math.max(top,inset.top);bottom=Math.min(bottom,screenHeight-inset.bottom);
+      const header=host.closest?.(".workspace-leaf-content")?.querySelector?.(".view-header");
+      const bars=[header,...(globalThis.document?.querySelectorAll?.(".mobile-navbar, .mobile-toolbar")||[])];
+      for(const bar of bars){
+        if(!bar?.getBoundingClientRect||host.contains?.(bar))continue;
+        const box=bar.getBoundingClientRect(),style=globalThis.getComputedStyle?.(bar);
+        if(box.width<=0||box.height<=0||box.bottom<=top||box.top>=bottom)continue;
+        if(style&&(style.visibility==="hidden"||style.display==="none"||Number(style.opacity)===0))continue;
+        if((box.top+box.bottom)/2<(top+bottom)/2)top=box.bottom;else bottom=box.top;
+      }
+      return {top:top+4,bottom:bottom-4};
+    }
+    // Reads the phone's camera-cutout and gesture-bar insets, which only CSS exposes.
+    let insetProbe=null;
+    function safeInsets(){
+      const doc=globalThis.document;
+      if(!insetProbe&&doc?.createElement&&doc.body?.appendChild){
+        insetProbe=doc.createElement("div");insetProbe.className="srs-inset-probe";doc.body.appendChild(insetProbe);
+      }
+      const style=insetProbe&&globalThis.getComputedStyle?.(insetProbe);
+      return {top:parseFloat(style?.paddingTop)||0,bottom:parseFloat(style?.paddingBottom)||0};
+    }
+    const onVisible=()=>{if(globalThis.document?.visibilityState!=="hidden")sizeReviewer();};
+    globalThis.addEventListener?.("resize",sizeReviewer);
+    globalThis.visualViewport?.addEventListener("resize",sizeReviewer);
+    globalThis.document?.addEventListener?.("visibilitychange",onVisible);
+    if(api.workspace?.on)component.registerEvent(api.workspace.on("resize",sizeReviewer));
+    function removeSizeListeners(){
+      globalThis.removeEventListener?.("resize",sizeReviewer);globalThis.visualViewport?.removeEventListener("resize",sizeReviewer);
+      globalThis.document?.removeEventListener?.("visibilitychange",onVisible);
+      unlockScroller();insetProbe?.remove?.();insetProbe=null;
+    }
