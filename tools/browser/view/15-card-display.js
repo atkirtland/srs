@@ -7,12 +7,21 @@
       runTemplateScripts(side,scripts);
     }
     // `active` is the current card's queue kind; its count label is highlighted.
-    function showCounts(el,n,active=null) {
+    // `limits` optionally maps new/review to {value,own}: the daily limit in force,
+    // shown as "/value", bright when set on this deck and muted when inherited.
+    function showCounts(el,n,active=null,limits=null) {
       const current=activeCountKind(active);
-      const label=(kind,text,sep)=>{if(sep)el.createEl("span",{text:" · "});el.createEl("span",{text,cls:`srs-${kind}${kind===current?" srs-active":""}`});};
-      label("new",`${n.new ?? n.fresh ?? 0} new`,false);
-      label("learning",`${n.learning||0} learning`,true);
-      label("review",`${n.review||0} review`,true);
+      const label=(kind,count,word,sep)=>{
+        if(sep)el.createEl("span",{text:" · "});
+        const span=el.createEl("span",{text:String(count),cls:`srs-${kind}${kind===current?" srs-active":""}`});
+        const limit=limits?.[kind];
+        if(limit)span.createEl("span",{text:`/${limit.value}`,cls:limit.own?"srs-limit srs-limit-own":"srs-limit srs-limit-inherited",
+          attr:{title:limit.own?`Daily ${kind} limit set on this deck`:`Daily ${kind} limit inherited from a parent deck`}});
+        span.createEl("span",{text:` ${word}`});
+      };
+      label("new",n.new ?? n.fresh ?? 0,"new",false);
+      label("learning",n.learning||0,"learning",true);
+      label("review",n.review||0,"review",true);
       if(n.errors)el.createEl("span",{text:` · ${n.errors} content errors`,cls:"srs-errors"});
     }
     function contentProblems(available) {

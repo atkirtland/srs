@@ -42,21 +42,27 @@
       function render() {
         list.empty();const query=deckQuery.trim().toLocaleLowerCase();
         const matches=node=>node.name.toLocaleLowerCase().includes(query)||node.children.some(matches);
-        const build=(nodes,container)=>{for(const n of nodes) {
+        // The strictest limit among a deck and its ancestors applies to it; ties go to the deck's own.
+        const effective=(n,inherited)=>Object.fromEntries(["new","review"].map(kind=>{
+          const own=n[`${kind}_limit`],above=inherited?.[kind];
+          return [kind,own!=null&&(!above||own<=above.value)?{value:own,own:true}:above&&{value:above.value,own:false}];
+        }));
+        const build=(nodes,container,inherited=null)=>{for(const n of nodes) {
+          const limits=effective(n,inherited);
           if(query && !matches(n))continue;
           const details=container.createEl("details",{cls:"srs-deck"});
           details.open=Boolean(query)||expandedDecks.has(n.id);
           details.ontoggle=()=>{if(query)return;if(details.open)expandedDecks.add(n.id);else expandedDecks.delete(n.id);};
           const summary=details.createEl("summary",{attr:{"aria-label":n.name}});
           summary.createEl("span",{text:n.name.split("::").at(-1),cls:"srs-deck-name"});
-          const badges=summary.createDiv({cls:"srs-deck-counts"});showCounts(badges,n);
+          const badges=summary.createDiv({cls:"srs-deck-counts"});showCounts(badges,n,null,limits);
           const buttons=summary.createDiv({cls:"srs-deck-actions"});
           buttons.createEl("button",{text:"Review",attr:{"aria-label":`Review ${n.name}`}}).onclick=e=>{e.preventDefault();selectedDeck=n.id;onDemand=null;reviewing=true;guardedDraw();};
           buttons.createEl("button",{text:"Browse cards",attr:{"aria-label":`Browse cards in ${n.name}`}}).onclick=e=>{
             e.preventDefault();managerQuery=deckTerm(n.id);editedCardId=null;managing=true;guardedDraw();
           };
           buttons.createEl("button",{text:"Edit",attr:{"aria-label":`Edit deck ${n.name}`}}).onclick=e=>{e.preventDefault();editingDeckId=n.id;panel="deck";guardedDraw();};
-          const children=details.createDiv({cls:"srs-subdecks"});build(n.children,children);
+          const children=details.createDiv({cls:"srs-subdecks"});build(n.children,children,limits);
           if(!n.children.length)details.open=false;
         }};build(queue.tree,list);
         if(!list.children.length)list.createEl("p",{text:"No decks match. Try another name.",cls:"srs-empty"});

@@ -516,6 +516,7 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.ok(root.querySelectorAll('p').some(e=>e.textContent==='Missing ) (column 10)'),'a broken query explains itself');
   assert.ok(root.querySelectorAll('p').some(e=>e.textContent==='No cards match this search.'),'and the last good results stay');
   liveStudy.decks.all={name:'All cards',parent_id:null,filter:{}};
+  Object.assign(liveStudy.decks.parent,{new_limit:50,review_limit:40});liveStudy.decks.a.new_limit=60;
   // Upgrade the open reviewer to separate note bindings, adding a deck.
   putConfig();
   const bindings=cs.map((c,i)=>({id:`note-${i}`,uid:c.note_uid,rule_id:c.group,locator:{kind:'csv',path:'vocab.csv'}}));
@@ -538,6 +539,12 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   button('Decks').onclick();
   for(let i=0;i<100&&!button('Review');i++)await tick();
   assert.ok(root.querySelectorAll('summary').some(e=>e.attr['aria-label']==='All cards'));
+  // Daily limits show after the counts: bright on the deck that sets them, muted where inherited.
+  const limitsOf=name=>root.querySelectorAll('summary').find(e=>e.attr['aria-label']===name).querySelectorAll('span')
+    .filter(e=>e.className.startsWith('srs-limit')).map(e=>[e.textContent,e.className.split('-').at(-1)]);
+  assert.deepEqual(limitsOf('Parent'),[['/50','own'],['/40','own']]);
+  assert.deepEqual(limitsOf('Parent::A'),[['/50','inherited'],['/40','inherited']],'the stricter parent limit wins');
+  assert.deepEqual(limitsOf('Other'),[]);
   button('New deck').onclick();
   for(let i=0;i<100&&!button('Save deck');i++)await tick();
   const deckName=root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Deck name');

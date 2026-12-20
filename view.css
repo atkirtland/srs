@@ -224,3 +224,6 @@
 .ankobs-srs .srs-row-side { max-height: 7rem; overflow: hidden; font-size: .85em; line-height: 1.3; min-width: 0; padding: .2rem .4rem; border-radius: .3rem; background: var(--background-primary); }
 .ankobs-srs .srs-row-side img, .ankobs-srs .srs-row-side svg, .ankobs-srs .srs-row-side video { max-height: 5.5rem; max-width: 100%; width: auto; object-fit: contain; }
 .ankobs-srs .srs-row-side :is(h1,h2,h3,h4,h5,h6,p,ul,ol,table) { margin: 0 0 .2rem; font-size: inherit; }
+/* Limits take the count's own blue/green; inherited ones are a paler shade. */
+.ankobs-srs .srs-limit-own { color: inherit; }
+.ankobs-srs .srs-limit-inherited { color: color-mix(in srgb, currentColor 55%, var(--background-primary, transparent)); }
