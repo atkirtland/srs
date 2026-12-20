@@ -259,6 +259,11 @@ class StudyTests(unittest.TestCase):
         self.assertEqual(study.profile_id(card,c,manifest()),'hard')
         card['card_settings']['profile']='vocab';self.assertEqual(study.profile_id(card,c,manifest()),'vocab')
         self.assertEqual(card['id'],'stable')
+        c['decks']['words']['review_limit']=0;c['decks']['words']['new_limit']=None;study.validate(c)
+        for bad in (-1,1.5,True):
+            c['decks']['words']['review_limit']=bad
+            with self.assertRaisesRegex(ValueError,'Invalid review limit'):study.validate(c)
+        c['decks']['words']['review_limit']=None
         c['decks']['words']['filter']={'typo':['x']}
         with self.assertRaisesRegex(ValueError,'Unknown filter'):study.validate(c)
 

@@ -275,32 +275,49 @@ function reviewQueueV2(cards, states, events, manifest, now, group, introducedCo
   const node = nodesById.get(deckId);
   const selected = node ? [node] : tree;
   const allowed = new Map();
-  const allocate = n => {
-    const ids = new Set();
-    const gather = p => {ids.add(p.id); p.children.forEach(gather);}; gather(n);
-    const eligible = cards.filter(c => ids.has(c.deck_id) && (!group || c.group === group) && (!cardFilter || cardFilter(c)) && states.has(c.id));
-    const budget = {new:n.new,review:n.review,interday:n.interday,intraday:n.intraday};
-    const dueDay = c => states.get(c.id)?.state?.anki_due ?? c.anki_due ?? 0;
-    eligible.sort((a,b) => Number(skipped.has(a.id))-Number(skipped.has(b.id)) || dueDay(a) - dueDay(b) || a.id.localeCompare(b.id));
-    const used = new Map();
-    for (const kind of ["intraday", "interday", "review", "new"]) for (const c of eligible) {
-      if (budget[kind] <= 0 || kindOf(c) !== kind) continue;
-      let path = manifest.scheduling.decks[c.deck_id], ok = true;
-      const ancestors = [];
-      while (path) {
-        ancestors.push(path.id);
-        const entry = used.get(path.id) || {new:0,review:0,interday:0,intraday:0};
-        const target = nodesById.get(path.id);
-        if (target && entry[kind] >= target[kind]) ok = false;
-        if (path.id === n.id) break;
-        path = manifest.scheduling.decks[path.parent_id];
-      }
-      if (!ok) continue;
-      for (const id of ancestors) {const entry = used.get(id) || {new:0,review:0,interday:0,intraday:0};entry[kind]++;used.set(id,entry);}
-      budget[kind]--; allowed.set(c.id,c);
+  // Study-deck limits are shared by every root, so allocate kind by kind across
+  // roots; native allowances are per root, which keeps the old result without them.
+  const limited = studyLimitedDecks(manifest.study), ignoreReview = Boolean(manifest.scheduling.collection?.newCardsIgnoreReviewLimit);
+  let cardDecks = null, studyBudgets = null;
+  if (limited.size) {
+    cardDecks = studyLimitCardDecks(limited, context?.memberships || studyMemberships(cards, manifest.study, manifest));
+    const studied = new Map(), introduced = new Set(), currentDay = studyDay(now, manifest.timing);
+    for (const event of events || []) {
+      if (event.kind === "anki_state" || event.kind === "historical_review" || event.kind === "scheduling_baseline" || event.kind === "card_settings" || studyDay(event.review_time_ms, manifest.timing) !== currentDay) continue;
+      if (event.was_new && introduced.has(event.card_id)) continue;
+      if (event.was_new) introduced.add(event.card_id);
+      const kind = studyLimitKind(event);
+      if (kind) addStudyLimitActivity(studied, cardDecks.get(event.card_id), kind);
     }
-  };
-  selected.forEach(allocate);
+    studyBudgets = studyLimitBudgets(limited, studied, ignoreReview);
+  }
+  const rootOf = new Map(), budgets = new Map();
+  for (const n of selected) {
+    const gather = p => {rootOf.set(p.id, n); p.children.forEach(gather);}; gather(n);
+    budgets.set(n.id, {new:n.new,review:n.review,interday:n.interday,intraday:n.intraday});
+  }
+  const eligible = cards.filter(c => rootOf.has(c.deck_id) && (!group || c.group === group) && (!cardFilter || cardFilter(c)) && states.has(c.id));
+  const dueDay = c => states.get(c.id)?.state?.anki_due ?? c.anki_due ?? 0;
+  eligible.sort((a,b) => Number(skipped.has(a.id))-Number(skipped.has(b.id)) || dueDay(a) - dueDay(b) || a.id.localeCompare(b.id));
+  const used = new Map();
+  for (const kind of ["intraday", "interday", "review", "new"]) for (const c of eligible) {
+    if (kindOf(c) !== kind) continue;
+    const n = rootOf.get(c.deck_id), budget = budgets.get(n.id);
+    if (budget[kind] <= 0) continue;
+    let path = manifest.scheduling.decks[c.deck_id], ok = true;
+    const ancestors = [];
+    while (path) {
+      ancestors.push(path.id);
+      const entry = used.get(path.id) || {new:0,review:0,interday:0,intraday:0};
+      const target = nodesById.get(path.id);
+      if (target && entry[kind] >= target[kind]) ok = false;
+      if (path.id === n.id) break;
+      path = manifest.scheduling.decks[path.parent_id];
+    }
+    if (!ok || studyBudgets && !takeStudyLimit(studyBudgets, cardDecks.get(c.id), kind, ignoreReview)) continue;
+    for (const id of ancestors) {const entry = used.get(id) || {new:0,review:0,interday:0,intraday:0};entry[kind]++;used.set(id,entry);}
+    budget[kind]--; allowed.set(c.id,c);
+  }
   const chosen = [...allowed.values()];
   const priority = c => {
     const kind=kindOf(c);

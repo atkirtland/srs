@@ -25,6 +25,8 @@ class SchedulingOrder {
     for(const card of cards){const node={card,priority:this.priority(card.id),left:null,right:null};let last=null;while(stack.length&&stack.at(-1).priority>node.priority)last=stack.pop();node.left=last;if(stack.length)stack.at(-1).right=node;stack.push(node);}
     this.root=stack[0]||null;const finish=n=>{if(n){finish(n.left);finish(n.right);this.fix(n);}};finish(this.root);
   }
+  // In-order walk; stops when fn returns false.
+  each(fn){const walk=n=>!n||walk(n.left)&&fn(n.card)!==false&&walk(n.right);walk(this.root);}
   rank(card){let n=this.root,total=0;while(n){if(this.order(n.card,card)<=0){total+=1+(n.left?.size||0);n=n.right;}else n=n.left;}return total;}
   bestThrough(bound){
     if(!bound)return this.root?.best;
@@ -37,11 +39,13 @@ class SchedulingIndex {
     this.cards=new Map(cards.map(c=>[c.id,c]));this.states=states;this.manifest=manifest;this.now=now;this.today=dayNumber(now,manifest.timing);
     this.scopes=new Map();this.reverse=new Map();this.roots=new Map();this.nativeDecksByRoot=new Map();this.rootScopes=new Map();this.added=new Map();this.introduced=new Set();this.kinds=new Map();this.wakes=[];this.versions=new Map();
     this.stats={catalogCards:0,cardUpdates:0,countUpdates:0,queueReads:0};this.buried=new Set();this.ordering=new Map();this.building=true;
+    this.limited=studyLimitedDecks(manifest.study);this.studied=new Map();
     this.deckOrder=Object.entries(manifest.study?.decks||{}).sort(([,a],[,b])=>a.name.localeCompare(b.name));
     for(const deck of Object.values(manifest.scheduling.decks)){let root=deck;while(root.parent_id)root=manifest.scheduling.decks[root.parent_id];this.roots.set(deck.id,root.id);if(!this.nativeDecksByRoot.has(root.id))this.nativeDecksByRoot.set(root.id,{});this.nativeDecksByRoot.get(root.id)[deck.id]=deck;}
     const memberDecks=new Map();
     if(manifest.study){for(const [id,ids] of memberships||studyMemberships(cards,manifest.study,manifest))for(const cid of ids){if(!memberDecks.has(cid))memberDecks.set(cid,[]);memberDecks.get(cid).push(id);}}
     else for(const card of cards){const ids=[];let deck=manifest.scheduling.decks[card.deck_id];while(deck){ids.push(deck.id);deck=manifest.scheduling.decks[deck.parent_id];}memberDecks.set(card.id,ids);}
+    this.cardDecks=memberDecks;
     const startDay=new Map(cards.map(c=>[c.id,dueDayOf(c,states)]));
     for(const card of [...cards].sort((a,b)=>startDay.get(a.id)-startDay.get(b.id)||a.id.localeCompare(b.id))){
       this.stats.catalogCards++;
@@ -72,6 +76,8 @@ class SchedulingIndex {
     if(event.was_new)this.introduced.add(card.id);
     let deck=this.manifest.scheduling.decks[card.deck_id];
     while(deck){const value=this.added.get(deck.id)||{new:0,review:0};if(event.was_new)value.new++;else if(!event.early&&(event.was_review??event.state?.state===State.Review))value.review++;this.added.set(deck.id,value);deck=this.manifest.scheduling.decks[deck.parent_id];}
+    const kind=this.limited.size&&studyLimitKind(event);
+    if(kind)addStudyLimitActivity(this.studied,(this.cardDecks.get(card.id)||[]).filter(id=>this.limited.has(id)),kind);
   }
   nativeTree(){
     if(!this.native){const raw=this.scopes.get(this.key(null))?.buckets||new Map();this.native=deckTree([],this.states,this.manifest,this.now,[],{raw,added:this.added});}
@@ -110,8 +116,37 @@ class SchedulingIndex {
     }
     this.stats.countUpdates++;return {...out,fresh:out.new,learning:out.intraday+out.interday};
   }
-  refreshCounts(keys,roots){this.updateNativeRoots(roots);for(const key of keys){const scope=this.scopes.get(key);if(scope)scope.counts=this.computeCounts(scope,roots);}}
-  counts(id=null,group=''){return this.scopes.get(this.key(id,group))?.counts||{...indexZeros(),fresh:0,learning:0};}
+  refreshCounts(keys,roots){
+    this.updateNativeRoots(roots);
+    // A study-deck limit couples scopes that share no native root: recount lazily.
+    if(this.limited.size){for(const scope of this.scopes.values())scope.counts=null;return;}
+    for(const key of keys){const scope=this.scopes.get(key);if(scope)scope.counts=this.computeCounts(scope,roots);}}
+  counts(id=null,group=''){const scope=this.scopes.get(this.key(id,group));if(scope&&!scope.counts&&this.limited.size)scope.counts=this.limitedCounts(scope);return scope?.counts||{...indexZeros(),fresh:0,learning:0};}
+  // Greedy allocation under native and study-deck limits, in reviewQueueV2's
+  // order: kind by kind, then current due day. Buried cards are not in the orders.
+  limitedAllocation(scope){
+    const decks=this.manifest.scheduling.decks,ignore=Boolean(this.manifest.scheduling.collection?.newCardsIgnoreReviewLimit);
+    const budgets=studyLimitBudgets(this.limited,this.studied,ignore),used=new Map(),cards=[],counts=indexZeros();
+    // Every card in the scope is in its deck and that deck's ancestors.
+    const shared=[];for(let id=scope.id;id!=null;id=this.manifest.study.decks[id]?.parent_id)if(budgets.has(id))shared.push(budgets.get(id));
+    for(const kind of ["intraday","interday","review","new"]){
+      const fields=studyLimitFields(kind,ignore);
+      scope.orders[kind].each(card=>{
+        if(shared.some(b=>fields.some(f=>b[f]<=0)))return false;
+        const path=[];
+        for(let d=decks[card.deck_id];d;d=decks[d.parent_id]){const node=this.nativeById.get(d.id);if(node&&(used.get(d.id)?.[kind]||0)>=node[kind])return;path.push(d.id);}
+        if(!takeStudyLimit(budgets,this.cardDecks.get(card.id),kind,ignore))return;
+        for(const id of path){const entry=used.get(id)||indexZeros();entry[kind]++;used.set(id,entry);}
+        counts[kind]++;cards.push(card);
+      });
+    }
+    return {cards,counts};
+  }
+  limitedCounts(scope){
+    const out=indexZeros();for(const b of scope.buckets.values()){out.total+=b.total;out.errors+=b.errors;}
+    Object.assign(out,this.limitedAllocation(scope).counts);
+    return {...out,fresh:out.new,learning:out.intraday+out.interday};
+  }
   tree(group=''){
     if(!this.manifest.study){const copy=nodes=>nodes.map(n=>({...n,...this.counts(n.id,group),children:copy(n.children)}));return copy(this.nativeTree());}
     const nodes=new Map();for(const [id,deck] of this.deckOrder)nodes.set(id,{id,...deck,...this.counts(id,group),children:[]});
@@ -137,6 +172,7 @@ class SchedulingIndex {
   queue(id=null,group=''){
     this.stats.queueReads++;const scope=this.scopes.get(this.key(id,group));if(!scope)return {...this.counts(id,group),cards:[]};
     let best;const take=c=>{if(c&&(!best||this.compareDue(c,best)<0))best=c;};
+    if(this.limited.size){const counts=this.counts(id,group);this.limitedAllocation(scope).cards.forEach(take);return {...counts,cards:best?[best]:[]};}
     for(const kind of INDEX_KINDS){
       // A node's allowance selects a prefix in Anki allocation order. Rank and
       // prefix-min queries find its next card without materializing that prefix.

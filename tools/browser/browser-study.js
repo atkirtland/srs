@@ -175,7 +175,9 @@ function validateStudy(config) {
   for(const rule of config.profile_rules||[]){if(!config.profiles[rule.profile])throw Error("Unknown assignment profile");validateStudyFilter(rule.filter);}
   for(const [id,deck] of Object.entries(config.decks||{})){
     if(typeof deck.name!=="string"||!deck.name.trim())throw Error("Decks need a nonempty name");
-    validateStudyFilter(deck.filter);const seen=new Set([id]);let parent=deck.parent_id;
+    validateStudyFilter(deck.filter);
+    for(const key of ["review_limit","new_limit"])if(deck[key]!=null&&(!Number.isSafeInteger(deck[key])||deck[key]<0))throw Error(`Invalid ${key.replace("_"," ")}: ${id}`);
+    const seen=new Set([id]);let parent=deck.parent_id;
     while(parent!=null){if(!config.decks[parent]||seen.has(parent))throw Error("Missing parent or cycle in study decks");seen.add(parent);parent=config.decks[parent].parent_id;}
   }
   for(const rule of Object.values(config.source_rules||{})){
@@ -208,6 +210,42 @@ function studyRuntimeManifest(original,config) {
   }
   return {...original,scheduling:meta,study:config};
 }
+// Daily limits on study decks. A card counts against every limited deck that
+// contains it (parents include their children's cards), so the strictest wins.
+// Reviews and interday learning use review_limit; new cards use new_limit and,
+// unless newCardsIgnoreReviewLimit, also review_limit. Intraday learning is free.
+function studyLimitedDecks(study){
+  return new Map(Object.entries(study?.decks||{}).filter(([,d])=>d.review_limit!=null||d.new_limit!=null));
+}
+// Limited deck ids per card id, from study memberships.
+function studyLimitCardDecks(limited,memberships){
+  const result=new Map();
+  for(const id of limited.keys())for(const cid of memberships.get(id)||[]){if(!result.has(cid))result.set(cid,[]);result.get(cid).push(id);}
+  return result;
+}
+// What one of today's answers consumed, after the caller drops repeat introductions.
+function studyLimitKind(event){
+  return event.was_new?"new":!event.early&&(event.was_review??event.state?.state===State.Review)?"review":null;
+}
+function addStudyLimitActivity(studied,decks,kind){
+  for(const id of decks||[]){const value=studied.get(id)||{new:0,review:0};value[kind]++;studied.set(id,value);}
+}
+// Remaining allowance per limited deck; a missing limit is unlimited.
+function studyLimitBudgets(limited,studied,ignoreReviewLimit){
+  return new Map([...limited].map(([id,deck])=>{
+    const done=studied.get(id)||{new:0,review:0};
+    return [id,{review:deck.review_limit==null?Infinity:Math.max(0,deck.review_limit-done.review-(ignoreReviewLimit?0:done.new)),
+      new:deck.new_limit==null?Infinity:Math.max(0,deck.new_limit-done.new)}];
+  }));
+}
+const studyLimitFields=(kind,ignoreReviewLimit)=>kind==="intraday"?[]:kind==="new"?(ignoreReviewLimit?["new"]:["new","review"]):["review"];
+// Takes one card's allowance from every limited deck holding it, or nothing.
+function takeStudyLimit(budgets,decks,kind,ignoreReviewLimit){
+  const fields=studyLimitFields(kind,ignoreReviewLimit),held=(decks||[]).filter(id=>budgets.has(id)).map(id=>budgets.get(id));
+  if(held.some(b=>fields.some(f=>b[f]<=0)))return false;
+  for(const b of held)for(const f of fields)b[f]--;
+  return true;
+}
 // Resolve direct filters once, then union children without counting a card twice.
 function studyMemberships(cards,config,manifest){
   const result=new Map(),children=new Map();
@@ -231,7 +269,7 @@ function studyMemberships(cards,config,manifest){
 function studyDeckTree(cards,states,manifest,now,activity,skipped,group,memberships) {
   memberships=memberships||studyMemberships(cards,manifest.study,manifest);
   const config=manifest.study, base=deckTree(cards,states,manifest,now,activity);
-  const queueContext={nodesById:new Map(),kinds:new Map()};
+  const queueContext={nodesById:new Map(),kinds:new Map(),memberships},limited=studyLimitedDecks(config).size>0;
   const native=new Map();const visit=nodes=>nodes.forEach(n=>{native.set(n.id,n);visit(n.children);});visit(base);
   const nodes=new Map();
   for(const [id,deck] of Object.entries(config.decks)){
@@ -239,7 +277,7 @@ function studyDeckTree(cards,states,manifest,now,activity,skipped,group,membersh
     const descendants=[];const gather=parent=>{for(const [child,d] of Object.entries(config.decks))if(d.parent_id===parent){descendants.push(d);gather(child);}};gather(id);
     const q=deck.filter, direct=Object.keys(q).length===2 && q.include_children===true && q.deck_ids?.length===1 &&
       !descendants.some(d=>!d.filter.deck_ids?.every(x=>native.get(x)?.name.startsWith((native.get(q.deck_ids[0])?.name||"\0")+"::")));
-    const target=direct && !group && native.get(q.deck_ids[0]);
+    const target=direct && !group && !limited && native.get(q.deck_ids[0]);
     const queue=target || reviewQueueV2(cards,states,activity,manifest,now,group,undefined,null,skipped,c=>memberships.get(id).has(c.id),base,queueContext);
     const matching=target ? null : cards.filter(c=>(!group||c.group===group)&&memberships.get(id).has(c.id));
     nodes.set(id,{id,...deck,children:[],new:queue.new??queue.fresh,learning:queue.learning,review:queue.review,

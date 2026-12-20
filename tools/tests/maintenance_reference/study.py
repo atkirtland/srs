@@ -105,6 +105,10 @@ def validate(config):
         if not isinstance(deck.get('name'),str) or not deck['name'].strip():
             raise ValueError('Decks need a nonempty name')
         validate_filter(deck['filter'])
+        for field in ('review_limit', 'new_limit'):
+            value = deck.get(field)
+            if value is not None and (type(value) is not int or value < 0):
+                raise ValueError(f"Invalid {field.replace('_', ' ')}: {key}")
         seen = {key}
         parent = deck.get('parent_id')
         while parent is not None:

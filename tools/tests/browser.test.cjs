@@ -1821,3 +1821,59 @@ test('capped review allowance follows the current due day, not the imported one'
  assert.deepEqual(index.counts('a'),fresh.counts('a'));
  assert.equal(fresh.queue('a').cards[0].id,moved.id);
 });
+
+test('study-deck limits cap every deck holding a card, including parents and overlaps',()=>{
+ const m=manifest(),cs=cards([2,2,2,2,0,0]).map((c,i)=>({...c,deck_id:'a',group:i<2?'x':i<4?'y':'z'}));
+ m.study={decks:{
+   all:{name:'All',parent_id:null,filter:{},review_limit:3},
+   x:{name:'X',parent_id:'all',filter:{groups:['x']},review_limit:1},
+   y:{name:'Y',parent_id:'all',filter:{groups:['y']}},
+   z:{name:'Z',parent_id:'all',filter:{groups:['z']},new_limit:5},
+   parked:{name:'Parked',parent_id:null,filter:{groups:['y']},review_limit:0}}};
+ const st=states(cs),members=SRS.studyMemberships(cs,m.study,m),idx=new SRS.SchedulingIndex(cs,st,m,[],now,members);
+ const count=id=>{const c=idx.counts(id);return [c.review,c.new];};
+ // `parked` holds the y cards with limit 0, so they never appear: x gives 1, z's new cards fill all's cap.
+ assert.deepEqual(count('x'),[1,0]);assert.deepEqual(count('y'),[0,0]);assert.deepEqual(count('parked'),[0,0]);
+ assert.deepEqual(count('z'),[0,2]);assert.deepEqual(count('all'),[1,2],'new cards also use the review limit');
+ assert.equal(idx.queue('y').cards.length,0);
+ // Today's answers in x use up x and all.
+ const event={kind:'answer',card_id:cs[0].id,review_time_ms:now,was_new:false,was_review:true,state:st.get(cs[0].id).state};
+ const answered={...cs[0].baseline,anki_due:day+5,due:now+5*86400000};st.set(cs[0].id,{state:answered});idx.update(cs[0],st.get(cs[0].id),event);
+ assert.deepEqual(count('x'),[0,0]);assert.deepEqual(count('all'),[0,2]);
+ const reference=SRS.studyDeckTree(cs,st,m,now,[event],new Set(),'',members);
+ const flatten=tree=>tree.flatMap(n=>[n,...flatten(n.children)]);
+ for(const n of flatten(reference))assert.deepEqual([n.review,n.new],count(n.id),n.id);
+ assert.throws(()=>SRS.validateStudy({...studyConfiguration(manifest()),decks:{d:{name:'D',filter:{},review_limit:-1}}}),/Invalid review limit/);
+});
+
+test('maintained counts match the reference under random study-deck limits and activity',()=>{
+ let seed=4099;const rand=n=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%n;};
+ const flatten=tree=>tree.flatMap(n=>[n,...flatten(n.children)]);
+ for(let trial=0;trial<25;trial++){
+   const m=manifest();m.scheduling.collection.newCardsIgnoreReviewLimit=Boolean(trial%2);
+   m.scheduling.decks.parent.normal.review_limit=rand(40);
+   const limit=()=>rand(3)?null:rand(12);
+   const cs=Array.from({length:80},(_,i)=>{
+     const q=[0,1,2,3,-1][rand(5)],c=cards([q])[0];c.id=`c-${i}`;c.deck_id=['a','b'][rand(2)];c.group=['x','y','w'][rand(3)];
+     c.baseline={...state(q),queue:q,anki_due:day-rand(6),due:now+(rand(5)-2)*600000};c.anki_due=rand(50);return c;
+   });
+   m.study={decks:{all:{name:'All',parent_id:null,filter:{},review_limit:limit(),new_limit:limit()},
+     x:{name:'X',parent_id:'all',filter:{groups:['x']},review_limit:limit(),new_limit:limit()},
+     xa:{name:'XA',parent_id:'x',filter:{groups:['x'],deck_ids:['a']},review_limit:limit()},
+     y:{name:'Y',parent_id:'all',filter:{groups:['y']},review_limit:limit(),new_limit:limit()},
+     overlap:{name:'Overlap',parent_id:null,filter:{deck_ids:['b']},review_limit:limit(),new_limit:limit()}}};
+   const activity=Array.from({length:rand(6)},(_,i)=>{const c=cs[rand(cs.length)];return {kind:'answer',id:`e${i}`,card_id:c.id,review_time_ms:now-1000,was_new:Boolean(rand(2)),was_review:true,state:c.baseline};});
+   const st=states(cs),members=SRS.studyMemberships(cs,m.study,m),idx=new SRS.SchedulingIndex(cs,st,m,activity,now,members);
+   const check=(events,label)=>{for(const group of ['','x','y']){
+     for(const n of flatten(SRS.studyDeckTree(cs,st,m,now,events,new Set(),group,members))){
+       assert.deepEqual(['new','learning','review'].map(k=>idx.counts(n.id,group)[k]),['new','learning','review'].map(k=>n[k]),`${label} ${trial}/${group}/${n.id}`);
+       const expected=SRS.reviewQueueV2(cs,st,events,m,now,group,undefined,null,new Set(),c=>members.get(n.id).has(c.id),null,{memberships:members});
+       assert.equal(idx.queue(n.id,group).cards[0]?.id,expected.cards[0]?.id,`${label} next ${trial}/${group}/${n.id}`);
+     }}};
+   check(activity,'built');
+   const changed=cs[rand(cs.length)],next={state:{...changed.baseline,state:2,queue:2,anki_due:day+3,due:now+3*86400000}};
+   const event={kind:'answer',id:'later',card_id:changed.id,review_time_ms:now,was_new:changed.baseline.queue===0,was_review:true,state:next.state};
+   st.set(changed.id,next);idx.update(changed,next,event);
+   check([...activity,event],'updated');
+ }
+});

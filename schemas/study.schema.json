@@ -95,6 +95,22 @@
           },
           "filter": {
             "$ref": "#/$defs/Filter"
+          },
+          "review_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Daily reviews (including interday learning and, unless new cards ignore the review limit, new cards) across every card this deck holds, children included. A card counts against every limited deck that holds it. Null or absent means no limit."
+          },
+          "new_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Daily new cards across every card this deck holds, children included. Null or absent means no limit."
           }
         }
       }

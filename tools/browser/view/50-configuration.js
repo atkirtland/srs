@@ -119,6 +119,10 @@
       const parent=form.createEl("label",{text:"Parent deck"}).createEl("select",{attr:{"aria-label":"Parent deck"}});
       parent.createEl("option",{value:"",text:"None"});
       for(const [id,deck] of Object.entries(configuration.decks))if(id!==editingDeckId)parent.createEl("option",{value:id,text:deck.name});parent.value=previous?.parent_id||"";
+      const limits={};
+      for(const [key,title] of [["review_limit","Daily review limit"],["new_limit","Daily new card limit"]])
+        limits[key]=form.createEl("label",{text:title}).createEl("input",{type:"number",value:previous?.[key]??"",attr:{min:"0",step:"1",placeholder:"No limit","aria-label":title}});
+      form.createEl("p",{text:"Limits cover this deck and its children. A card counts against every limited deck that holds it, so the strictest limit wins; 0 parks the deck. Blank means no limit.",cls:"srs-muted"});
       const mode=form.createEl("label",{text:"Select cards using"}).createEl("select",{attr:{"aria-label":"Deck filter mode"}});
       if(previous)mode.createEl("option",{value:"existing",text:"Keep existing filter"});mode.createEl("option",{value:"sources",text:"Source paths, templates and tags"});mode.value=previous?"existing":"sources";
       const inputs={};
@@ -127,7 +131,7 @@
         inputs[key].disabled=mode.value==="existing";
       }
       form.createEl("p",{text:"Separate alternatives with commas. All listed tags are required. Blank fields match all cards. Choose source filters to replace the existing filter.",cls:"srs-muted"});
-      for(const control of [name,parent,mode,...Object.values(inputs)]){
+      for(const control of [name,parent,mode,...Object.values(limits),...Object.values(inputs)]){
         const change=()=>{managerDirty=true;notice.textContent="Unsaved deck changes.";for(const field of Object.values(inputs))field.disabled=mode.value==="existing";};
         if(control===parent||control===mode)control.onchange=change;else control.oninput=change;
       }
@@ -138,7 +142,13 @@
           const replacement=JSON.parse(JSON.stringify(configuration)),id=editingDeckId||name.value.trim().toLocaleLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")||crypto.randomUUID();
           if(!editingDeckId && replacement.decks[id])throw Error("A deck with that ID already exists; choose another name");
           const filter=mode.value==="existing"?previous.filter:Object.fromEntries(Object.entries(inputs).map(([key,field])=>[key,field.value.split(",").map(x=>x.trim()).filter(Boolean)]).filter(([,values])=>values.length));
-          replacement.decks[id]={name:name.value.trim(),parent_id:parent.value||null,filter};
+          const deck={name:name.value.trim(),parent_id:parent.value||null,filter};
+          for(const [key,field] of Object.entries(limits)){
+            const raw=field.value.trim();if(!raw)continue;
+            const value=Number(raw);if(!Number.isSafeInteger(value)||value<0)throw Error("Daily limits must be whole numbers, 0 or more");
+            deck[key]=value;
+          }
+          replacement.decks[id]=deck;
           await commitStudy(replacement);managerDirty=false;panel="";reviewing=false;selectedDeck=null;await draw();notice.textContent="Study deck saved.";
         }catch(e){message(e);}finally{busy=false;}
       };

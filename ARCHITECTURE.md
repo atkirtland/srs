@@ -64,7 +64,7 @@ All paths below are relative to this reviewer directory.
 | Trained scheduler weights | `data/weights.json` → `profiles[id]` | FSRS `weights`, `parameter_policy`, `parameter_field`, `source_anki_version`. Written by the Anki import and training (training writes only this file); joined into each profile's `settings` at load. |
 | Card scheduling state | Card partition → `baseline`; latest answer or `anki_state` event → `state` | Due date, stability, difficulty and other scheduling state. |
 | Historical scheduler settings | `data/scheduler-configs/<hash>.json` | Immutable settings referenced by answers through `scheduler_config_id`. |
-| Study decks | `config/decks.json` → `decks` | Named card filters and parents. UI deck edits save here. |
+| Study decks | `config/decks.json` → `decks` | Named card filters, parents and optional daily `review_limit`/`new_limit`. UI deck edits save here. |
 | Catalog pointer and imported scheduling baseline | `data/manifest.json` | Catalog change token, partition counts, study-day timing and frozen imported limits/counters required for Anki parity. |
 
 The pipeline is **Obsidian source → SRS note fields → template/card variants →
@@ -95,6 +95,17 @@ settings changes its preset defaults; explicit deck overrides still win.
 New cards have a profile-specific scheduling ledger and share its daily budget.
 A per-card profile override changes interval settings, not its existing ledger.
 Study filters never create additional daily allowances.
+
+A study deck may also set `review_limit` and `new_limit` (non-negative integers;
+absent or null means no limit). They cap that deck's cards today, children
+included, on top of the profile budgets. A card counts against every limited
+deck that holds it, so with nested or overlapping decks the strictest limit
+wins, and a limit of 0 parks a deck everywhere, including in parents. Reviews
+and interday learning use `review_limit`; new cards use `new_limit` and also
+`review_limit` unless `newCardsIgnoreReviewLimit` is set; intraday learning is
+never limited. Today's answers count against every limited deck holding the
+card. Allocation goes kind by kind (learning, reviews, new) in current due-day
+order, so the earliest-due cards fill each allowance.
 
 Filters support `paths` (exact paths or directory prefixes), `groups`,
 `templates`, source/card `tags`, `properties`, `card_ids`, and legacy `deck_ids`.

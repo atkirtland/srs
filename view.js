@@ -2936,32 +2936,49 @@ function reviewQueueV2(cards, states, events, manifest, now, group, introducedCo
   const node = nodesById.get(deckId);
   const selected = node ? [node] : tree;
   const allowed = new Map();
-  const allocate = n => {
-    const ids = new Set();
-    const gather = p => {ids.add(p.id); p.children.forEach(gather);}; gather(n);
-    const eligible = cards.filter(c => ids.has(c.deck_id) && (!group || c.group === group) && (!cardFilter || cardFilter(c)) && states.has(c.id));
-    const budget = {new:n.new,review:n.review,interday:n.interday,intraday:n.intraday};
-    const dueDay = c => states.get(c.id)?.state?.anki_due ?? c.anki_due ?? 0;
-    eligible.sort((a,b) => Number(skipped.has(a.id))-Number(skipped.has(b.id)) || dueDay(a) - dueDay(b) || a.id.localeCompare(b.id));
-    const used = new Map();
-    for (const kind of ["intraday", "interday", "review", "new"]) for (const c of eligible) {
-      if (budget[kind] <= 0 || kindOf(c) !== kind) continue;
-      let path = manifest.scheduling.decks[c.deck_id], ok = true;
-      const ancestors = [];
-      while (path) {
-        ancestors.push(path.id);
-        const entry = used.get(path.id) || {new:0,review:0,interday:0,intraday:0};
-        const target = nodesById.get(path.id);
-        if (target && entry[kind] >= target[kind]) ok = false;
-        if (path.id === n.id) break;
-        path = manifest.scheduling.decks[path.parent_id];
-      }
-      if (!ok) continue;
-      for (const id of ancestors) {const entry = used.get(id) || {new:0,review:0,interday:0,intraday:0};entry[kind]++;used.set(id,entry);}
-      budget[kind]--; allowed.set(c.id,c);
+  // Study-deck limits are shared by every root, so allocate kind by kind across
+  // roots; native allowances are per root, which keeps the old result without them.
+  const limited = studyLimitedDecks(manifest.study), ignoreReview = Boolean(manifest.scheduling.collection?.newCardsIgnoreReviewLimit);
+  let cardDecks = null, studyBudgets = null;
+  if (limited.size) {
+    cardDecks = studyLimitCardDecks(limited, context?.memberships || studyMemberships(cards, manifest.study, manifest));
+    const studied = new Map(), introduced = new Set(), currentDay = studyDay(now, manifest.timing);
+    for (const event of events || []) {
+      if (event.kind === "anki_state" || event.kind === "historical_review" || event.kind === "scheduling_baseline" || event.kind === "card_settings" || studyDay(event.review_time_ms, manifest.timing) !== currentDay) continue;
+      if (event.was_new && introduced.has(event.card_id)) continue;
+      if (event.was_new) introduced.add(event.card_id);
+      const kind = studyLimitKind(event);
+      if (kind) addStudyLimitActivity(studied, cardDecks.get(event.card_id), kind);
     }
-  };
-  selected.forEach(allocate);
+    studyBudgets = studyLimitBudgets(limited, studied, ignoreReview);
+  }
+  const rootOf = new Map(), budgets = new Map();
+  for (const n of selected) {
+    const gather = p => {rootOf.set(p.id, n); p.children.forEach(gather);}; gather(n);
+    budgets.set(n.id, {new:n.new,review:n.review,interday:n.interday,intraday:n.intraday});
+  }
+  const eligible = cards.filter(c => rootOf.has(c.deck_id) && (!group || c.group === group) && (!cardFilter || cardFilter(c)) && states.has(c.id));
+  const dueDay = c => states.get(c.id)?.state?.anki_due ?? c.anki_due ?? 0;
+  eligible.sort((a,b) => Number(skipped.has(a.id))-Number(skipped.has(b.id)) || dueDay(a) - dueDay(b) || a.id.localeCompare(b.id));
+  const used = new Map();
+  for (const kind of ["intraday", "interday", "review", "new"]) for (const c of eligible) {
+    if (kindOf(c) !== kind) continue;
+    const n = rootOf.get(c.deck_id), budget = budgets.get(n.id);
+    if (budget[kind] <= 0) continue;
+    let path = manifest.scheduling.decks[c.deck_id], ok = true;
+    const ancestors = [];
+    while (path) {
+      ancestors.push(path.id);
+      const entry = used.get(path.id) || {new:0,review:0,interday:0,intraday:0};
+      const target = nodesById.get(path.id);
+      if (target && entry[kind] >= target[kind]) ok = false;
+      if (path.id === n.id) break;
+      path = manifest.scheduling.decks[path.parent_id];
+    }
+    if (!ok || studyBudgets && !takeStudyLimit(studyBudgets, cardDecks.get(c.id), kind, ignoreReview)) continue;
+    for (const id of ancestors) {const entry = used.get(id) || {new:0,review:0,interday:0,intraday:0};entry[kind]++;used.set(id,entry);}
+    budget[kind]--; allowed.set(c.id,c);
+  }
   const chosen = [...allowed.values()];
   const priority = c => {
     const kind=kindOf(c);
@@ -3317,7 +3334,9 @@ function validateStudy(config) {
   for(const rule of config.profile_rules||[]){if(!config.profiles[rule.profile])throw Error("Unknown assignment profile");validateStudyFilter(rule.filter);}
   for(const [id,deck] of Object.entries(config.decks||{})){
     if(typeof deck.name!=="string"||!deck.name.trim())throw Error("Decks need a nonempty name");
-    validateStudyFilter(deck.filter);const seen=new Set([id]);let parent=deck.parent_id;
+    validateStudyFilter(deck.filter);
+    for(const key of ["review_limit","new_limit"])if(deck[key]!=null&&(!Number.isSafeInteger(deck[key])||deck[key]<0))throw Error(`Invalid ${key.replace("_"," ")}: ${id}`);
+    const seen=new Set([id]);let parent=deck.parent_id;
     while(parent!=null){if(!config.decks[parent]||seen.has(parent))throw Error("Missing parent or cycle in study decks");seen.add(parent);parent=config.decks[parent].parent_id;}
   }
   for(const rule of Object.values(config.source_rules||{})){
@@ -3350,6 +3369,42 @@ function studyRuntimeManifest(original,config) {
   }
   return {...original,scheduling:meta,study:config};
 }
+// Daily limits on study decks. A card counts against every limited deck that
+// contains it (parents include their children's cards), so the strictest wins.
+// Reviews and interday learning use review_limit; new cards use new_limit and,
+// unless newCardsIgnoreReviewLimit, also review_limit. Intraday learning is free.
+function studyLimitedDecks(study){
+  return new Map(Object.entries(study?.decks||{}).filter(([,d])=>d.review_limit!=null||d.new_limit!=null));
+}
+// Limited deck ids per card id, from study memberships.
+function studyLimitCardDecks(limited,memberships){
+  const result=new Map();
+  for(const id of limited.keys())for(const cid of memberships.get(id)||[]){if(!result.has(cid))result.set(cid,[]);result.get(cid).push(id);}
+  return result;
+}
+// What one of today's answers consumed, after the caller drops repeat introductions.
+function studyLimitKind(event){
+  return event.was_new?"new":!event.early&&(event.was_review??event.state?.state===State.Review)?"review":null;
+}
+function addStudyLimitActivity(studied,decks,kind){
+  for(const id of decks||[]){const value=studied.get(id)||{new:0,review:0};value[kind]++;studied.set(id,value);}
+}
+// Remaining allowance per limited deck; a missing limit is unlimited.
+function studyLimitBudgets(limited,studied,ignoreReviewLimit){
+  return new Map([...limited].map(([id,deck])=>{
+    const done=studied.get(id)||{new:0,review:0};
+    return [id,{review:deck.review_limit==null?Infinity:Math.max(0,deck.review_limit-done.review-(ignoreReviewLimit?0:done.new)),
+      new:deck.new_limit==null?Infinity:Math.max(0,deck.new_limit-done.new)}];
+  }));
+}
+const studyLimitFields=(kind,ignoreReviewLimit)=>kind==="intraday"?[]:kind==="new"?(ignoreReviewLimit?["new"]:["new","review"]):["review"];
+// Takes one card's allowance from every limited deck holding it, or nothing.
+function takeStudyLimit(budgets,decks,kind,ignoreReviewLimit){
+  const fields=studyLimitFields(kind,ignoreReviewLimit),held=(decks||[]).filter(id=>budgets.has(id)).map(id=>budgets.get(id));
+  if(held.some(b=>fields.some(f=>b[f]<=0)))return false;
+  for(const b of held)for(const f of fields)b[f]--;
+  return true;
+}
 // Resolve direct filters once, then union children without counting a card twice.
 function studyMemberships(cards,config,manifest){
   const result=new Map(),children=new Map();
@@ -3373,7 +3428,7 @@ function studyMemberships(cards,config,manifest){
 function studyDeckTree(cards,states,manifest,now,activity,skipped,group,memberships) {
   memberships=memberships||studyMemberships(cards,manifest.study,manifest);
   const config=manifest.study, base=deckTree(cards,states,manifest,now,activity);
-  const queueContext={nodesById:new Map(),kinds:new Map()};
+  const queueContext={nodesById:new Map(),kinds:new Map(),memberships},limited=studyLimitedDecks(config).size>0;
   const native=new Map();const visit=nodes=>nodes.forEach(n=>{native.set(n.id,n);visit(n.children);});visit(base);
   const nodes=new Map();
   for(const [id,deck] of Object.entries(config.decks)){
@@ -3381,7 +3436,7 @@ function studyDeckTree(cards,states,manifest,now,activity,skipped,group,membersh
     const descendants=[];const gather=parent=>{for(const [child,d] of Object.entries(config.decks))if(d.parent_id===parent){descendants.push(d);gather(child);}};gather(id);
     const q=deck.filter, direct=Object.keys(q).length===2 && q.include_children===true && q.deck_ids?.length===1 &&
       !descendants.some(d=>!d.filter.deck_ids?.every(x=>native.get(x)?.name.startsWith((native.get(q.deck_ids[0])?.name||"\0")+"::")));
-    const target=direct && !group && native.get(q.deck_ids[0]);
+    const target=direct && !group && !limited && native.get(q.deck_ids[0]);
     const queue=target || reviewQueueV2(cards,states,activity,manifest,now,group,undefined,null,skipped,c=>memberships.get(id).has(c.id),base,queueContext);
     const matching=target ? null : cards.filter(c=>(!group||c.group===group)&&memberships.get(id).has(c.id));
     nodes.set(id,{id,...deck,children:[],new:queue.new??queue.fresh,learning:queue.learning,review:queue.review,
@@ -3710,6 +3765,8 @@ class SchedulingOrder {
     for(const card of cards){const node={card,priority:this.priority(card.id),left:null,right:null};let last=null;while(stack.length&&stack.at(-1).priority>node.priority)last=stack.pop();node.left=last;if(stack.length)stack.at(-1).right=node;stack.push(node);}
     this.root=stack[0]||null;const finish=n=>{if(n){finish(n.left);finish(n.right);this.fix(n);}};finish(this.root);
   }
+  // In-order walk; stops when fn returns false.
+  each(fn){const walk=n=>!n||walk(n.left)&&fn(n.card)!==false&&walk(n.right);walk(this.root);}
   rank(card){let n=this.root,total=0;while(n){if(this.order(n.card,card)<=0){total+=1+(n.left?.size||0);n=n.right;}else n=n.left;}return total;}
   bestThrough(bound){
     if(!bound)return this.root?.best;
@@ -3722,11 +3779,13 @@ class SchedulingIndex {
     this.cards=new Map(cards.map(c=>[c.id,c]));this.states=states;this.manifest=manifest;this.now=now;this.today=dayNumber(now,manifest.timing);
     this.scopes=new Map();this.reverse=new Map();this.roots=new Map();this.nativeDecksByRoot=new Map();this.rootScopes=new Map();this.added=new Map();this.introduced=new Set();this.kinds=new Map();this.wakes=[];this.versions=new Map();
     this.stats={catalogCards:0,cardUpdates:0,countUpdates:0,queueReads:0};this.buried=new Set();this.ordering=new Map();this.building=true;
+    this.limited=studyLimitedDecks(manifest.study);this.studied=new Map();
     this.deckOrder=Object.entries(manifest.study?.decks||{}).sort(([,a],[,b])=>a.name.localeCompare(b.name));
     for(const deck of Object.values(manifest.scheduling.decks)){let root=deck;while(root.parent_id)root=manifest.scheduling.decks[root.parent_id];this.roots.set(deck.id,root.id);if(!this.nativeDecksByRoot.has(root.id))this.nativeDecksByRoot.set(root.id,{});this.nativeDecksByRoot.get(root.id)[deck.id]=deck;}
     const memberDecks=new Map();
     if(manifest.study){for(const [id,ids] of memberships||studyMemberships(cards,manifest.study,manifest))for(const cid of ids){if(!memberDecks.has(cid))memberDecks.set(cid,[]);memberDecks.get(cid).push(id);}}
     else for(const card of cards){const ids=[];let deck=manifest.scheduling.decks[card.deck_id];while(deck){ids.push(deck.id);deck=manifest.scheduling.decks[deck.parent_id];}memberDecks.set(card.id,ids);}
+    this.cardDecks=memberDecks;
     const startDay=new Map(cards.map(c=>[c.id,dueDayOf(c,states)]));
     for(const card of [...cards].sort((a,b)=>startDay.get(a.id)-startDay.get(b.id)||a.id.localeCompare(b.id))){
       this.stats.catalogCards++;
@@ -3757,6 +3816,8 @@ class SchedulingIndex {
     if(event.was_new)this.introduced.add(card.id);
     let deck=this.manifest.scheduling.decks[card.deck_id];
     while(deck){const value=this.added.get(deck.id)||{new:0,review:0};if(event.was_new)value.new++;else if(!event.early&&(event.was_review??event.state?.state===State.Review))value.review++;this.added.set(deck.id,value);deck=this.manifest.scheduling.decks[deck.parent_id];}
+    const kind=this.limited.size&&studyLimitKind(event);
+    if(kind)addStudyLimitActivity(this.studied,(this.cardDecks.get(card.id)||[]).filter(id=>this.limited.has(id)),kind);
   }
   nativeTree(){
     if(!this.native){const raw=this.scopes.get(this.key(null))?.buckets||new Map();this.native=deckTree([],this.states,this.manifest,this.now,[],{raw,added:this.added});}
@@ -3795,8 +3856,37 @@ class SchedulingIndex {
     }
     this.stats.countUpdates++;return {...out,fresh:out.new,learning:out.intraday+out.interday};
   }
-  refreshCounts(keys,roots){this.updateNativeRoots(roots);for(const key of keys){const scope=this.scopes.get(key);if(scope)scope.counts=this.computeCounts(scope,roots);}}
-  counts(id=null,group=''){return this.scopes.get(this.key(id,group))?.counts||{...indexZeros(),fresh:0,learning:0};}
+  refreshCounts(keys,roots){
+    this.updateNativeRoots(roots);
+    // A study-deck limit couples scopes that share no native root: recount lazily.
+    if(this.limited.size){for(const scope of this.scopes.values())scope.counts=null;return;}
+    for(const key of keys){const scope=this.scopes.get(key);if(scope)scope.counts=this.computeCounts(scope,roots);}}
+  counts(id=null,group=''){const scope=this.scopes.get(this.key(id,group));if(scope&&!scope.counts&&this.limited.size)scope.counts=this.limitedCounts(scope);return scope?.counts||{...indexZeros(),fresh:0,learning:0};}
+  // Greedy allocation under native and study-deck limits, in reviewQueueV2's
+  // order: kind by kind, then current due day. Buried cards are not in the orders.
+  limitedAllocation(scope){
+    const decks=this.manifest.scheduling.decks,ignore=Boolean(this.manifest.scheduling.collection?.newCardsIgnoreReviewLimit);
+    const budgets=studyLimitBudgets(this.limited,this.studied,ignore),used=new Map(),cards=[],counts=indexZeros();
+    // Every card in the scope is in its deck and that deck's ancestors.
+    const shared=[];for(let id=scope.id;id!=null;id=this.manifest.study.decks[id]?.parent_id)if(budgets.has(id))shared.push(budgets.get(id));
+    for(const kind of ["intraday","interday","review","new"]){
+      const fields=studyLimitFields(kind,ignore);
+      scope.orders[kind].each(card=>{
+        if(shared.some(b=>fields.some(f=>b[f]<=0)))return false;
+        const path=[];
+        for(let d=decks[card.deck_id];d;d=decks[d.parent_id]){const node=this.nativeById.get(d.id);if(node&&(used.get(d.id)?.[kind]||0)>=node[kind])return;path.push(d.id);}
+        if(!takeStudyLimit(budgets,this.cardDecks.get(card.id),kind,ignore))return;
+        for(const id of path){const entry=used.get(id)||indexZeros();entry[kind]++;used.set(id,entry);}
+        counts[kind]++;cards.push(card);
+      });
+    }
+    return {cards,counts};
+  }
+  limitedCounts(scope){
+    const out=indexZeros();for(const b of scope.buckets.values()){out.total+=b.total;out.errors+=b.errors;}
+    Object.assign(out,this.limitedAllocation(scope).counts);
+    return {...out,fresh:out.new,learning:out.intraday+out.interday};
+  }
   tree(group=''){
     if(!this.manifest.study){const copy=nodes=>nodes.map(n=>({...n,...this.counts(n.id,group),children:copy(n.children)}));return copy(this.nativeTree());}
     const nodes=new Map();for(const [id,deck] of this.deckOrder)nodes.set(id,{id,...deck,...this.counts(id,group),children:[]});
@@ -3822,6 +3912,7 @@ class SchedulingIndex {
   queue(id=null,group=''){
     this.stats.queueReads++;const scope=this.scopes.get(this.key(id,group));if(!scope)return {...this.counts(id,group),cards:[]};
     let best;const take=c=>{if(c&&(!best||this.compareDue(c,best)<0))best=c;};
+    if(this.limited.size){const counts=this.counts(id,group);this.limitedAllocation(scope).cards.forEach(take);return {...counts,cards:best?[best]:[]};}
     for(const kind of INDEX_KINDS){
       // A node's allowance selects a prefix in Anki allocation order. Rank and
       // prefix-min queries find its next card without materializing that prefix.
@@ -5395,6 +5486,10 @@ function maintenanceFileChoices(rules,io){
       const parent=form.createEl("label",{text:"Parent deck"}).createEl("select",{attr:{"aria-label":"Parent deck"}});
       parent.createEl("option",{value:"",text:"None"});
       for(const [id,deck] of Object.entries(configuration.decks))if(id!==editingDeckId)parent.createEl("option",{value:id,text:deck.name});parent.value=previous?.parent_id||"";
+      const limits={};
+      for(const [key,title] of [["review_limit","Daily review limit"],["new_limit","Daily new card limit"]])
+        limits[key]=form.createEl("label",{text:title}).createEl("input",{type:"number",value:previous?.[key]??"",attr:{min:"0",step:"1",placeholder:"No limit","aria-label":title}});
+      form.createEl("p",{text:"Limits cover this deck and its children. A card counts against every limited deck that holds it, so the strictest limit wins; 0 parks the deck. Blank means no limit.",cls:"srs-muted"});
       const mode=form.createEl("label",{text:"Select cards using"}).createEl("select",{attr:{"aria-label":"Deck filter mode"}});
       if(previous)mode.createEl("option",{value:"existing",text:"Keep existing filter"});mode.createEl("option",{value:"sources",text:"Source paths, templates and tags"});mode.value=previous?"existing":"sources";
       const inputs={};
@@ -5403,7 +5498,7 @@ function maintenanceFileChoices(rules,io){
         inputs[key].disabled=mode.value==="existing";
       }
       form.createEl("p",{text:"Separate alternatives with commas. All listed tags are required. Blank fields match all cards. Choose source filters to replace the existing filter.",cls:"srs-muted"});
-      for(const control of [name,parent,mode,...Object.values(inputs)]){
+      for(const control of [name,parent,mode,...Object.values(limits),...Object.values(inputs)]){
         const change=()=>{managerDirty=true;notice.textContent="Unsaved deck changes.";for(const field of Object.values(inputs))field.disabled=mode.value==="existing";};
         if(control===parent||control===mode)control.onchange=change;else control.oninput=change;
       }
@@ -5414,7 +5509,13 @@ function maintenanceFileChoices(rules,io){
           const replacement=JSON.parse(JSON.stringify(configuration)),id=editingDeckId||name.value.trim().toLocaleLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")||crypto.randomUUID();
           if(!editingDeckId && replacement.decks[id])throw Error("A deck with that ID already exists; choose another name");
           const filter=mode.value==="existing"?previous.filter:Object.fromEntries(Object.entries(inputs).map(([key,field])=>[key,field.value.split(",").map(x=>x.trim()).filter(Boolean)]).filter(([,values])=>values.length));
-          replacement.decks[id]={name:name.value.trim(),parent_id:parent.value||null,filter};
+          const deck={name:name.value.trim(),parent_id:parent.value||null,filter};
+          for(const [key,field] of Object.entries(limits)){
+            const raw=field.value.trim();if(!raw)continue;
+            const value=Number(raw);if(!Number.isSafeInteger(value)||value<0)throw Error("Daily limits must be whole numbers, 0 or more");
+            deck[key]=value;
+          }
+          replacement.decks[id]=deck;
           await commitStudy(replacement);managerDirty=false;panel="";reviewing=false;selectedDeck=null;await draw();notice.textContent="Study deck saved.";
         }catch(e){message(e);}finally{busy=false;}
       };
