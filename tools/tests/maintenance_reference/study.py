@@ -32,7 +32,7 @@ def load_cards(data, configuration=None):
 def validate_filter(value):
     if not isinstance(value, dict):
         raise ValueError('Filter must be an object')
-    allowed = {'all', 'any', 'not', 'paths', 'deck_ids', 'include_children', 'groups', 'templates', 'tags', 'tag_prefixes', 'properties', 'card_ids'}
+    allowed = {'all', 'any', 'not', 'paths', 'groups', 'templates', 'tags', 'tag_prefixes', 'properties', 'card_ids'}
     if set(value) - allowed:
         raise ValueError(f"Unknown filter fields: {set(value) - allowed}")
     for name in ('all', 'any'):
@@ -43,11 +43,9 @@ def validate_filter(value):
                 validate_filter(item)
     if 'not' in value:
         validate_filter(value['not'])
-    for name in ('paths', 'deck_ids', 'groups', 'templates', 'tags', 'tag_prefixes', 'card_ids'):
+    for name in ('paths', 'groups', 'templates', 'tags', 'tag_prefixes', 'card_ids'):
         if name in value and (not isinstance(value[name], list) or any(not isinstance(v, str) or not v for v in value[name])):
             raise ValueError(f'Invalid filter {name}')
-    if 'include_children' in value and not isinstance(value['include_children'], bool):
-        raise ValueError('include_children must be boolean')
     if 'properties' in value:
         if not isinstance(value['properties'], dict):
             raise ValueError('properties must be an object')
@@ -70,12 +68,10 @@ def validate(config):
             raise ValueError(f'Invalid weights/policy for profile {key}')
         if not 0 < o['desired_retention'] < 1:
             raise ValueError('Retention must be between zero and one')
-        for name, low, high in [('maximum_interval', 1, 36500), ('new_cards_per_day', 0, 1000000), ('minimum_interval', 1, 36500)]:
+        for name, low, high in [('maximum_interval', 1, 36500), ('minimum_interval', 1, 36500)]:
             value = o.get(name, 1)
             if type(value) is not int or not low <= value <= high:
                 raise ValueError(f'Invalid profile {name}')
-        if type(profile.get('reviews_per_day')) is not int or profile['reviews_per_day'] < 0:
-            raise ValueError('Invalid review limit')
         for name in ('learning_steps', 'relearning_steps'):
             if not isinstance(o.get(name), list) or any(type(x) not in (float, int) or x <= 0 or not math.isfinite(x) for x in o[name]):
                 raise ValueError('Invalid learning steps')
@@ -148,14 +144,6 @@ def matches(card, query, manifest):
     for field, value in [('groups', card.get('group')), ('templates', card.get('template_key')), ('card_ids', card.get('id'))]:
         if field in query and value not in query[field]:
             return False
-    if 'deck_ids' in query:
-        deck = manifest['scheduling']['decks'].get(card.get('deck_id'))
-        ids = {card.get('deck_id')}
-        while query.get('include_children') and deck and deck.get('parent_id'):
-            ids.add(deck['parent_id'])
-            deck = manifest['scheduling']['decks'].get(deck['parent_id'])
-        if not ids.intersection(query['deck_ids']):
-            return False
     tags = set(card.get('source_tags', [])) | set(card.get('card_settings', {}).get('tags', []))
     if 'tags' in query and not set(query['tags']) <= tags:
         return False
@@ -182,8 +170,7 @@ def profile_id(card, config, manifest):
             raise ValueError(f'Unknown profile {explicit}')
         return explicit
     for rule in config.get('profile_rules', []):
-        home = {**card, 'deck_id':card.get('original_deck_id') or card.get('deck_id')} if card.get('original_deck_id') else card
-        if matches(home, rule['filter'], manifest):
+        if matches(card, rule['filter'], manifest):
             return rule['profile']
     return card.get('profile_id') or config['default_profile']
 
@@ -507,10 +494,9 @@ def refresh_cards(vault, data, study_path, config_path, choose_mapping=None):
         uid = srs.card_uid(item['group'], item['note_uid'], suffix)
         if uid in uids:
             raise ValueError(f'Card identity collision: {uid}')
-        profile = item['profile_id']; home = f'profile:{profile}'
         state = dict(due=now, queue=0, state=0, stability=0, difficulty=0, reps=0, lapses=0,
                      elapsed_days=0, scheduled_days=0, learning_steps=0)
-        card = dict(item, id=uid, anki_card_id=None, original_deck_id=None, deck_id=home, active=True,
+        card = dict(item, id=uid, anki_card_id=None, active=True,
                     supported=True, queue=0, card_type=0, due_ms=now, anki_due=0, baseline=state, scheduling={'queue':0}, memory={})
         cards.append(card); known[key] = card; uids.add(uid); variants.add(variant); added += 1
     # An unavailable source does not delete or retire existing cards. They remain inspectable errors.

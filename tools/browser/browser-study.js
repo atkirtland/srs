@@ -107,12 +107,11 @@ function hydrateCatalog(cards,notes,study) {
 }
 function validateStudyFilter(query) {
   if(!query || typeof query!=="object" || Array.isArray(query))throw Error("Filter must be an object");
-  const allowed=["all","any","not","paths","deck_ids","include_children","groups","templates","tags","tag_prefixes","properties","card_ids"];
+  const allowed=["all","any","not","paths","groups","templates","tags","tag_prefixes","properties","card_ids"];
   for(const key of Object.keys(query))if(!allowed.includes(key))throw Error(`Unknown filter field: ${key}`);
   for(const key of ["all","any"])if(key in query){if(!Array.isArray(query[key])||!query[key].length)throw Error(`Invalid ${key} filter`);query[key].forEach(validateStudyFilter);}
   if("not" in query)validateStudyFilter(query.not);
-  for(const key of ["paths","deck_ids","groups","templates","tags","tag_prefixes","card_ids"])if(key in query && (!Array.isArray(query[key])||query[key].some(x=>typeof x!=="string"||!x)))throw Error(`Invalid ${key} filter`);
-  if("include_children" in query && typeof query.include_children!=="boolean")throw Error("Invalid include_children filter");
+  for(const key of ["paths","groups","templates","tags","tag_prefixes","card_ids"])if(key in query && (!Array.isArray(query[key])||query[key].some(x=>typeof x!=="string"||!x)))throw Error(`Invalid ${key} filter`);
   if("properties" in query){
     if(!query.properties || typeof query.properties!=="object" || Array.isArray(query.properties))throw Error("Invalid properties filter");
     for(const value of Object.values(query.properties))if(value && typeof value==="object" && !Array.isArray(value) && (Object.keys(value).join()!=="exists"||typeof value.exists!=="boolean"))throw Error("Unknown property filter operator");
@@ -125,11 +124,6 @@ function matchesStudyFilter(card,query,manifest) {
   const path=card.source?.path||"";
   if(query.paths && !query.paths.some(p=>path===p||path.startsWith(p.replace(/\/$/,"")+"/")))return false;
   for(const [key,value] of [["groups",card.group],["templates",card.template_key],["card_ids",card.id]])if(query[key] && !query[key].includes(value))return false;
-  if(query.deck_ids){
-    let deck=manifest.scheduling.decks[card.deck_id];const ids=new Set([card.deck_id]);
-    while(query.include_children && deck?.parent_id){ids.add(deck.parent_id);deck=manifest.scheduling.decks[deck.parent_id];}
-    if(!query.deck_ids.some(id=>ids.has(id)))return false;
-  }
   if(query.tags?.length||query.tag_prefixes?.length){
     const tags=new Set([...(card.source_tags||[]),...(card.card_settings?.tags||[])]);
     if(query.tags && !query.tags.every(tag=>tags.has(tag)))return false;
@@ -168,8 +162,7 @@ function validateStudy(config) {
   if(config?.format_version!==1||!config.profiles||!Object.keys(config.profiles).length||!config.profiles[config.default_profile])throw Error("Invalid study configuration");
   for(const [id,profile] of Object.entries(config.profiles)){
     if(!id)throw Error("Empty profile ID");
-    validateOptions(profile.settings);validateSchedulerConfig({scheduler_version:SCHEDULER_VERSION,settings:profile.settings});
-    if(!Number.isSafeInteger(profile.reviews_per_day)||profile.reviews_per_day<0)throw Error(`Invalid review limit: ${id}`);
+    validateOptions(profile.settings,false);validateSchedulerConfig({scheduler_version:SCHEDULER_VERSION,settings:profile.settings});
     for(const key of ["learning_steps","relearning_steps"])if(!Array.isArray(profile.settings[key])||profile.settings[key].some(v=>!Number.isFinite(v)||v<=0))throw Error(`Invalid steps: ${id}`);
   }
   for(const rule of config.profile_rules||[]){if(!config.profiles[rule.profile])throw Error("Unknown assignment profile");validateStudyFilter(rule.filter);}
@@ -197,21 +190,14 @@ function studyDeckMatches(card,id,config,manifest) {
   if(matchesStudyFilter(card,deck.filter,manifest))return true;
   return Object.entries(config.decks).some(([child,d])=>d.parent_id===id && studyDeckMatches(card,child,config,manifest));
 }
+// The imported catalog metadata plus the editable study configuration.
 function studyRuntimeManifest(original,config) {
-  const meta=JSON.parse(JSON.stringify(original.scheduling));
-  for(const [id,profile] of Object.entries(config.profiles)){
-    const o=profile.settings, preset={id:`profile:${id}`,settings:{new_per_day:o.new_cards_per_day,reviews_per_day:profile.reviews_per_day,
-      desired_retention:o.desired_retention,maximum_review_interval:o.maximum_interval,minimum_lapse_interval:o.minimum_interval,
-      learn_steps:o.learning_steps,relearn_steps:o.relearning_steps}};
-    meta.presets[preset.id]=preset;
-    if(profile.imported_preset && meta.presets[profile.imported_preset])meta.presets[profile.imported_preset].settings={...meta.presets[profile.imported_preset].settings,...preset.settings};
-    const home=`profile:${id}`;
-    meta.decks[home]={id:home,name:profile.name||id,parent_id:null,normal:{config_id:preset.id},common:{}};
-  }
-  return {...original,scheduling:meta,study:config};
+  return {...original,study:config};
 }
-// Daily limits on study decks. A card counts against every limited deck that
-// contains it (parents include their children's cards), so the strictest wins.
+// Daily limits on study decks. Every answer counts against each limited deck holding the
+// card, but only the deck being studied decides what is shown: its own limit and its
+// parents' block a card, and below it a subdeck's limit blocks one only when every
+// subdeck holding the card is out of allowance (an unlimited sibling still shows it).
 // Reviews and interday learning use review_limit; new cards use new_limit and,
 // unless newCardsIgnoreReviewLimit, also review_limit. Intraday learning is free.
 function studyLimitedDecks(study){
@@ -239,12 +225,38 @@ function studyLimitBudgets(limited,studied,ignoreReviewLimit){
   }));
 }
 const studyLimitFields=(kind,ignoreReviewLimit)=>kind==="intraday"?[]:kind==="new"?(ignoreReviewLimit?["new"]:["new","review"]):["review"];
-// Takes one card's allowance from every limited deck holding it, or nothing.
-function takeStudyLimit(budgets,decks,kind,ignoreReviewLimit){
-  const fields=studyLimitFields(kind,ignoreReviewLimit),held=(decks||[]).filter(id=>budgets.has(id)).map(id=>budgets.get(id));
-  if(held.some(b=>fields.some(f=>b[f]<=0)))return false;
-  for(const b of held)for(const f of fields)b[f]--;
-  return true;
+const studyChildrenCache=new WeakMap();
+// Child deck ids by parent id (null for top-level decks).
+function studyDeckChildren(study){
+  let children=studyChildrenCache.get(study);
+  if(!children){
+    children=new Map();
+    for(const [id,deck] of Object.entries(study?.decks||{})){const parent=deck.parent_id??null;if(!children.has(parent))children.set(parent,[]);children.get(parent).push(id);}
+    if(study)studyChildrenCache.set(study,children);
+  }
+  return children;
+}
+// Whether a study deck or any deck above or below it has a daily limit.
+function studyScopeLimited(study,limited,scope){
+  if(!limited.size)return false;
+  for(let id=scope;id!=null;id=study.decks[id]?.parent_id)if(limited.has(id))return true;
+  const children=studyDeckChildren(study),below=id=>(children.get(id)||[]).some(c=>limited.has(c)||below(c));
+  return below(scope??null);
+}
+// Whether studying `scope` (a study deck id, or null for all cards) may show a card now.
+// `holds` answers has(deckId) for the study decks containing the card.
+function studyLimitAllows(budgets,study,scope,holds,kind,ignoreReviewLimit){
+  const fields=studyLimitFields(kind,ignoreReviewLimit);if(!fields.length)return true;
+  const open=id=>{const b=budgets.get(id);return !b||fields.every(f=>b[f]>0);};
+  for(let id=scope;id!=null;id=study.decks[id]?.parent_id)if(!open(id))return false;
+  const children=studyDeckChildren(study);
+  const below=id=>{const held=(children.get(id)||[]).filter(c=>holds.has(c));return !held.length||held.some(c=>open(c)&&below(c));};
+  return below(scope??null);
+}
+// A shown card uses allowance from every limited deck holding it.
+function chargeStudyLimit(budgets,decks,kind,ignoreReviewLimit){
+  const fields=studyLimitFields(kind,ignoreReviewLimit);
+  for(const id of decks||[]){const b=budgets.get(id);if(b)for(const f of fields)b[f]--;}
 }
 // Resolve direct filters once, then union children without counting a card twice.
 function studyMemberships(cards,config,manifest){
@@ -268,20 +280,12 @@ function studyMemberships(cards,config,manifest){
 }
 function studyDeckTree(cards,states,manifest,now,activity,skipped,group,memberships) {
   memberships=memberships||studyMemberships(cards,manifest.study,manifest);
-  const config=manifest.study, base=deckTree(cards,states,manifest,now,activity);
-  const queueContext={nodesById:new Map(),kinds:new Map(),memberships},limited=studyLimitedDecks(config).size>0;
-  const native=new Map();const visit=nodes=>nodes.forEach(n=>{native.set(n.id,n);visit(n.children);});visit(base);
-  const nodes=new Map();
-  for(const [id,deck] of Object.entries(config.decks)){
-    // Imported hierarchy filters can reuse the native counts without rescanning the catalog.
-    const descendants=[];const gather=parent=>{for(const [child,d] of Object.entries(config.decks))if(d.parent_id===parent){descendants.push(d);gather(child);}};gather(id);
-    const q=deck.filter, direct=Object.keys(q).length===2 && q.include_children===true && q.deck_ids?.length===1 &&
-      !descendants.some(d=>!d.filter.deck_ids?.every(x=>native.get(x)?.name.startsWith((native.get(q.deck_ids[0])?.name||"\0")+"::")));
-    const target=direct && !group && !limited && native.get(q.deck_ids[0]);
-    const queue=target || reviewQueueV2(cards,states,activity,manifest,now,group,undefined,null,skipped,c=>memberships.get(id).has(c.id),base,queueContext);
-    const matching=target ? null : cards.filter(c=>(!group||c.group===group)&&memberships.get(id).has(c.id));
-    nodes.set(id,{id,...deck,children:[],new:queue.new??queue.fresh,learning:queue.learning,review:queue.review,
-      errors:target?target.errors:matching.filter(c=>c.content_error).length,total:target?target.total:matching.length});
+  const kinds=new Map(),nodes=new Map();
+  for(const [id,deck] of Object.entries(manifest.study.decks)){
+    const queue=reviewQueueV2(cards,states,activity,manifest,now,{group,deckId:id,skipped,memberships,kinds});
+    const matching=cards.filter(c=>(!group||c.group===group)&&memberships.get(id).has(c.id));
+    nodes.set(id,{id,...deck,children:[],new:queue.fresh,learning:queue.learning,review:queue.review,
+      errors:matching.filter(c=>c.content_error).length,total:matching.length});
   }
   const roots=[];for(const node of nodes.values())(nodes.get(node.parent_id)?.children||roots).push(node);
   const sort=nodes=>{nodes.sort((a,b)=>a.name.localeCompare(b.name));nodes.forEach(n=>sort(n.children));};sort(roots);return roots;

@@ -88,7 +88,7 @@
     }
     // The review screen: the session's next card, its answer buttons and card menu.
     async function showReview(available,snapshot) {
-      const queue=onDemand?onDemandQueue():await measure("Selected queue",()=>schedulingIndex?schedulingIndex.queue(selectedDeck,activeGroup):reviewQueueV2(available,states,snapshot.activity,manifest,Date.now(),activeGroup));
+      const queue=onDemand?onDemandQueue():await measure("Selected queue",()=>schedulingIndex?schedulingIndex.queue(selectedDeck,activeGroup):reviewQueueV2(available,states,snapshot.activity,manifest,Date.now(),{group:activeGroup,deckId:selectedDeck,memberships:membershipCache.size?membershipCache:null}));
       if(onDemand){
         context.createEl("h2",{text:`On demand: ${onDemand.label}`});
         context.createEl("button",{text:"Back to cards"}).onclick=()=>{onDemand=null;managing=true;guardedDraw();};

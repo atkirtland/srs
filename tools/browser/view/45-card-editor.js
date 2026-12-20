@@ -4,7 +4,7 @@
     function showCardEditor(editor,card,{title,reviewable,stats,browseNote,close}) {
       editor.empty();
       editor.createEl("h4",{text:title});
-      editor.createEl("p",{text:manifest.scheduling?.decks[card.deck_id]?.name||card.group||"",cls:"srs-muted"});
+      editor.createEl("p",{text:card.group||"",cls:"srs-muted"});
       if(!card.content_error) {
         const preview=editor.createDiv({cls:"srs-card-preview"});
         preview.createEl("h5",{text:"Question"});displayCardContent(preview,card.frontText);

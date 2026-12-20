@@ -290,7 +290,7 @@ class CardMaintenance {
         const template=input.templates.groups[item.group].templates.find(t=>t.key===item.template_key),suffix=item.template_key+(item.anki_ordinal!==template.anki_ordinal?`:cloze:${item.anki_ordinal}`:'');
         const id=await maintenanceCardId(item.group,item.note_uid,suffix);if(ids.has(id))throw Error(`Card identity collision: ${id}`);
         const state={due:now,queue:0,state:0,stability:0,difficulty:0,reps:0,lapses:0,elapsed_days:0,scheduled_days:0,learning_steps:0};
-        const card={...item,id,anki_card_id:null,original_deck_id:null,deck_id:`profile:${item.profile_id}`,active:true,supported:true,queue:0,card_type:0,due_ms:now,anki_due:0,baseline:state,scheduling:{queue:0},memory:{}};
+        const card={...item,id,anki_card_id:null,active:true,supported:true,queue:0,card_type:0,due_ms:now,anki_due:0,baseline:state,scheduling:{queue:0},memory:{}};
         cards.push(card);known.set(key,card);ids.add(id);added++;
       }
       let retired=0;

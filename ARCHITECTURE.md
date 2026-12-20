@@ -83,37 +83,35 @@ from `(source-rule/group key, persistent source note UID, template key)` in
 `tools/srs_tools/core.py:card_uid`; generated cloze variants additionally distinguish
 their ordinal. Persisted imported card IDs are preserved, including previously
 unmapped cards that later acquire a source/template. File paths and CSV row
-positions do not define identity. Existing legacy `deck_id` fields remain in
-scheduling metadata to preserve imported daily counters and deck/parent limits.
+positions do not define identity.
 
 Profile assignment uses a card-specific override, then the first matching
 `profile_rules` entry, then its source-assigned `profile_id`, then
-`default_profile`. Imported deck retention overrides remain effective while a
-card uses that deck's original preset profile. Imported daily counters, deck
-limits and parent limits are preserved. Updating an imported profile's daily
-settings changes its preset defaults; explicit deck overrides still win.
-New cards have a profile-specific scheduling ledger and share its daily budget.
-A per-card profile override changes interval settings, not its existing ledger.
-Study filters never create additional daily allowances.
+`default_profile`. A profile supplies the card's interval settings (retention,
+steps, interval bounds and FSRS weights); it sets no daily limits. Anki's deck
+hierarchy, presets and daily counters are not kept.
 
-A study deck may also set `review_limit` and `new_limit` (non-negative integers;
-absent or null means no limit). They cap that deck's cards today, children
-included, on top of the profile budgets. A card counts against every limited
-deck that holds it, so with nested or overlapping decks the strictest limit
-wins, and a limit of 0 parks a deck everywhere, including in parents. Reviews
-and interday learning use `review_limit`; new cards use `new_limit` and also
-`review_limit` unless `newCardsIgnoreReviewLimit` is set; intraday learning is
-never limited. Today's answers count against every limited deck holding the
-card. Allocation goes kind by kind (learning, reviews, new) in current due-day
-order, so the earliest-due cards fill each allowance.
+Daily limits live on study decks: `review_limit` and `new_limit` (non-negative
+integers; absent or null means no limit) cap that deck's cards today, children
+included. Studying a deck applies its own limits and its parents'. Below it, a
+subdeck's limit holds a card back only when every subdeck holding the card is
+at its limit, so a card that also sits in an unlimited sibling still shows.
+A limited deck outside the studied deck's line never holds its cards back, even
+when the decks overlap; a limit of 0 parks a deck. Every answer counts toward
+each limited deck that holds the card, whichever deck was being studied (answers
+do not record the study deck). Reviews and interday learning use
+`review_limit`; new cards use `new_limit` and also `review_limit` unless
+`newCardsIgnoreReviewLimit` is set; intraday learning is never limited.
+Allocation goes kind by kind (learning, reviews, new) in current due-day order,
+so the earliest-due cards fill each allowance.
 
 Filters support `paths` (exact paths or directory prefixes), `groups`,
-`templates`, source/card `tags`, `properties`, `card_ids`, and legacy `deck_ids`.
+`templates`, source/card `tags`, `properties`, and `card_ids`.
 Values in a list are alternatives, except `tags` and `tag_prefixes`, which require all listed tags.
 `tags` matches exactly; `tag_prefixes` matches a tag and its descendants (e.g. `oa/math` includes `oa/math/categories`). Prefix matching treats Anki `::` and Obsidian `/` as equivalent separators.
 Different fields are combined with AND. Compose filters with `all`, `any`, and
 `not`. Properties use exact values or `{"exists": true}` / `{"exists": false}`.
-For example, replace an imported deck filter in `config/decks.json` with:
+For example, a deck filter in `config/decks.json`:
 
 ```json
 {"paths": ["examples/notes.csv"], "templates": ["recognition"]}

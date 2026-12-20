@@ -4,7 +4,7 @@
 // parseQuery → queryToFilter → filterToQuery round-trips every stored filter.
 // Browser-only terms read card text or review state and never appear in a deck.
 
-const QUERY_DECK_FIELDS=new Set(["path","group","template","tag","prop","id","ledger"]);
+const QUERY_DECK_FIELDS=new Set(["path","group","template","tag","prop","id"]);
 const QUERY_BROWSER_FIELDS=new Set(["deck","front","back","is","due","again","attempts","time","lapses","attention","source","week"]);
 const QUERY_ALIASES={rule:"group"};
 const QUERY_IS=["due","overdue","new","suspended","error","reviewed","attention"];
@@ -90,9 +90,9 @@ function queryTerm(token){
   const parts=[{text:first.text.slice(colon+1),quoted:false},...rest].filter(part=>part.quoted||part.text);
   const value=parts.map(part=>part.text).join("");
   if(!parts.length)throw queryError(`${typed}: needs a value`,at);
-  // An unquoted leading = asks for an exact tag or ledger deck.
-  const exact=(field==="tag"||field==="ledger")&&!parts[0].quoted&&parts[0].text.startsWith("=");
-  if(field==="tag"||field==="ledger"){
+  // An unquoted leading = asks for an exact tag.
+  const exact=field==="tag"&&!parts[0].quoted&&parts[0].text.startsWith("=");
+  if(field==="tag"){
     const name=exact?value.slice(1):value;
     if(!name)throw queryError(`${typed}:= needs a value`,at);
     return {field,value:name,exact,at};
@@ -186,7 +186,7 @@ function queryDeckScope(tree,resolveDeck){
 
 const QUERY_ANY_OF=["paths","groups","templates","card_ids"];
 const queryUnique=values=>[...new Set(values)];
-const isNothingFilter=filter=>QUERY_ANY_OF.some(key=>Array.isArray(filter[key])&&!filter[key].length)||Array.isArray(filter.deck_ids)&&!filter.deck_ids.length;
+const isNothingFilter=filter=>QUERY_ANY_OF.some(key=>Array.isArray(filter[key])&&!filter[key].length);
 
 // AND of study filters: one object holds several constraints, so filters merge
 // unless they constrain the same field (all-of tag lists concatenate).
@@ -212,17 +212,16 @@ function queryAnyOf(filters){
   if(flat.some(filter=>!Object.keys(filter).length))return {};
   const merged=[];
   for(const filter of flat.filter(filter=>!isNothingFilter(filter))){
-    const keys=Object.keys(filter),key=keys.find(k=>QUERY_ANY_OF.includes(k)||k==="deck_ids");
-    const single=key&&keys.every(k=>k===key||key==="deck_ids"&&k==="include_children");
-    const target=single&&merged.find(other=>Object.keys(other).length===keys.length&&key in other&&(key!=="deck_ids"||Boolean(other.include_children)===Boolean(filter.include_children)));
+    const keys=Object.keys(filter),key=keys.length===1&&QUERY_ANY_OF.includes(keys[0])&&keys[0];
+    const target=key&&merged.find(other=>Object.keys(other).length===1&&key in other);
     if(target)target[key]=queryUnique([...target[key],...filter[key]]);
     else merged.push({...filter});
   }
   return !merged.length?QUERY_NOTHING():merged.length===1?merged[0]:{any:merged};
 }
 
-// Syntax tree → study filter. `resolveLedger` maps a ledger: value to a native deck ID.
-function queryToFilter(tree,{resolveLedger=value=>value}={}){
+// Syntax tree → study filter.
+function queryToFilter(tree){
   if(!tree)return QUERY_NOTHING();
   const problem=queryDeckProblem(tree);if(problem)throw Error(problem);
   const compile=node=>{
@@ -236,7 +235,6 @@ function queryToFilter(tree,{resolveLedger=value=>value}={}){
       case "template":return {templates:[node.value]};
       case "id":return {card_ids:[node.value]};
       case "tag":return node.exact?{tags:[node.value]}:{tag_prefixes:[node.value]};
-      case "ledger":{const id=resolveLedger(node.value);return node.exact?{deck_ids:[id]}:{deck_ids:[id],include_children:true};}
       case "prop":return {properties:{[node.name]:node.exists?{exists:true}:node.value}};
     }
   };
@@ -254,8 +252,8 @@ function queryPropertyValue(name,value){
 }
 
 // Study filter → query text. A blank result means the filter matches no card;
-// "*" means every card. `ledgerName` maps native deck IDs to the names queries show.
-function filterToQuery(filter,{ledgerName=id=>id}={}){
+// "*" means every card.
+function filterToQuery(filter){
   if(isNothingFilter(filter))return "";
   const join=(items,separator)=>items.map(item=>item.text).join(separator);
   // Each node prints as a list of AND-ed items; an item made of OR-ed parts is marked.
@@ -265,7 +263,6 @@ function filterToQuery(filter,{ledgerName=id=>id}={}){
     const anyOf=values=>items.push(values.length===1?{text:values[0]}:{text:values.join(" OR "),or:true});
     for(const [key,field] of [["paths","path"],["groups","group"],["templates","template"],["card_ids","id"]])
       if(node[key])anyOf(node[key].map(value=>`${field}:${queryValue(value)}`));
-    if(node.deck_ids)anyOf(node.deck_ids.map(id=>`ledger:${node.include_children?"":"="}${queryValue(ledgerName(id))}`));
     for(const tag of node.tags||[])items.push({text:`tag:=${queryValue(tag)}`});
     for(const tag of node.tag_prefixes||[])items.push({text:`tag:${queryValue(tag)}`});
     for(const [name,value] of Object.entries(node.properties||{})){
@@ -295,7 +292,7 @@ function filterToQuery(filter,{ledgerName=id=>id}={}){
 // a deck would (matchesStudyFilter), so Save as deck keeps the same cards.
 // env: manifest, studyCard(card) (card with source_tags and properties), fields(card)
 // ({text,front,back}), value(card) (review state entry), resolveDeck(name)→id,
-// inDeck(card,id), resolveLedger, today, timing, report, audit.
+// inDeck(card,id), today, timing, report, audit.
 function queryPredicate(tree,env){
   if(!tree)return ()=>true;
   const lower=value=>String(value||"").toLocaleLowerCase();
@@ -305,7 +302,7 @@ function queryPredicate(tree,env){
     if(node.op==="not"){const item=build(node.item);return card=>!item(card);}
     if(node.op==="and"||node.op==="or"){const items=node.items.map(build);return node.op==="and"?card=>items.every(f=>f(card)):card=>items.some(f=>f(card));}
     if(QUERY_DECK_FIELDS.has(node.field)){
-      const filter=queryToFilter(node,{resolveLedger:env.resolveLedger});
+      const filter=queryToFilter(node);
       return card=>matchesStudyFilter(env.studyCard(card),filter,env.manifest);
     }
     const stats=card=>env.report?.cards.get(card.id);
@@ -370,7 +367,7 @@ function querySuggestions(text,cursor,vocab,limit=12){
     return {start,end,items:fields.slice(0,limit).map(field=>({label:`${field}:`,insert:`${sign}${field}:`,detail:QUERY_DECK_FIELDS.has(field)?"deck-legal":"browser only"}))};
   }
   const typed=body.slice(0,colon).toLowerCase(),field=QUERY_ALIASES[typed]||typed;
-  let partial=body.slice(colon+1);const exact=(field==="tag"||field==="ledger")&&partial.startsWith("=")?"=":"";
+  let partial=body.slice(colon+1);const exact=field==="tag"&&partial.startsWith("=")?"=":"";
   partial=partial.slice(exact.length).replace(/^"/,"").toLocaleLowerCase();
   const values=(field==="is"?QUERY_IS:field==="attention"?Object.keys(AUDIT_REASONS):vocab[field]||[]).map(v=>Array.isArray(v)?v:[v,""]);
   const starts=values.filter(([v])=>String(v).toLocaleLowerCase().startsWith(partial));
@@ -400,7 +397,6 @@ const QUERY_HELP=[
   ["prop:year=2020","Source property equals a value; quote to compare text (prop:year=\"2020\")",true],
   ["prop:url","Source property is present (-prop:url: absent)",true],
   ["id:<card id>","This card",true],
-  ["ledger:<name>","Cards in this native scheduling deck or its children (ledger:=<name> for that deck only)",true],
   ["word, \"two words\"","Card text, path, tags or IDs contain this, ignoring case",false],
   ["front:word, back:word","Question or answer text contains this",false],
   ["deck:<name>","Cards in this study deck, including its children",false],

@@ -11,8 +11,6 @@
       const metadata=sourceFrontmatter(card);
       return {...card,source_tags:card.source_tags??sourceTagList(metadata?.tags),properties:card.properties??metadata??{}};
     }
-    // Query terms that name decks: study decks for deck:, native scheduling decks for ledger:.
-    const queryDeckOptions=()=>({resolveLedger:value=>resolveQueryDeck(manifest.scheduling?.decks||{},value,"ledger")});
     function deckTerm(id){return id?`deck:${queryValue(queryDeckRef(configuration.decks,id))}`:"";}
     function managerScope(){try{return queryDeckScope(parseQuery(managerQuery),value=>resolveQueryDeck(configuration.decks,value));}catch{return "";}}
     function queryHelp(parent,deckOnly){
@@ -82,8 +80,7 @@
         for(const card of available)if(!card.retired){for(const tag of cardTags(card))count(tagCounts,tag);count(groups,card.group);count(templates,card.template_key);}
         const counted=map=>[...map].sort(([a],[b])=>a.localeCompare(b)).map(([v,n])=>[v,`${n.toLocaleString()} card${n===1?"":"s"}`]);
         return {tag:counted(tagCounts),group:counted(groups),rule:counted(groups),template:counted(templates),path:[...notePaths].sort(),
-          deck:Object.keys(configuration.decks).map(id=>queryDeckRef(configuration.decks,id)).sort(),
-          ledger:Object.keys(manifest.scheduling?.decks||{}).map(id=>queryDeckRef(manifest.scheduling.decks,id)).sort()};
+          deck:Object.keys(configuration.decks).map(id=>queryDeckRef(configuration.decks,id)).sort()};
       };
       const searchRow=filters.createDiv({cls:"srs-query-row"});
       // Searching every card is slow, so typing only marks the search pending; Enter or Search runs it.
@@ -121,7 +118,7 @@
       const list=browser.createDiv({cls:"srs-card-list"}), editor=browser.createDiv({cls:"srs-card-editor"});
       const emptyEditor=()=>{editor.empty();editor.createEl("p",{text:"Select a card to preview its question and answer, suspend it, or edit its tags.",cls:"srs-empty"});};
       emptyEditor();
-      const entries=available.map(card=>({card,fields:browserSearchFields(card,cardTags(card),manifest.scheduling?.decks[card.deck_id]?.name)}));
+      const entries=available.map(card=>({card,fields:browserSearchFields(card,cardTags(card))}));
       const searchContent=homepage.createEl("button",{text:"Search card content"});
       const scope=managerScope();
       searchContent.onclick=()=>checkContent(managerScope(),true);
@@ -187,7 +184,7 @@
         try{
           const parsed=parseQuery(managerQuery);
           predicate=queryPredicate(parsed,{manifest,timing:manifest.timing,today,report,audit,studyCard,fields:card=>fieldsById.get(card.id),
-            value:card=>states.get(card.id),inDeck:deckMatches,resolveDeck:value=>resolveQueryDeck(configuration.decks,value),...queryDeckOptions()});
+            value:card=>states.get(card.id),inDeck:deckMatches,resolveDeck:value=>resolveQueryDeck(configuration.decks,value)});
           tree=parsed;
         }catch(e){queryError=e.message;showQueryStatus(false);return;}
         const problem=tree&&queryDeckProblem(tree);

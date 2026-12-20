@@ -25,20 +25,16 @@
         "type": "object",
         "required": [
           "name",
-          "settings",
-          "reviews_per_day"
+          "settings"
         ],
         "properties": {
           "name": {
             "type": "string"
           },
-          "imported_preset": {
-            "type": "string"
-          },
           "settings": {
             "allOf": [
               {
-                "$ref": "data.schema.json#/$defs/SchedulerOptions"
+                "$ref": "data.schema.json#/$defs/SchedulerParameters"
               },
               {
                 "required": [
@@ -49,10 +45,6 @@
                 ]
               }
             ]
-          },
-          "reviews_per_day": {
-            "type": "integer",
-            "minimum": 0
           }
         }
       }
@@ -228,9 +220,6 @@
         "not": {
           "$ref": "#/$defs/Filter"
         },
-        "include_children": {
-          "type": "boolean"
-        },
         "properties": {
           "type": "object",
           "additionalProperties": {
@@ -260,13 +249,6 @@
           }
         },
         "paths": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          }
-        },
-        "deck_ids": {
           "type": "array",
           "items": {
             "type": "string",

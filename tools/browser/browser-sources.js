@@ -23,10 +23,10 @@ function blockMetadata(metadata,block){
   return {...metadata,$front:block.front,$back:block.back,tags:[...new Set([...sourceTagList(metadata.tags),...block.tags])]};
 }
 
-// Anki's special template fields, added to the note's own fields.
+// Anki's special template fields, added to the note's own fields. Cards have no single
+// deck (study decks are filters and may overlap), so Deck and Subdeck are blank.
 function templateFields(card,fields,metadata,manifest){
-  const deck=manifest.scheduling?.decks[card.deck_id]?.name;
-  return {...fields,Deck:deck||"",Subdeck:deck?.split("::").at(-1)||"",Card:card.template.key,Type:card.anki_notetype,
+  return {...fields,Deck:"",Subdeck:"",Card:card.template.key,Type:card.anki_notetype,
     Tags:Array.isArray(metadata.tags)?metadata.tags.join(" "):String(metadata.tags||"")};
 }
 

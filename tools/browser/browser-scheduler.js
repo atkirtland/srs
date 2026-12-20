@@ -38,7 +38,7 @@ function createFSRSScheduler(settings) {
 }
 
 function createFSRSEngine(options) {
-  validateOptions(options);
+  validateOptions(options,false);
   if (options.weights) {
     if (!options.parameter_policy) throw Error("Source Anki version is unconfirmed. Run desktop verification before rating.");
     if (![17, 19, 21].includes(options.weights.length) || options.weights.some(x => !Number.isFinite(x)))

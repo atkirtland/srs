@@ -59,14 +59,13 @@
         }
         search.oninput=()=>{sourceSearchQuery=search.value;renderSources();};renderSources();return;
       }
-      homepage.createEl("p",{text:"Changes apply to future answers. Current memory states and due dates are preserved. Imported deck limits and daily counters remain in force."});
+      homepage.createEl("p",{text:"Changes apply to future answers. Current memory states and due dates are preserved. Daily limits are set on study decks."});
       const profileForms=[];
       for(const [id,profile] of Object.entries(configuration.profiles)){
         const row=homepage.createEl("details",{cls:"srs-profile"});row.createEl("summary",{text:profile.name||id});
         row.createEl("p",{text:`Train on desktop from tools/: uv run python srs.py train --profile ${id} --apply`});
         const fields={};profileForms.push(row);
         for(const [key,label,value,type] of [["name","Name",profile.name,"text"],["desired_retention","Desired retention (0–1)",profile.settings.desired_retention,"number"],
-          ["new_cards_per_day","New cards per day",profile.settings.new_cards_per_day,"number"],["reviews_per_day","Reviews per day",profile.reviews_per_day,"number"],
           ["learning_steps","Learning steps in minutes",profile.settings.learning_steps.join(", "),"text"],["relearning_steps","Relearning steps in minutes",profile.settings.relearning_steps.join(", "),"text"]]){
           const labelEl=row.createEl("label",{text:label});fields[key]=labelEl.createEl("input",{type,value:String(value),attr:{"aria-label":`${profile.name||id}: ${label}`}});
           fields[key].oninput=()=>{managerDirty=true;for(const other of profileForms)if(other!==row){other.querySelectorAll("input").forEach(e=>e.disabled=true);other.querySelectorAll("button").forEach(e=>e.disabled=true);}notice.textContent="Unsaved profile changes. Save or discard before navigating.";};
@@ -76,8 +75,7 @@
           if(busy)return;busy=true;
           try{
             const replacement=JSON.parse(JSON.stringify(configuration)),next=replacement.profiles[id];
-            next.name=fields.name.value.trim()||id;next.reviews_per_day=Number(fields.reviews_per_day.value);
-            for(const key of ["desired_retention","new_cards_per_day"])next.settings[key]=Number(fields[key].value);
+            next.name=fields.name.value.trim()||id;next.settings.desired_retention=Number(fields.desired_retention.value);
             for(const key of ["learning_steps","relearning_steps"])next.settings[key]=fields[key].value.trim()?fields[key].value.split(",").map(x=>Number(x.trim())):[];
             validateStudy(replacement);
             await commitStudy(replacement);
@@ -122,19 +120,18 @@
       const limits={};
       for(const [key,title] of [["review_limit","Daily review limit"],["new_limit","Daily new card limit"]])
         limits[key]=form.createEl("label",{text:title}).createEl("input",{type:"number",value:previous?.[key]??"",attr:{min:"0",step:"1",placeholder:"No limit","aria-label":title}});
-      form.createEl("p",{text:"Limits cover this deck and its children. A card counts against every limited deck that holds it, so the strictest limit wins; 0 parks the deck. Blank means no limit.",cls:"srs-muted"});
+      form.createEl("p",{text:"Limits cover this deck and its children. Studying a deck applies its limits and its parents'; a subdeck's limit holds back a card only when every subdeck holding it is at its limit. Every answer counts toward each limited deck holding the card. 0 parks the deck. Blank means no limit.",cls:"srs-muted"});
       // The deck's filter as a query. A filter queries can't write stays as stored.
       let initial="",unwritable=null;
       if(pendingDeckQuery!==null){initial=pendingDeckQuery;pendingDeckQuery=null;}
-      else if(previous){try{initial=filterToQuery(previous.filter,{ledgerName:id=>queryDeckRef(manifest.scheduling?.decks||{},id)});}catch(e){unwritable=e.message;}}
+      else if(previous){try{initial=filterToQuery(previous.filter);}catch(e){unwritable=e.message;}}
       const queryLabel=form.createEl("label",{text:"Cards"});
       const query=queryInput(queryLabel,{value:initial,label:"Deck query",placeholder:"group:chinese-vocab tag:hsk/1",onInput:()=>{change();preview();},
         vocab:()=>{
           const tags=new Set(),groups=new Set(),templates=new Set(),paths=new Set();
           for(const card of available)if(!card.retired){const c=browserStudyCard(card);for(const t of [...c.source_tags,...(card.card_settings?.tags||[])])tags.add(String(t));groups.add(card.group);templates.add(card.template_key);if(card.source?.path)paths.add(card.source.path);}
           const sorted=set=>[...set].filter(Boolean).sort();
-          return {tag:sorted(tags),group:sorted(groups),rule:sorted(groups),template:sorted(templates),path:sorted(paths),
-            ledger:Object.keys(manifest.scheduling?.decks||{}).map(id=>queryDeckRef(manifest.scheduling.decks,id)).sort()};
+          return {tag:sorted(tags),group:sorted(groups),rule:sorted(groups),template:sorted(templates),path:sorted(paths)};
         }});
       query.disabled=Boolean(unwritable);
       const queryInfo=form.createEl("p",{cls:"srs-muted",attr:{role:"status"}});
@@ -146,7 +143,7 @@
         if(unwritable||previous&&query.value===initial)return {filter:previous.filter};
         try{
           const tree=parseQuery(query.value);
-          return {filter:tree?queryToFilter(tree,queryDeckOptions()):{groups:[]}};
+          return {filter:tree?queryToFilter(tree):{groups:[]}};
         }catch(e){return {error:e.message};}
       };
       function preview(){

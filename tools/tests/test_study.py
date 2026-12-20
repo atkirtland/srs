@@ -19,16 +19,13 @@ WEIGHTS=[0.4, 0.6, 2.4, 5.8, 4.9, 0.9, 0.8, 0.01, 1.5, 0.1, 0.9, 2.0, 0.1, 0.3, 
 def profile():
     return {'name':'Vocabulary','settings':dict(algorithm='FSRS-6',weights=WEIGHTS,parameter_policy='legacy-test',
             desired_retention=.85,maximum_interval=36500,minimum_interval=1,learning_steps=[1,10],relearning_steps=[10],
-            new_cards_per_day=20,enable_fuzz=False),'reviews_per_day':200,'imported_preset':'1'}
+            enable_fuzz=False)}
 
 
 def manifest():
     return dict(format_version=2,import_id='original',revision='r',partition_count=1,collection_key='c',
         timing=dict(timezone='America/Chicago',rollover_hour=3,day_zero='2000-01-01'),
-        scheduling=dict(source_anki_version='26.9.4',parameter_policy='legacy-test',collection={},
-        presets={'1':{'id':'1','settings':dict(fsrs_params_5=WEIGHTS,desired_retention=.85,maximum_review_interval=36500,
-        minimum_lapse_interval=1,learn_steps=[1,10],relearn_steps=[10],new_per_day=20,reviews_per_day=200)}},
-        decks={'a':dict(id='a',name='Vocabulary',parent_id=None,normal={'config_id':'1'},common={})}))
+        scheduling=dict(source_anki_version='26.9.4',parameter_policy='legacy-test',collection={}))
 
 
 def configuration():
@@ -221,7 +218,7 @@ class StudyTests(unittest.TestCase):
     def test_newly_resolved_imported_card_keeps_its_uid_and_saved_schedule(self):
         (self.root/'words.csv').write_text('anki_note_id,word,definition\n12,spume,foam\n')
         card=dict(id='anki:collection:card:999',note_uid='anki:12',anki_notetype='Basic',anki_ordinal=0,group=None,template_key=None,
-                  source=None,deck_id='a',baseline={'state':2,'due':123,'stability':7},queue=2)
+                  source=None,baseline={'state':2,'due':123,'stability':7},queue=2)
         study.write(self.data/'imports/r/cards-00000.json',[card])
         result=self.refresh();self.assertEqual(result['added'],0);self.assertEqual(result['updated'],1)
         _,cards=study.load_cards(self.data)
@@ -251,7 +248,7 @@ class StudyTests(unittest.TestCase):
         self.assertEqual(self.refresh()['added'],0)
 
     def test_filters_and_profile_precedence_are_independent_of_identity(self):
-        card=dict(id='stable',group='words',template_key='recognition',deck_id='a',source={'path':'wiki/words/a.md'},properties={'production':True},card_settings={'tags':['hard']})
+        card=dict(id='stable',group='words',template_key='recognition',source={'path':'wiki/words/a.md'},properties={'production':True},card_settings={'tags':['hard']})
         query={'all':[{'paths':['wiki/words']},{'tags':['hard']},{'properties':{'production':True}}],'not':{'templates':['reverse']}}
         self.assertTrue(study.matches(card,query,manifest()))
         self.assertFalse(study.matches(card,{'any':[{'tags':['missing']},{'properties':{'missing':{'exists':True}}}]},manifest()))
@@ -270,7 +267,7 @@ class StudyTests(unittest.TestCase):
     def training_fixture(self):
         cards=[];events=[];start=1736956800000
         for i in range(55):
-            cid=f'card-{i}';cards.append(dict(id=cid,deck_id='a'))
+            cid=f'card-{i}';cards.append(dict(id=cid))
             for j in range(22):
                 events.append(dict(kind='historical_review',id=f'anki:c:{i*100+j}',card_id=cid,review_time_ms=start+j*86400000,
                                    rating=1 if (i+j)%9==0 else 4 if (i+j)%7==0 else 3,review_type=0 if j==0 else 1))

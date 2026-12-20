@@ -61,40 +61,14 @@
     },
     "SchedulerConfig": {"type": "object", "properties": {"scheduler_version": {"const": "ts-fsrs@5.2.3/FSRS-6"}, "settings": {"$ref": "#/$defs/SchedulerParameters"}}, "required": ["scheduler_version", "settings"]},
     "SchedulerOptions": {"allOf": [{"$ref": "#/$defs/SchedulerParameters"}, {"required": ["new_cards_per_day"]}]},
-    "Preset": {
-      "type": "object",
-      "properties": {"id": {"type": "string"}, "settings": {"$ref": "#/$defs/PresetSettings"}},
-      "required": ["id", "settings"]
-    },
-    "Deck": {
-      "type": "object",
-      "properties": {
-        "id": {"type": "string"},
-        "name": {"type": "string"},
-        "parent_id": {"anyOf": [{"type": "string"}, {"type": "null"}]},
-        "normal": {"$ref": "#/$defs/DeckLimits"},
-        "common": {
-          "type": "object",
-          "properties": {
-            "last_day_studied": {"type": "integer"},
-            "new_studied": {"type": "integer"},
-            "review_studied": {"type": "integer"}
-          },
-          "required": ["last_day_studied", "new_studied", "review_studied"]
-        }
-      },
-      "required": ["id", "name", "parent_id", "normal", "common"]
-    },
     "SchedulingMetadata": {
       "type": "object",
       "properties": {
-        "presets": {"type": "object", "additionalProperties": {"$ref": "#/$defs/Preset"}},
-        "decks": {"type": "object", "additionalProperties": {"$ref": "#/$defs/Deck"}},
         "collection": {"$ref": "#/$defs/CollectionSettings"},
         "source_anki_version": {"anyOf": [{"type": "string"}, {"type": "null"}]},
         "parameter_policy": {"anyOf": [{"type": "string"}, {"type": "null"}]}
       },
-      "required": ["presets", "decks", "collection", "source_anki_version", "parameter_policy"]
+      "required": ["collection", "source_anki_version", "parameter_policy"]
     },
     "Manifest": {
       "type": "object",
@@ -161,8 +135,6 @@
         "note_uid": {"type": "string"},
         "note_id": {"type": "string"},
         "group": {"anyOf": [{"type": "string"}, {"type": "null"}]},
-        "deck_id": {"type": "string"},
-        "original_deck_id": {"anyOf": [{"type": "string"}, {"type": "null"}]},
         "anki_notetype": {"anyOf": [{"type": "string"}, {"type": "null"}]},
         "anki_ordinal": {"type": "integer", "minimum": 0},
         "template_key": {"anyOf": [{"type": "string"}, {"type": "null"}]},
@@ -194,8 +166,6 @@
       "required": [
         "id",
         "anki_card_id",
-        "deck_id",
-        "original_deck_id",
         "anki_notetype",
         "anki_ordinal",
         "template_key",
@@ -331,7 +301,7 @@
         "review_time_ms": {"type": "integer"},
         "kind": {"const": "answer"},
         "card_id": {"type": "string"},
-        "deck_id": {"type": "string"},
+        "deck_id": {"type": "string", "description": "Legacy: the card's imported Anki deck. Answers no longer record it."},
         "import_id": {"type": "string"},
         "parent": {"type": "string"},
         "duration_ms": {"type": "number", "minimum": 0},
@@ -351,7 +321,6 @@
         "review_time_ms",
         "kind",
         "card_id",
-        "deck_id",
         "import_id",
         "parent",
         "duration_ms",
@@ -419,43 +388,7 @@
       "required": ["notes", "cards", "review_events", "issues", "content_problems", "verification"]
     },
     "Device": {"type": "string", "pattern": "^(anki|computer|android|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"},
-    "PresetSettings": {
-      "type": "object",
-      "properties": {
-        "desired_retention": {"type": "number"},
-        "maximum_review_interval": {"type": "integer"},
-        "minimum_lapse_interval": {"type": "integer"},
-        "new_per_day": {"type": "integer"},
-        "reviews_per_day": {"type": "integer"},
-        "learn_steps": {"type": "array", "items": {"type": "number"}},
-        "relearn_steps": {"type": "array", "items": {"type": "number"}},
-        "fsrs_params_4": {"type": "array", "items": {"type": "number"}},
-        "fsrs_params_5": {"type": "array", "items": {"type": "number"}},
-        "fsrs_params_6": {"type": "array", "items": {"type": "number"}}
-      },
-      "required": [
-        "desired_retention",
-        "maximum_review_interval",
-        "minimum_lapse_interval",
-        "new_per_day",
-        "reviews_per_day",
-        "learn_steps",
-        "relearn_steps"
-      ]
-    },
     "DailyOverride": {"type": "object", "properties": {"limit": {"type": "integer"}, "today": {"type": "integer"}}, "required": []},
-    "DeckLimits": {
-      "type": "object",
-      "properties": {
-        "config_id": {"type": ["string", "integer"]},
-        "desired_retention": {"type": "number"},
-        "new_limit": {"type": "integer"},
-        "review_limit": {"type": "integer"},
-        "new_limit_today": {"$ref": "#/$defs/DailyOverride"},
-        "review_limit_today": {"$ref": "#/$defs/DailyOverride"}
-      },
-      "required": []
-    },
     "CollectionSettings": {
       "type": "object",
       "properties": {

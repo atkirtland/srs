@@ -1,26 +1,9 @@
 // Browser implementation bundled into ../view.js by build.py. No runtime tooling.
+// A card's scheduler settings come from its study profile.
 function effectiveSettings(card, manifest) {
-  if(manifest.study){
-    const id=studyProfileId(card,manifest.study,manifest),profile=manifest.study.profiles[id];
-    const deck=manifest.scheduling.decks[card.deck_id];
-    const retention=profile.imported_preset===deck?.normal?.config_id ? deck.normal.desired_retention : undefined;
-    return {...profile.settings,preset_id:id,desired_retention:retention??profile.settings.desired_retention};
-  }
-  if (!manifest.scheduling) return manifest.scheduler;
-  const meta = manifest.scheduling;
-  const deck = meta.decks[card.deck_id];
-  const preset = meta.presets[deck.normal.config_id || "1"];
-  const s = preset.settings;
-  const field = ["fsrs_params_6", "fsrs_params_5", "fsrs_params_4"].find(k => s[k]?.length);
-  return {
-    algorithm: "FSRS-6", weights: s[field] || [], parameter_field: field,
-    parameter_policy: meta.parameter_policy, source_anki_version: meta.source_anki_version,
-    preset_id: preset.id, desired_retention: deck.normal.desired_retention ?? s.desired_retention,
-    maximum_interval: s.maximum_review_interval, minimum_interval: s.minimum_lapse_interval,
-    learning_steps: s.learn_steps, relearning_steps: s.relearn_steps,
-    new_cards_per_day: s.new_per_day, enable_fuzz: false,
-    short_term_with_steps: Boolean(meta.collection.fsrsShortTermWithStepsEnabled)
-  };
+  if (!manifest.study) return manifest.scheduler;
+  const id = studyProfileId(card, manifest.study, manifest);
+  return {...manifest.study.profiles[id].settings, preset_id: id};
 }
 function renderV2(template, fields, ordinal = 0, answer = false, options = {}) {
   if (options.allow_javascript !== true && /<script\b|\bon\w+\s*=|javascript:/i.test(template)) throw Error("Unsupported template operation: JavaScript (enable allow_javascript in config/cards.json)");
@@ -192,95 +175,21 @@ function queueKind(card, value, manifest, now, today = dayNumber(now, manifest.t
   }
   return null;
 }
-function deckTree(cards, states, manifest, now, activity = [], aggregates = null) {
-  const meta = manifest.scheduling;
-  if (!meta) return [];
-  const today = dayNumber(now, manifest.timing);
-  const nodes = new Map(Object.values(meta.decks).map(deck => [deck.id, {...deck, children: [],
-    new: 0, review: 0, intraday: 0, interday: 0, errors: 0, total: 0}]));
-  if(aggregates)for(const [id,raw] of aggregates.raw){const node=nodes.get(id);if(node)for(const key of ["new","review","intraday","interday","errors","total"])node[key]=raw[key]||0;}
-  for (const c of cards) {
-    if (c.retired) continue;
-    const node = nodes.get(c.deck_id);
-    if (!node) continue;
-    node.total++;
-    if (c.content_error) node.errors++;
-    const kind = queueKind(c, states.get(c.id), manifest, now, today);
-    if (kind) node[kind]++;
-  }
-  const roots = [];
-  for (const n of nodes.values()) (nodes.get(n.parent_id)?.children || roots).push(n);
-  const added = aggregates?.added || new Map(), introduced = new Set();
-  const byCard = new Map(cards.map(c => [c.id, c]));
-  const currentDay = studyDay(now, manifest.timing);
-  for (const event of activity) {
-    if (event.kind === "anki_state" || event.kind === "historical_review" || event.kind === "scheduling_baseline" || studyDay(event.review_time_ms, manifest.timing) !== currentDay) continue;
-    const card = byCard.get(event.card_id);
-    if (!card) continue;
-    if (event.was_new && introduced.has(card.id)) continue;
-    if (event.was_new) introduced.add(card.id);
-    let node = nodes.get(card.deck_id);
-    while (node) {
-      const value = added.get(node.id) || {new: 0, review: 0};
-      if (event.was_new) value.new++;
-      else if (!event.early && (event.was_review ?? event.state.state === State.Review)) value.review++;
-      added.set(node.id, value);
-      node = nodes.get(node.parent_id);
-    }
-  }
-  const visit = (n, parent) => {
-    const preset = meta.presets[n.normal.config_id || "1"]?.settings;
-    let limits = {new: 9999, review: 9999};
-    if (preset) {
-      const limit = (kind, fallback) => {
-        const override = n.normal[`${kind}_limit_today`];
-        return override && (override.today ?? 0) === today ? override.limit ?? 0 : n.normal[`${kind}_limit`] ?? fallback;
-      };
-      const counts = n.common.last_day_studied === today ? n.common : {};
-      const extra = added.get(n.id) || {};
-      const studiedNew = (counts.new_studied || 0) + (extra.new || 0);
-      const studiedReview = (counts.review_studied || 0) + (extra.review || 0);
-      limits.review = Math.max(0, limit("review", preset.reviews_per_day) - studiedReview - (meta.collection.newCardsIgnoreReviewLimit ? 0 : studiedNew));
-      limits.new = Math.max(0, limit("new", preset.new_per_day) - studiedNew);
-      if (!meta.collection.newCardsIgnoreReviewLimit) limits.new = Math.min(limits.new, limits.review);
-    }
-    if (parent && meta.collection.applyAllParentLimits) {
-      limits.new = Math.min(limits.new, parent.new); limits.review = Math.min(limits.review, parent.review);
-    }
-    n.children.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
-    for (const child of n.children) {
-      visit(child, limits);
-      for (const kind of ["new", "review", "intraday", "interday", "errors", "total"]) n[kind] += child[kind];
-    }
-    n.interday = Math.min(n.interday, limits.review);
-    n.review = Math.min(n.review, limits.review - n.interday);
-    n.new = Math.min(n.new, limits.new);
-    if (!meta.collection.newCardsIgnoreReviewLimit) n.new = Math.min(n.new, limits.review - n.interday - n.review);
-    n.learning = n.intraday + n.interday;
-  };
-  roots.sort((a,b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
-  roots.forEach(n => visit(n, null));
-  return roots.filter(n => !(n.id === "1" && n.total === 0 && !n.children.length && roots.length > 1));
-}
-function reviewQueueV2(cards, states, events, manifest, now, group, introducedCount, deckId = null, skipped = new Set(), cardFilter = null, precomputedTree = null, context = null) {
-  if (!manifest.scheduling) return reviewQueue(cards, states, events, manifest, now, group, introducedCount);
-  const tree = precomputedTree || deckTree(cards, states, manifest, now, events);
-  const nodesById = context?.nodesById || new Map(), kinds = context?.kinds || new Map(), today = dayNumber(now, manifest.timing);
+// Cards to study now in `deckId` (a study deck id, or null for all cards), best first,
+// under the study-deck daily limits. The reference for SchedulingIndex, which keeps the
+// same result current. `kinds` caches queue kinds across calls with one `now`.
+function reviewQueueV2(cards, states, events, manifest, now, {group = "", deckId = null, skipped = new Set(), memberships = null, kinds = new Map()} = {}) {
+  if (!manifest.scheduling) return reviewQueue(cards, states, events, manifest, now, group);
+  const today = dayNumber(now, manifest.timing), study = manifest.study;
   const kindOf = c => {
     if (!kinds.has(c.id)) kinds.set(c.id, queueKind(c, states.get(c.id), manifest, now, today));
     return kinds.get(c.id);
   };
-  const find = nodes => {for (const n of nodes) {nodesById.set(n.id,n); find(n.children);}};
-  if(!nodesById.size)find(tree);
-  const node = nodesById.get(deckId);
-  const selected = node ? [node] : tree;
-  const allowed = new Map();
-  // Study-deck limits are shared by every root, so allocate kind by kind across
-  // roots; native allowances are per root, which keeps the old result without them.
-  const limited = studyLimitedDecks(manifest.study), ignoreReview = Boolean(manifest.scheduling.collection?.newCardsIgnoreReviewLimit);
-  let cardDecks = null, studyBudgets = null;
-  if (limited.size) {
-    cardDecks = studyLimitCardDecks(limited, context?.memberships || studyMemberships(cards, manifest.study, manifest));
+  const limited = studyLimitedDecks(study), ignoreReview = Boolean(manifest.scheduling.collection?.newCardsIgnoreReviewLimit);
+  if (deckId != null || limited.size) memberships ??= studyMemberships(cards, study, manifest);
+  let cardDecks = null, budgets = null;
+  if (studyScopeLimited(study, limited, deckId)) {
+    cardDecks = studyLimitCardDecks(limited, memberships);
     const studied = new Map(), introduced = new Set(), currentDay = studyDay(now, manifest.timing);
     for (const event of events || []) {
       if (event.kind === "anki_state" || event.kind === "historical_review" || event.kind === "scheduling_baseline" || event.kind === "card_settings" || studyDay(event.review_time_ms, manifest.timing) !== currentDay) continue;
@@ -289,36 +198,20 @@ function reviewQueueV2(cards, states, events, manifest, now, group, introducedCo
       const kind = studyLimitKind(event);
       if (kind) addStudyLimitActivity(studied, cardDecks.get(event.card_id), kind);
     }
-    studyBudgets = studyLimitBudgets(limited, studied, ignoreReview);
+    budgets = studyLimitBudgets(limited, studied, ignoreReview);
   }
-  const rootOf = new Map(), budgets = new Map();
-  for (const n of selected) {
-    const gather = p => {rootOf.set(p.id, n); p.children.forEach(gather);}; gather(n);
-    budgets.set(n.id, {new:n.new,review:n.review,interday:n.interday,intraday:n.intraday});
-  }
-  const eligible = cards.filter(c => rootOf.has(c.deck_id) && (!group || c.group === group) && (!cardFilter || cardFilter(c)) && states.has(c.id));
+  const eligible = cards.filter(c => (deckId == null || memberships.get(deckId)?.has(c.id)) && (!group || c.group === group) && states.has(c.id));
   const dueDay = c => states.get(c.id)?.state?.anki_due ?? c.anki_due ?? 0;
   eligible.sort((a,b) => Number(skipped.has(a.id))-Number(skipped.has(b.id)) || dueDay(a) - dueDay(b) || a.id.localeCompare(b.id));
-  const used = new Map();
+  const chosen = [];
   for (const kind of ["intraday", "interday", "review", "new"]) for (const c of eligible) {
     if (kindOf(c) !== kind) continue;
-    const n = rootOf.get(c.deck_id), budget = budgets.get(n.id);
-    if (budget[kind] <= 0) continue;
-    let path = manifest.scheduling.decks[c.deck_id], ok = true;
-    const ancestors = [];
-    while (path) {
-      ancestors.push(path.id);
-      const entry = used.get(path.id) || {new:0,review:0,interday:0,intraday:0};
-      const target = nodesById.get(path.id);
-      if (target && entry[kind] >= target[kind]) ok = false;
-      if (path.id === n.id) break;
-      path = manifest.scheduling.decks[path.parent_id];
+    if (budgets) {
+      if (!studyLimitAllows(budgets, study, deckId, {has: id => memberships.get(id)?.has(c.id)}, kind, ignoreReview)) continue;
+      chargeStudyLimit(budgets, cardDecks.get(c.id), kind, ignoreReview);
     }
-    if (!ok || studyBudgets && !takeStudyLimit(studyBudgets, cardDecks.get(c.id), kind, ignoreReview)) continue;
-    for (const id of ancestors) {const entry = used.get(id) || {new:0,review:0,interday:0,intraday:0};entry[kind]++;used.set(id,entry);}
-    budget[kind]--; allowed.set(c.id,c);
+    chosen.push(c);
   }
-  const chosen = [...allowed.values()];
   const priority = c => {
     const kind=kindOf(c);
     return kind==="intraday" ? (states.get(c.id).state.due>now?4:0) : kind==="interday"?1:kind==="review"?2:3;
@@ -326,7 +219,7 @@ function reviewQueueV2(cards, states, events, manifest, now, group, introducedCo
   chosen.sort((a,b)=>priority(a)-priority(b) || (states.get(a.id).state.due||0)-(states.get(b.id).state.due||0) || a.id.localeCompare(b.id));
   return {cards: chosen, fresh: chosen.filter(c => kindOf(c) === "new").length,
     learning:chosen.filter(c => ["intraday","interday"].includes(kindOf(c))).length,
-    review:chosen.filter(c => kindOf(c) === "review").length, tree};
+    review:chosen.filter(c => kindOf(c) === "review").length};
 }
 function reviewIntervalLabel(state, now, timing) {
   if (state.queue === 2) return `${state.scheduled_days}d`;

@@ -32,7 +32,7 @@ function cardSettingsEvent(card,changes,{fields,deviceId,now}){
 // scheduler's state after it, and `early` marks an on-demand answer before the card was due.
 function answerEvent({card,value,next,rating,now,started,early,schedulerConfigId,deviceId,manifest,profileId}){
   return {format_version:2,kind:"answer",id:crypto.randomUUID(),device_id:deviceId,card_id:card.id,
-    deck_id:card.deck_id,...(profileId!==undefined?{profile_id:profileId}:{}),import_id:manifest.import_id,parent:value.parent,
+    ...(profileId!==undefined?{profile_id:profileId}:{}),import_id:manifest.import_id,parent:value.parent,
     review_time_ms:now,duration_ms:Math.max(0,now-started),rating,was_new:value.state.state===State.New,
     was_review:value.state.state===State.Review,...(early?{early:true}:{}),scheduler_config_id:schedulerConfigId,state:next};
 }

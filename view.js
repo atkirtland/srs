@@ -2534,7 +2534,7 @@ function createFSRSScheduler(settings) {
 }
 
 function createFSRSEngine(options) {
-  validateOptions(options);
+  validateOptions(options,false);
   if (options.weights) {
     if (!options.parameter_policy) throw Error("Source Anki version is unconfirmed. Run desktop verification before rating.");
     if (![17, 19, 21].includes(options.weights.length) || options.weights.some(x => !Number.isFinite(x)))
@@ -2660,28 +2660,11 @@ function nextStateV2(card, state, options, manifest, now, rating) {
     if (state.last_review !== void 0 && !Number.isFinite(state.last_review)) throw Error("Invalid last_review");
   }
 // Browser implementation bundled into ../view.js by build.py. No runtime tooling.
+// A card's scheduler settings come from its study profile.
 function effectiveSettings(card, manifest) {
-  if(manifest.study){
-    const id=studyProfileId(card,manifest.study,manifest),profile=manifest.study.profiles[id];
-    const deck=manifest.scheduling.decks[card.deck_id];
-    const retention=profile.imported_preset===deck?.normal?.config_id ? deck.normal.desired_retention : undefined;
-    return {...profile.settings,preset_id:id,desired_retention:retention??profile.settings.desired_retention};
-  }
-  if (!manifest.scheduling) return manifest.scheduler;
-  const meta = manifest.scheduling;
-  const deck = meta.decks[card.deck_id];
-  const preset = meta.presets[deck.normal.config_id || "1"];
-  const s = preset.settings;
-  const field = ["fsrs_params_6", "fsrs_params_5", "fsrs_params_4"].find(k => s[k]?.length);
-  return {
-    algorithm: "FSRS-6", weights: s[field] || [], parameter_field: field,
-    parameter_policy: meta.parameter_policy, source_anki_version: meta.source_anki_version,
-    preset_id: preset.id, desired_retention: deck.normal.desired_retention ?? s.desired_retention,
-    maximum_interval: s.maximum_review_interval, minimum_interval: s.minimum_lapse_interval,
-    learning_steps: s.learn_steps, relearning_steps: s.relearn_steps,
-    new_cards_per_day: s.new_per_day, enable_fuzz: false,
-    short_term_with_steps: Boolean(meta.collection.fsrsShortTermWithStepsEnabled)
-  };
+  if (!manifest.study) return manifest.scheduler;
+  const id = studyProfileId(card, manifest.study, manifest);
+  return {...manifest.study.profiles[id].settings, preset_id: id};
 }
 function renderV2(template, fields, ordinal = 0, answer = false, options = {}) {
   if (options.allow_javascript !== true && /<script\b|\bon\w+\s*=|javascript:/i.test(template)) throw Error("Unsupported template operation: JavaScript (enable allow_javascript in config/cards.json)");
@@ -2853,95 +2836,21 @@ function queueKind(card, value, manifest, now, today = dayNumber(now, manifest.t
   }
   return null;
 }
-function deckTree(cards, states, manifest, now, activity = [], aggregates = null) {
-  const meta = manifest.scheduling;
-  if (!meta) return [];
-  const today = dayNumber(now, manifest.timing);
-  const nodes = new Map(Object.values(meta.decks).map(deck => [deck.id, {...deck, children: [],
-    new: 0, review: 0, intraday: 0, interday: 0, errors: 0, total: 0}]));
-  if(aggregates)for(const [id,raw] of aggregates.raw){const node=nodes.get(id);if(node)for(const key of ["new","review","intraday","interday","errors","total"])node[key]=raw[key]||0;}
-  for (const c of cards) {
-    if (c.retired) continue;
-    const node = nodes.get(c.deck_id);
-    if (!node) continue;
-    node.total++;
-    if (c.content_error) node.errors++;
-    const kind = queueKind(c, states.get(c.id), manifest, now, today);
-    if (kind) node[kind]++;
-  }
-  const roots = [];
-  for (const n of nodes.values()) (nodes.get(n.parent_id)?.children || roots).push(n);
-  const added = aggregates?.added || new Map(), introduced = new Set();
-  const byCard = new Map(cards.map(c => [c.id, c]));
-  const currentDay = studyDay(now, manifest.timing);
-  for (const event of activity) {
-    if (event.kind === "anki_state" || event.kind === "historical_review" || event.kind === "scheduling_baseline" || studyDay(event.review_time_ms, manifest.timing) !== currentDay) continue;
-    const card = byCard.get(event.card_id);
-    if (!card) continue;
-    if (event.was_new && introduced.has(card.id)) continue;
-    if (event.was_new) introduced.add(card.id);
-    let node = nodes.get(card.deck_id);
-    while (node) {
-      const value = added.get(node.id) || {new: 0, review: 0};
-      if (event.was_new) value.new++;
-      else if (!event.early && (event.was_review ?? event.state.state === State.Review)) value.review++;
-      added.set(node.id, value);
-      node = nodes.get(node.parent_id);
-    }
-  }
-  const visit = (n, parent) => {
-    const preset = meta.presets[n.normal.config_id || "1"]?.settings;
-    let limits = {new: 9999, review: 9999};
-    if (preset) {
-      const limit = (kind, fallback) => {
-        const override = n.normal[`${kind}_limit_today`];
-        return override && (override.today ?? 0) === today ? override.limit ?? 0 : n.normal[`${kind}_limit`] ?? fallback;
-      };
-      const counts = n.common.last_day_studied === today ? n.common : {};
-      const extra = added.get(n.id) || {};
-      const studiedNew = (counts.new_studied || 0) + (extra.new || 0);
-      const studiedReview = (counts.review_studied || 0) + (extra.review || 0);
-      limits.review = Math.max(0, limit("review", preset.reviews_per_day) - studiedReview - (meta.collection.newCardsIgnoreReviewLimit ? 0 : studiedNew));
-      limits.new = Math.max(0, limit("new", preset.new_per_day) - studiedNew);
-      if (!meta.collection.newCardsIgnoreReviewLimit) limits.new = Math.min(limits.new, limits.review);
-    }
-    if (parent && meta.collection.applyAllParentLimits) {
-      limits.new = Math.min(limits.new, parent.new); limits.review = Math.min(limits.review, parent.review);
-    }
-    n.children.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
-    for (const child of n.children) {
-      visit(child, limits);
-      for (const kind of ["new", "review", "intraday", "interday", "errors", "total"]) n[kind] += child[kind];
-    }
-    n.interday = Math.min(n.interday, limits.review);
-    n.review = Math.min(n.review, limits.review - n.interday);
-    n.new = Math.min(n.new, limits.new);
-    if (!meta.collection.newCardsIgnoreReviewLimit) n.new = Math.min(n.new, limits.review - n.interday - n.review);
-    n.learning = n.intraday + n.interday;
-  };
-  roots.sort((a,b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
-  roots.forEach(n => visit(n, null));
-  return roots.filter(n => !(n.id === "1" && n.total === 0 && !n.children.length && roots.length > 1));
-}
-function reviewQueueV2(cards, states, events, manifest, now, group, introducedCount, deckId = null, skipped = new Set(), cardFilter = null, precomputedTree = null, context = null) {
-  if (!manifest.scheduling) return reviewQueue(cards, states, events, manifest, now, group, introducedCount);
-  const tree = precomputedTree || deckTree(cards, states, manifest, now, events);
-  const nodesById = context?.nodesById || new Map(), kinds = context?.kinds || new Map(), today = dayNumber(now, manifest.timing);
+// Cards to study now in `deckId` (a study deck id, or null for all cards), best first,
+// under the study-deck daily limits. The reference for SchedulingIndex, which keeps the
+// same result current. `kinds` caches queue kinds across calls with one `now`.
+function reviewQueueV2(cards, states, events, manifest, now, {group = "", deckId = null, skipped = new Set(), memberships = null, kinds = new Map()} = {}) {
+  if (!manifest.scheduling) return reviewQueue(cards, states, events, manifest, now, group);
+  const today = dayNumber(now, manifest.timing), study = manifest.study;
   const kindOf = c => {
     if (!kinds.has(c.id)) kinds.set(c.id, queueKind(c, states.get(c.id), manifest, now, today));
     return kinds.get(c.id);
   };
-  const find = nodes => {for (const n of nodes) {nodesById.set(n.id,n); find(n.children);}};
-  if(!nodesById.size)find(tree);
-  const node = nodesById.get(deckId);
-  const selected = node ? [node] : tree;
-  const allowed = new Map();
-  // Study-deck limits are shared by every root, so allocate kind by kind across
-  // roots; native allowances are per root, which keeps the old result without them.
-  const limited = studyLimitedDecks(manifest.study), ignoreReview = Boolean(manifest.scheduling.collection?.newCardsIgnoreReviewLimit);
-  let cardDecks = null, studyBudgets = null;
-  if (limited.size) {
-    cardDecks = studyLimitCardDecks(limited, context?.memberships || studyMemberships(cards, manifest.study, manifest));
+  const limited = studyLimitedDecks(study), ignoreReview = Boolean(manifest.scheduling.collection?.newCardsIgnoreReviewLimit);
+  if (deckId != null || limited.size) memberships ??= studyMemberships(cards, study, manifest);
+  let cardDecks = null, budgets = null;
+  if (studyScopeLimited(study, limited, deckId)) {
+    cardDecks = studyLimitCardDecks(limited, memberships);
     const studied = new Map(), introduced = new Set(), currentDay = studyDay(now, manifest.timing);
     for (const event of events || []) {
       if (event.kind === "anki_state" || event.kind === "historical_review" || event.kind === "scheduling_baseline" || event.kind === "card_settings" || studyDay(event.review_time_ms, manifest.timing) !== currentDay) continue;
@@ -2950,36 +2859,20 @@ function reviewQueueV2(cards, states, events, manifest, now, group, introducedCo
       const kind = studyLimitKind(event);
       if (kind) addStudyLimitActivity(studied, cardDecks.get(event.card_id), kind);
     }
-    studyBudgets = studyLimitBudgets(limited, studied, ignoreReview);
+    budgets = studyLimitBudgets(limited, studied, ignoreReview);
   }
-  const rootOf = new Map(), budgets = new Map();
-  for (const n of selected) {
-    const gather = p => {rootOf.set(p.id, n); p.children.forEach(gather);}; gather(n);
-    budgets.set(n.id, {new:n.new,review:n.review,interday:n.interday,intraday:n.intraday});
-  }
-  const eligible = cards.filter(c => rootOf.has(c.deck_id) && (!group || c.group === group) && (!cardFilter || cardFilter(c)) && states.has(c.id));
+  const eligible = cards.filter(c => (deckId == null || memberships.get(deckId)?.has(c.id)) && (!group || c.group === group) && states.has(c.id));
   const dueDay = c => states.get(c.id)?.state?.anki_due ?? c.anki_due ?? 0;
   eligible.sort((a,b) => Number(skipped.has(a.id))-Number(skipped.has(b.id)) || dueDay(a) - dueDay(b) || a.id.localeCompare(b.id));
-  const used = new Map();
+  const chosen = [];
   for (const kind of ["intraday", "interday", "review", "new"]) for (const c of eligible) {
     if (kindOf(c) !== kind) continue;
-    const n = rootOf.get(c.deck_id), budget = budgets.get(n.id);
-    if (budget[kind] <= 0) continue;
-    let path = manifest.scheduling.decks[c.deck_id], ok = true;
-    const ancestors = [];
-    while (path) {
-      ancestors.push(path.id);
-      const entry = used.get(path.id) || {new:0,review:0,interday:0,intraday:0};
-      const target = nodesById.get(path.id);
-      if (target && entry[kind] >= target[kind]) ok = false;
-      if (path.id === n.id) break;
-      path = manifest.scheduling.decks[path.parent_id];
+    if (budgets) {
+      if (!studyLimitAllows(budgets, study, deckId, {has: id => memberships.get(id)?.has(c.id)}, kind, ignoreReview)) continue;
+      chargeStudyLimit(budgets, cardDecks.get(c.id), kind, ignoreReview);
     }
-    if (!ok || studyBudgets && !takeStudyLimit(studyBudgets, cardDecks.get(c.id), kind, ignoreReview)) continue;
-    for (const id of ancestors) {const entry = used.get(id) || {new:0,review:0,interday:0,intraday:0};entry[kind]++;used.set(id,entry);}
-    budget[kind]--; allowed.set(c.id,c);
+    chosen.push(c);
   }
-  const chosen = [...allowed.values()];
   const priority = c => {
     const kind=kindOf(c);
     return kind==="intraday" ? (states.get(c.id).state.due>now?4:0) : kind==="interday"?1:kind==="review"?2:3;
@@ -2987,7 +2880,7 @@ function reviewQueueV2(cards, states, events, manifest, now, group, introducedCo
   chosen.sort((a,b)=>priority(a)-priority(b) || (states.get(a.id).state.due||0)-(states.get(b.id).state.due||0) || a.id.localeCompare(b.id));
   return {cards: chosen, fresh: chosen.filter(c => kindOf(c) === "new").length,
     learning:chosen.filter(c => ["intraday","interday"].includes(kindOf(c))).length,
-    review:chosen.filter(c => kindOf(c) === "review").length, tree};
+    review:chosen.filter(c => kindOf(c) === "review").length};
 }
 function reviewIntervalLabel(state, now, timing) {
   if (state.queue === 2) return `${state.scheduled_days}d`;
@@ -3266,12 +3159,11 @@ function hydrateCatalog(cards,notes,study) {
 }
 function validateStudyFilter(query) {
   if(!query || typeof query!=="object" || Array.isArray(query))throw Error("Filter must be an object");
-  const allowed=["all","any","not","paths","deck_ids","include_children","groups","templates","tags","tag_prefixes","properties","card_ids"];
+  const allowed=["all","any","not","paths","groups","templates","tags","tag_prefixes","properties","card_ids"];
   for(const key of Object.keys(query))if(!allowed.includes(key))throw Error(`Unknown filter field: ${key}`);
   for(const key of ["all","any"])if(key in query){if(!Array.isArray(query[key])||!query[key].length)throw Error(`Invalid ${key} filter`);query[key].forEach(validateStudyFilter);}
   if("not" in query)validateStudyFilter(query.not);
-  for(const key of ["paths","deck_ids","groups","templates","tags","tag_prefixes","card_ids"])if(key in query && (!Array.isArray(query[key])||query[key].some(x=>typeof x!=="string"||!x)))throw Error(`Invalid ${key} filter`);
-  if("include_children" in query && typeof query.include_children!=="boolean")throw Error("Invalid include_children filter");
+  for(const key of ["paths","groups","templates","tags","tag_prefixes","card_ids"])if(key in query && (!Array.isArray(query[key])||query[key].some(x=>typeof x!=="string"||!x)))throw Error(`Invalid ${key} filter`);
   if("properties" in query){
     if(!query.properties || typeof query.properties!=="object" || Array.isArray(query.properties))throw Error("Invalid properties filter");
     for(const value of Object.values(query.properties))if(value && typeof value==="object" && !Array.isArray(value) && (Object.keys(value).join()!=="exists"||typeof value.exists!=="boolean"))throw Error("Unknown property filter operator");
@@ -3284,11 +3176,6 @@ function matchesStudyFilter(card,query,manifest) {
   const path=card.source?.path||"";
   if(query.paths && !query.paths.some(p=>path===p||path.startsWith(p.replace(/\/$/,"")+"/")))return false;
   for(const [key,value] of [["groups",card.group],["templates",card.template_key],["card_ids",card.id]])if(query[key] && !query[key].includes(value))return false;
-  if(query.deck_ids){
-    let deck=manifest.scheduling.decks[card.deck_id];const ids=new Set([card.deck_id]);
-    while(query.include_children && deck?.parent_id){ids.add(deck.parent_id);deck=manifest.scheduling.decks[deck.parent_id];}
-    if(!query.deck_ids.some(id=>ids.has(id)))return false;
-  }
   if(query.tags?.length||query.tag_prefixes?.length){
     const tags=new Set([...(card.source_tags||[]),...(card.card_settings?.tags||[])]);
     if(query.tags && !query.tags.every(tag=>tags.has(tag)))return false;
@@ -3327,8 +3214,7 @@ function validateStudy(config) {
   if(config?.format_version!==1||!config.profiles||!Object.keys(config.profiles).length||!config.profiles[config.default_profile])throw Error("Invalid study configuration");
   for(const [id,profile] of Object.entries(config.profiles)){
     if(!id)throw Error("Empty profile ID");
-    validateOptions(profile.settings);validateSchedulerConfig({scheduler_version:SCHEDULER_VERSION,settings:profile.settings});
-    if(!Number.isSafeInteger(profile.reviews_per_day)||profile.reviews_per_day<0)throw Error(`Invalid review limit: ${id}`);
+    validateOptions(profile.settings,false);validateSchedulerConfig({scheduler_version:SCHEDULER_VERSION,settings:profile.settings});
     for(const key of ["learning_steps","relearning_steps"])if(!Array.isArray(profile.settings[key])||profile.settings[key].some(v=>!Number.isFinite(v)||v<=0))throw Error(`Invalid steps: ${id}`);
   }
   for(const rule of config.profile_rules||[]){if(!config.profiles[rule.profile])throw Error("Unknown assignment profile");validateStudyFilter(rule.filter);}
@@ -3356,21 +3242,14 @@ function studyDeckMatches(card,id,config,manifest) {
   if(matchesStudyFilter(card,deck.filter,manifest))return true;
   return Object.entries(config.decks).some(([child,d])=>d.parent_id===id && studyDeckMatches(card,child,config,manifest));
 }
+// The imported catalog metadata plus the editable study configuration.
 function studyRuntimeManifest(original,config) {
-  const meta=JSON.parse(JSON.stringify(original.scheduling));
-  for(const [id,profile] of Object.entries(config.profiles)){
-    const o=profile.settings, preset={id:`profile:${id}`,settings:{new_per_day:o.new_cards_per_day,reviews_per_day:profile.reviews_per_day,
-      desired_retention:o.desired_retention,maximum_review_interval:o.maximum_interval,minimum_lapse_interval:o.minimum_interval,
-      learn_steps:o.learning_steps,relearn_steps:o.relearning_steps}};
-    meta.presets[preset.id]=preset;
-    if(profile.imported_preset && meta.presets[profile.imported_preset])meta.presets[profile.imported_preset].settings={...meta.presets[profile.imported_preset].settings,...preset.settings};
-    const home=`profile:${id}`;
-    meta.decks[home]={id:home,name:profile.name||id,parent_id:null,normal:{config_id:preset.id},common:{}};
-  }
-  return {...original,scheduling:meta,study:config};
+  return {...original,study:config};
 }
-// Daily limits on study decks. A card counts against every limited deck that
-// contains it (parents include their children's cards), so the strictest wins.
+// Daily limits on study decks. Every answer counts against each limited deck holding the
+// card, but only the deck being studied decides what is shown: its own limit and its
+// parents' block a card, and below it a subdeck's limit blocks one only when every
+// subdeck holding the card is out of allowance (an unlimited sibling still shows it).
 // Reviews and interday learning use review_limit; new cards use new_limit and,
 // unless newCardsIgnoreReviewLimit, also review_limit. Intraday learning is free.
 function studyLimitedDecks(study){
@@ -3398,12 +3277,38 @@ function studyLimitBudgets(limited,studied,ignoreReviewLimit){
   }));
 }
 const studyLimitFields=(kind,ignoreReviewLimit)=>kind==="intraday"?[]:kind==="new"?(ignoreReviewLimit?["new"]:["new","review"]):["review"];
-// Takes one card's allowance from every limited deck holding it, or nothing.
-function takeStudyLimit(budgets,decks,kind,ignoreReviewLimit){
-  const fields=studyLimitFields(kind,ignoreReviewLimit),held=(decks||[]).filter(id=>budgets.has(id)).map(id=>budgets.get(id));
-  if(held.some(b=>fields.some(f=>b[f]<=0)))return false;
-  for(const b of held)for(const f of fields)b[f]--;
-  return true;
+const studyChildrenCache=new WeakMap();
+// Child deck ids by parent id (null for top-level decks).
+function studyDeckChildren(study){
+  let children=studyChildrenCache.get(study);
+  if(!children){
+    children=new Map();
+    for(const [id,deck] of Object.entries(study?.decks||{})){const parent=deck.parent_id??null;if(!children.has(parent))children.set(parent,[]);children.get(parent).push(id);}
+    if(study)studyChildrenCache.set(study,children);
+  }
+  return children;
+}
+// Whether a study deck or any deck above or below it has a daily limit.
+function studyScopeLimited(study,limited,scope){
+  if(!limited.size)return false;
+  for(let id=scope;id!=null;id=study.decks[id]?.parent_id)if(limited.has(id))return true;
+  const children=studyDeckChildren(study),below=id=>(children.get(id)||[]).some(c=>limited.has(c)||below(c));
+  return below(scope??null);
+}
+// Whether studying `scope` (a study deck id, or null for all cards) may show a card now.
+// `holds` answers has(deckId) for the study decks containing the card.
+function studyLimitAllows(budgets,study,scope,holds,kind,ignoreReviewLimit){
+  const fields=studyLimitFields(kind,ignoreReviewLimit);if(!fields.length)return true;
+  const open=id=>{const b=budgets.get(id);return !b||fields.every(f=>b[f]>0);};
+  for(let id=scope;id!=null;id=study.decks[id]?.parent_id)if(!open(id))return false;
+  const children=studyDeckChildren(study);
+  const below=id=>{const held=(children.get(id)||[]).filter(c=>holds.has(c));return !held.length||held.some(c=>open(c)&&below(c));};
+  return below(scope??null);
+}
+// A shown card uses allowance from every limited deck holding it.
+function chargeStudyLimit(budgets,decks,kind,ignoreReviewLimit){
+  const fields=studyLimitFields(kind,ignoreReviewLimit);
+  for(const id of decks||[]){const b=budgets.get(id);if(b)for(const f of fields)b[f]--;}
 }
 // Resolve direct filters once, then union children without counting a card twice.
 function studyMemberships(cards,config,manifest){
@@ -3427,20 +3332,12 @@ function studyMemberships(cards,config,manifest){
 }
 function studyDeckTree(cards,states,manifest,now,activity,skipped,group,memberships) {
   memberships=memberships||studyMemberships(cards,manifest.study,manifest);
-  const config=manifest.study, base=deckTree(cards,states,manifest,now,activity);
-  const queueContext={nodesById:new Map(),kinds:new Map(),memberships},limited=studyLimitedDecks(config).size>0;
-  const native=new Map();const visit=nodes=>nodes.forEach(n=>{native.set(n.id,n);visit(n.children);});visit(base);
-  const nodes=new Map();
-  for(const [id,deck] of Object.entries(config.decks)){
-    // Imported hierarchy filters can reuse the native counts without rescanning the catalog.
-    const descendants=[];const gather=parent=>{for(const [child,d] of Object.entries(config.decks))if(d.parent_id===parent){descendants.push(d);gather(child);}};gather(id);
-    const q=deck.filter, direct=Object.keys(q).length===2 && q.include_children===true && q.deck_ids?.length===1 &&
-      !descendants.some(d=>!d.filter.deck_ids?.every(x=>native.get(x)?.name.startsWith((native.get(q.deck_ids[0])?.name||"\0")+"::")));
-    const target=direct && !group && !limited && native.get(q.deck_ids[0]);
-    const queue=target || reviewQueueV2(cards,states,activity,manifest,now,group,undefined,null,skipped,c=>memberships.get(id).has(c.id),base,queueContext);
-    const matching=target ? null : cards.filter(c=>(!group||c.group===group)&&memberships.get(id).has(c.id));
-    nodes.set(id,{id,...deck,children:[],new:queue.new??queue.fresh,learning:queue.learning,review:queue.review,
-      errors:target?target.errors:matching.filter(c=>c.content_error).length,total:target?target.total:matching.length});
+  const kinds=new Map(),nodes=new Map();
+  for(const [id,deck] of Object.entries(manifest.study.decks)){
+    const queue=reviewQueueV2(cards,states,activity,manifest,now,{group,deckId:id,skipped,memberships,kinds});
+    const matching=cards.filter(c=>(!group||c.group===group)&&memberships.get(id).has(c.id));
+    nodes.set(id,{id,...deck,children:[],new:queue.fresh,learning:queue.learning,review:queue.review,
+      errors:matching.filter(c=>c.content_error).length,total:matching.length});
   }
   const roots=[];for(const node of nodes.values())(nodes.get(node.parent_id)?.children||roots).push(node);
   const sort=nodes=>{nodes.sort((a,b)=>a.name.localeCompare(b.name));nodes.forEach(n=>sort(n.children));};sort(roots);return roots;
@@ -3466,10 +3363,10 @@ function sourceBlocks(text) {
 function browserCardTags(sourceTags,card){return [...new Set([...sourceTags,...(card.card_settings?.tags||[])].map(tag=>String(tag).replace(/^#/,"")))];}
 
 // The text a query searches: front:, back:, and free words (text, which covers more).
-function browserSearchFields(card,tags,deckName){
+function browserSearchFields(card,tags){
   const paths=[card.source?.path,...(card.source?.candidates||[])].filter(Boolean).join(" ");
   return {front:card.frontText,back:card.backText,path:paths,id:[card.id,card.note_uid].join(" "),tags,
-    text:[card.id,card.note_uid,card.group,card.anki_notetype,card.template_key,paths,deckName,card.frontText,card.backText,card.content_error,...tags].join(" ")};
+    text:[card.id,card.note_uid,card.group,card.anki_notetype,card.template_key,paths,card.frontText,card.backText,card.content_error,...tags].join(" ")};
 }
 
 // Study days and dates. Day 0 is timing.day_zero.
@@ -3550,7 +3447,7 @@ function reviewHistoryLine(event){
 // The status line under a browser row; `day` is the due study day, null for a new card.
 function browserRowText(card,{suspended,day},manifest){
   const tags=card.card_settings?.tags?.length?" · "+card.card_settings.tags.join(", "):"";
-  return `${suspended?"Suspended":"Active"} · ${day===null?"New":`Due ${dateOfStudyDay(day,manifest.timing)}`} · ${card.group?card.group+"/":""}${card.template_key||card.anki_ordinal} · ${manifest.scheduling?.decks[card.deck_id]?.name||""}${tags}`;
+  return `${suspended?"Suspended":"Active"} · ${day===null?"New":`Due ${dateOfStudyDay(day,manifest.timing)}`} · ${card.group?card.group+"/":""}${card.template_key||card.anki_ordinal}${tags}`;
 }
 
 // One line of plain text for a rendered question or answer, like Anki's browser columns.
@@ -3576,7 +3473,7 @@ function cardAnswerPart(html,question=""){
 // parseQuery → queryToFilter → filterToQuery round-trips every stored filter.
 // Browser-only terms read card text or review state and never appear in a deck.
 
-const QUERY_DECK_FIELDS=new Set(["path","group","template","tag","prop","id","ledger"]);
+const QUERY_DECK_FIELDS=new Set(["path","group","template","tag","prop","id"]);
 const QUERY_BROWSER_FIELDS=new Set(["deck","front","back","is","due","again","attempts","time","lapses","attention","source","week"]);
 const QUERY_ALIASES={rule:"group"};
 const QUERY_IS=["due","overdue","new","suspended","error","reviewed","attention"];
@@ -3662,9 +3559,9 @@ function queryTerm(token){
   const parts=[{text:first.text.slice(colon+1),quoted:false},...rest].filter(part=>part.quoted||part.text);
   const value=parts.map(part=>part.text).join("");
   if(!parts.length)throw queryError(`${typed}: needs a value`,at);
-  // An unquoted leading = asks for an exact tag or ledger deck.
-  const exact=(field==="tag"||field==="ledger")&&!parts[0].quoted&&parts[0].text.startsWith("=");
-  if(field==="tag"||field==="ledger"){
+  // An unquoted leading = asks for an exact tag.
+  const exact=field==="tag"&&!parts[0].quoted&&parts[0].text.startsWith("=");
+  if(field==="tag"){
     const name=exact?value.slice(1):value;
     if(!name)throw queryError(`${typed}:= needs a value`,at);
     return {field,value:name,exact,at};
@@ -3758,7 +3655,7 @@ function queryDeckScope(tree,resolveDeck){
 
 const QUERY_ANY_OF=["paths","groups","templates","card_ids"];
 const queryUnique=values=>[...new Set(values)];
-const isNothingFilter=filter=>QUERY_ANY_OF.some(key=>Array.isArray(filter[key])&&!filter[key].length)||Array.isArray(filter.deck_ids)&&!filter.deck_ids.length;
+const isNothingFilter=filter=>QUERY_ANY_OF.some(key=>Array.isArray(filter[key])&&!filter[key].length);
 
 // AND of study filters: one object holds several constraints, so filters merge
 // unless they constrain the same field (all-of tag lists concatenate).
@@ -3784,17 +3681,16 @@ function queryAnyOf(filters){
   if(flat.some(filter=>!Object.keys(filter).length))return {};
   const merged=[];
   for(const filter of flat.filter(filter=>!isNothingFilter(filter))){
-    const keys=Object.keys(filter),key=keys.find(k=>QUERY_ANY_OF.includes(k)||k==="deck_ids");
-    const single=key&&keys.every(k=>k===key||key==="deck_ids"&&k==="include_children");
-    const target=single&&merged.find(other=>Object.keys(other).length===keys.length&&key in other&&(key!=="deck_ids"||Boolean(other.include_children)===Boolean(filter.include_children)));
+    const keys=Object.keys(filter),key=keys.length===1&&QUERY_ANY_OF.includes(keys[0])&&keys[0];
+    const target=key&&merged.find(other=>Object.keys(other).length===1&&key in other);
     if(target)target[key]=queryUnique([...target[key],...filter[key]]);
     else merged.push({...filter});
   }
   return !merged.length?QUERY_NOTHING():merged.length===1?merged[0]:{any:merged};
 }
 
-// Syntax tree → study filter. `resolveLedger` maps a ledger: value to a native deck ID.
-function queryToFilter(tree,{resolveLedger=value=>value}={}){
+// Syntax tree → study filter.
+function queryToFilter(tree){
   if(!tree)return QUERY_NOTHING();
   const problem=queryDeckProblem(tree);if(problem)throw Error(problem);
   const compile=node=>{
@@ -3808,7 +3704,6 @@ function queryToFilter(tree,{resolveLedger=value=>value}={}){
       case "template":return {templates:[node.value]};
       case "id":return {card_ids:[node.value]};
       case "tag":return node.exact?{tags:[node.value]}:{tag_prefixes:[node.value]};
-      case "ledger":{const id=resolveLedger(node.value);return node.exact?{deck_ids:[id]}:{deck_ids:[id],include_children:true};}
       case "prop":return {properties:{[node.name]:node.exists?{exists:true}:node.value}};
     }
   };
@@ -3826,8 +3721,8 @@ function queryPropertyValue(name,value){
 }
 
 // Study filter → query text. A blank result means the filter matches no card;
-// "*" means every card. `ledgerName` maps native deck IDs to the names queries show.
-function filterToQuery(filter,{ledgerName=id=>id}={}){
+// "*" means every card.
+function filterToQuery(filter){
   if(isNothingFilter(filter))return "";
   const join=(items,separator)=>items.map(item=>item.text).join(separator);
   // Each node prints as a list of AND-ed items; an item made of OR-ed parts is marked.
@@ -3837,7 +3732,6 @@ function filterToQuery(filter,{ledgerName=id=>id}={}){
     const anyOf=values=>items.push(values.length===1?{text:values[0]}:{text:values.join(" OR "),or:true});
     for(const [key,field] of [["paths","path"],["groups","group"],["templates","template"],["card_ids","id"]])
       if(node[key])anyOf(node[key].map(value=>`${field}:${queryValue(value)}`));
-    if(node.deck_ids)anyOf(node.deck_ids.map(id=>`ledger:${node.include_children?"":"="}${queryValue(ledgerName(id))}`));
     for(const tag of node.tags||[])items.push({text:`tag:=${queryValue(tag)}`});
     for(const tag of node.tag_prefixes||[])items.push({text:`tag:${queryValue(tag)}`});
     for(const [name,value] of Object.entries(node.properties||{})){
@@ -3867,7 +3761,7 @@ function filterToQuery(filter,{ledgerName=id=>id}={}){
 // a deck would (matchesStudyFilter), so Save as deck keeps the same cards.
 // env: manifest, studyCard(card) (card with source_tags and properties), fields(card)
 // ({text,front,back}), value(card) (review state entry), resolveDeck(name)→id,
-// inDeck(card,id), resolveLedger, today, timing, report, audit.
+// inDeck(card,id), today, timing, report, audit.
 function queryPredicate(tree,env){
   if(!tree)return ()=>true;
   const lower=value=>String(value||"").toLocaleLowerCase();
@@ -3877,7 +3771,7 @@ function queryPredicate(tree,env){
     if(node.op==="not"){const item=build(node.item);return card=>!item(card);}
     if(node.op==="and"||node.op==="or"){const items=node.items.map(build);return node.op==="and"?card=>items.every(f=>f(card)):card=>items.some(f=>f(card));}
     if(QUERY_DECK_FIELDS.has(node.field)){
-      const filter=queryToFilter(node,{resolveLedger:env.resolveLedger});
+      const filter=queryToFilter(node);
       return card=>matchesStudyFilter(env.studyCard(card),filter,env.manifest);
     }
     const stats=card=>env.report?.cards.get(card.id);
@@ -3942,7 +3836,7 @@ function querySuggestions(text,cursor,vocab,limit=12){
     return {start,end,items:fields.slice(0,limit).map(field=>({label:`${field}:`,insert:`${sign}${field}:`,detail:QUERY_DECK_FIELDS.has(field)?"deck-legal":"browser only"}))};
   }
   const typed=body.slice(0,colon).toLowerCase(),field=QUERY_ALIASES[typed]||typed;
-  let partial=body.slice(colon+1);const exact=(field==="tag"||field==="ledger")&&partial.startsWith("=")?"=":"";
+  let partial=body.slice(colon+1);const exact=field==="tag"&&partial.startsWith("=")?"=":"";
   partial=partial.slice(exact.length).replace(/^"/,"").toLocaleLowerCase();
   const values=(field==="is"?QUERY_IS:field==="attention"?Object.keys(AUDIT_REASONS):vocab[field]||[]).map(v=>Array.isArray(v)?v:[v,""]);
   const starts=values.filter(([v])=>String(v).toLocaleLowerCase().startsWith(partial));
@@ -3972,7 +3866,6 @@ const QUERY_HELP=[
   ["prop:year=2020","Source property equals a value; quote to compare text (prop:year=\"2020\")",true],
   ["prop:url","Source property is present (-prop:url: absent)",true],
   ["id:<card id>","This card",true],
-  ["ledger:<name>","Cards in this native scheduling deck or its children (ledger:=<name> for that deck only)",true],
   ["word, \"two words\"","Card text, path, tags or IDs contain this, ignoring case",false],
   ["front:word, back:word","Question or answer text contains this",false],
   ["deck:<name>","Cards in this study deck, including its children",false],
@@ -4018,7 +3911,7 @@ function cardSettingsEvent(card,changes,{fields,deviceId,now}){
 // scheduler's state after it, and `early` marks an on-demand answer before the card was due.
 function answerEvent({card,value,next,rating,now,started,early,schedulerConfigId,deviceId,manifest,profileId}){
   return {format_version:2,kind:"answer",id:crypto.randomUUID(),device_id:deviceId,card_id:card.id,
-    deck_id:card.deck_id,...(profileId!==undefined?{profile_id:profileId}:{}),import_id:manifest.import_id,parent:value.parent,
+    ...(profileId!==undefined?{profile_id:profileId}:{}),import_id:manifest.import_id,parent:value.parent,
     review_time_ms:now,duration_ms:Math.max(0,now-started),rating,was_new:value.state.state===State.New,
     was_review:value.state.state===State.Review,...(early?{early:true}:{}),scheduler_config_id:schedulerConfigId,state:next};
 }
@@ -4071,10 +3964,10 @@ function blockMetadata(metadata,block){
   return {...metadata,$front:block.front,$back:block.back,tags:[...new Set([...sourceTagList(metadata.tags),...block.tags])]};
 }
 
-// Anki's special template fields, added to the note's own fields.
+// Anki's special template fields, added to the note's own fields. Cards have no single
+// deck (study decks are filters and may overlap), so Deck and Subdeck are blank.
 function templateFields(card,fields,metadata,manifest){
-  const deck=manifest.scheduling?.decks[card.deck_id]?.name;
-  return {...fields,Deck:deck||"",Subdeck:deck?.split("::").at(-1)||"",Card:card.template.key,Type:card.anki_notetype,
+  return {...fields,Deck:"",Subdeck:"",Card:card.template.key,Type:card.anki_notetype,
     Tags:Array.isArray(metadata.tags)?metadata.tags.join(" "):String(metadata.tags||"")};
 }
 
@@ -4147,121 +4040,86 @@ class SchedulingOrder {
     while(n){if(this.order(n.card,bound)<=0){take(n.left?.best);take(n.card);n=n.right;}else n=n.left;}return best;
   }
 }
+// Scopes are (study deck or null for all cards, group). Each keeps per-kind orders of
+// its cards; counts without a daily limit in play are the order counters, and counts
+// under study-deck limits come from a greedy allocation in reviewQueueV2's order.
 class SchedulingIndex {
   constructor(cards,states,manifest,activity,now,memberships){
     this.cards=new Map(cards.map(c=>[c.id,c]));this.states=states;this.manifest=manifest;this.now=now;this.today=dayNumber(now,manifest.timing);
-    this.scopes=new Map();this.reverse=new Map();this.roots=new Map();this.nativeDecksByRoot=new Map();this.rootScopes=new Map();this.added=new Map();this.introduced=new Set();this.kinds=new Map();this.wakes=[];this.versions=new Map();
+    this.scopes=new Map();this.reverse=new Map();this.introduced=new Set();this.kinds=new Map();this.wakes=[];this.versions=new Map();
     this.stats={catalogCards:0,cardUpdates:0,countUpdates:0,queueReads:0};this.buried=new Set();this.ordering=new Map();this.building=true;
-    this.limited=studyLimitedDecks(manifest.study);this.studied=new Map();
-    this.deckOrder=Object.entries(manifest.study?.decks||{}).sort(([,a],[,b])=>a.name.localeCompare(b.name));
-    for(const deck of Object.values(manifest.scheduling.decks)){let root=deck;while(root.parent_id)root=manifest.scheduling.decks[root.parent_id];this.roots.set(deck.id,root.id);if(!this.nativeDecksByRoot.has(root.id))this.nativeDecksByRoot.set(root.id,{});this.nativeDecksByRoot.get(root.id)[deck.id]=deck;}
-    const memberDecks=new Map();
-    if(manifest.study){for(const [id,ids] of memberships||studyMemberships(cards,manifest.study,manifest))for(const cid of ids){if(!memberDecks.has(cid))memberDecks.set(cid,[]);memberDecks.get(cid).push(id);}}
-    else for(const card of cards){const ids=[];let deck=manifest.scheduling.decks[card.deck_id];while(deck){ids.push(deck.id);deck=manifest.scheduling.decks[deck.parent_id];}memberDecks.set(card.id,ids);}
-    this.cardDecks=memberDecks;
+    this.study=manifest.study;this.limited=studyLimitedDecks(this.study);this.studied=new Map();this.scopeLimits=new Map();
+    this.ignoreReviewLimit=Boolean(manifest.scheduling.collection?.newCardsIgnoreReviewLimit);
+    this.deckOrder=Object.entries(this.study?.decks||{}).sort(([,a],[,b])=>a.name.localeCompare(b.name));
+    // Study decks holding each card, as a Set.
+    this.cardDecks=new Map();
+    if(this.study)for(const [id,ids] of memberships||studyMemberships(cards,this.study,manifest))for(const cid of ids){if(!this.cardDecks.has(cid))this.cardDecks.set(cid,new Set());this.cardDecks.get(cid).add(id);}
     const startDay=new Map(cards.map(c=>[c.id,dueDayOf(c,states)]));
     for(const card of [...cards].sort((a,b)=>startDay.get(a.id)-startDay.get(b.id)||a.id.localeCompare(b.id))){
       this.stats.catalogCards++;
-      const keys=[];for(const id of [null,...(memberDecks.get(card.id)||[])])for(const group of ['',...(card.group?[card.group]:[])]){
+      const keys=[];for(const id of [null,...(this.cardDecks.get(card.id)||[])])for(const group of ['',...(card.group?[card.group]:[])]){
         const key=JSON.stringify([id,group]);keys.push(key);
-        if(!this.scopes.has(key))this.scopes.set(key,{id,group,buckets:new Map(),counts:null,orders:Object.fromEntries(INDEX_KINDS.map(k=>[k,new SchedulingOrder((a,b)=>this.compareDue(a,b),(a,b)=>this.compareKey(a,b))]))});
-        const root=this.roots.get(card.deck_id);if(!this.rootScopes.has(root))this.rootScopes.set(root,new Set());this.rootScopes.get(root).add(key);
+        if(!this.scopes.has(key))this.scopes.set(key,{id,group,...indexZeros(),counts:null,orders:Object.fromEntries(INDEX_KINDS.map(k=>[k,new SchedulingOrder((a,b)=>this.compareDue(a,b),(a,b)=>this.compareKey(a,b))]))});
       }
       this.reverse.set(card.id,keys);this.change(card,1);this.scheduleWake(card);
     }
     this.building=false;
-    for(const scope of this.scopes.values())for(const orders of [scope.orders,...[...scope.buckets.values()].map(b=>b.orders)])for(const order of Object.values(orders)){order.bulk(order.pending||[]);delete order.pending;}
+    for(const scope of this.scopes.values())for(const order of Object.values(scope.orders)){order.bulk(order.pending||[]);delete order.pending;}
     for(const event of activity)this.addActivity(event);
-    this.refreshCounts(new Set(this.scopes.keys()));
   }
   key(id,group=''){return JSON.stringify([id??null,group||'']);}
-  bucket(scope,id){if(!scope.buckets.has(id))scope.buckets.set(id,{...indexZeros(),orders:Object.fromEntries(INDEX_KINDS.map(k=>[k,new SchedulingOrder((a,b)=>this.compareDue(a,b),(a,b)=>this.compareKey(a,b))]))});return scope.buckets.get(id);}
   change(card,delta){
     if(card.retired)return;
     const kind=delta>0?queueKind(card,this.states.get(card.id),this.manifest,this.now,this.today):this.kinds.get(card.id);
     if(delta>0){this.kinds.set(card.id,kind);const state=this.states.get(card.id)?.state;this.ordering.set(card.id,{priority:kind==='intraday'?(state.due>this.now?4:0):kind==='interday'?1:kind==='review'?2:3,due:state?.due||0,day:dueDayOf(card,this.states)});}
-    for(const key of this.reverse.get(card.id)||[]){const b=this.bucket(this.scopes.get(key),card.deck_id);b.total+=delta;if(card.content_error)b.errors+=delta;if(kind){b[kind]+=delta;if(delta>0&&!this.buried.has(card.id)){for(const order of [b.orders[kind],this.scopes.get(key).orders[kind]]){if(this.building)(order.pending??=[]).push(card);else order.insert(card);}}else{b.orders[kind].remove(card);this.scopes.get(key).orders[kind].remove(card);}}}
-    if(delta>0)this.kinds.set(card.id,kind);
+    for(const key of this.reverse.get(card.id)||[]){
+      const scope=this.scopes.get(key);scope.total+=delta;if(card.content_error)scope.errors+=delta;
+      if(!kind)continue;
+      scope[kind]+=delta;const order=scope.orders[kind];
+      if(delta<0)order.remove(card);else if(!this.buried.has(card.id)){if(this.building)(order.pending??=[]).push(card);else order.insert(card);}
+    }
   }
   addActivity(event){
     if(event.kind==='anki_state'||event.kind==='historical_review'||event.kind==='scheduling_baseline'||event.kind==='card_settings'||studyDay(event.review_time_ms,this.manifest.timing)!==studyDay(this.now,this.manifest.timing))return;
     const card=this.cards.get(event.card_id);if(!card||event.was_new&&this.introduced.has(card.id))return;
     if(event.was_new)this.introduced.add(card.id);
-    let deck=this.manifest.scheduling.decks[card.deck_id];
-    while(deck){const value=this.added.get(deck.id)||{new:0,review:0};if(event.was_new)value.new++;else if(!event.early&&(event.was_review??event.state?.state===State.Review))value.review++;this.added.set(deck.id,value);deck=this.manifest.scheduling.decks[deck.parent_id];}
     const kind=this.limited.size&&studyLimitKind(event);
-    if(kind)addStudyLimitActivity(this.studied,(this.cardDecks.get(card.id)||[]).filter(id=>this.limited.has(id)),kind);
+    if(kind)addStudyLimitActivity(this.studied,[...(this.cardDecks.get(card.id)||[])].filter(id=>this.limited.has(id)),kind);
   }
-  nativeTree(){
-    if(!this.native){const raw=this.scopes.get(this.key(null))?.buckets||new Map();this.native=deckTree([],this.states,this.manifest,this.now,[],{raw,added:this.added});}
-    return this.native;
+  // Whether a daily limit can affect this scope's counts (see studyLimitAllows).
+  limitedScope(scope){
+    if(!this.scopeLimits.has(scope.id))this.scopeLimits.set(scope.id,studyScopeLimited(this.study,this.limited,scope.id));
+    return this.scopeLimits.get(scope.id);
   }
-  indexNativeRoots(){
-    this.nativeById=new Map();this.nativeRootPositions=new Map();
-    const visit=n=>{this.nativeById.set(n.id,n);n.children.forEach(visit);};
-    this.native.forEach((n,i)=>{this.nativeRootPositions.set(n.id,i);visit(n);});
-  }
-  updateNativeRoots(roots){
-    if(!this.native){this.nativeTree();this.indexNativeRoots();return;}
-    if(!roots)return;
-    const raw=this.scopes.get(this.key(null))?.buckets||new Map();
-    for(const root of roots){
-      const decks=this.nativeDecksByRoot.get(root);if(!decks)continue;
-      const localRaw=new Map(Object.keys(decks).map(id=>[id,raw.get(id)||indexZeros()]));
-      const manifest={...this.manifest,scheduling:{...this.manifest.scheduling,decks}};
-      const node=deckTree([],this.states,manifest,this.now,[],{raw:localRaw,added:this.added})[0];
-      const position=this.nativeRootPositions.get(root);
-      if(position!==undefined){this.native[position]=node;const visit=n=>{this.nativeById.set(n.id,n);n.children.forEach(visit);};visit(node);}
+  counts(id=null,group=''){
+    const scope=this.scopes.get(this.key(id,group));if(!scope)return {...indexZeros(),fresh:0,learning:0};
+    if(!scope.counts){
+      this.stats.countUpdates++;
+      const counts=this.limitedScope(scope)?this.limitedAllocation(scope).counts:scope;
+      scope.counts={...indexZeros(),total:scope.total,errors:scope.errors,...Object.fromEntries(INDEX_KINDS.map(k=>[k,counts[k]]))};
+      Object.assign(scope.counts,{fresh:scope.counts.new,learning:scope.counts.intraday+scope.counts.interday});
     }
+    return scope.counts;
   }
-  selectedRoots(scope,roots){
-    if(this.manifest.study||!scope.id)return roots?[...roots].map(id=>this.nativeById.get(id)).filter(Boolean):this.nativeTree();
-    if(roots&&!roots.has(this.roots.get(scope.id)))return [];
-    const node=this.nativeById.get(scope.id);return node?[node]:[];
-  }
-  computeCounts(scope,roots){
-    const count=n=>{const b=scope.buckets.get(n.id)||indexZeros(),v={...b};for(const child of n.children){const c=count(child);for(const k of INDEX_KINDS)v[k]+=c[k];v.total+=c.total;v.errors+=c.errors;}for(const k of INDEX_KINDS)v[k]=Math.min(v[k],n[k]);return v;};
-    scope.rootCounts??=new Map();const out=scope.counts||indexZeros();
-    for(const root of this.selectedRoots(scope,roots)){
-      const value=count(root),previous=scope.rootCounts.get(root.id)||indexZeros();
-      for(const k of [...INDEX_KINDS,'total','errors'])out[k]+=value[k]-previous[k];
-      scope.rootCounts.set(root.id,value);
-    }
-    this.stats.countUpdates++;return {...out,fresh:out.new,learning:out.intraday+out.interday};
-  }
-  refreshCounts(keys,roots){
-    this.updateNativeRoots(roots);
-    // A study-deck limit couples scopes that share no native root: recount lazily.
-    if(this.limited.size){for(const scope of this.scopes.values())scope.counts=null;return;}
-    for(const key of keys){const scope=this.scopes.get(key);if(scope)scope.counts=this.computeCounts(scope,roots);}}
-  counts(id=null,group=''){const scope=this.scopes.get(this.key(id,group));if(scope&&!scope.counts&&this.limited.size)scope.counts=this.limitedCounts(scope);return scope?.counts||{...indexZeros(),fresh:0,learning:0};}
-  // Greedy allocation under native and study-deck limits, in reviewQueueV2's
-  // order: kind by kind, then current due day. Buried cards are not in the orders.
+  // Greedy allocation under study-deck limits, in reviewQueueV2's order: kind by kind,
+  // then current due day. Buried cards are not in the orders.
   limitedAllocation(scope){
-    const decks=this.manifest.scheduling.decks,ignore=Boolean(this.manifest.scheduling.collection?.newCardsIgnoreReviewLimit);
-    const budgets=studyLimitBudgets(this.limited,this.studied,ignore),used=new Map(),cards=[],counts=indexZeros();
-    // Every card in the scope is in its deck and that deck's ancestors.
-    const shared=[];for(let id=scope.id;id!=null;id=this.manifest.study.decks[id]?.parent_id)if(budgets.has(id))shared.push(budgets.get(id));
+    const ignore=this.ignoreReviewLimit,budgets=studyLimitBudgets(this.limited,this.studied,ignore),cards=[],counts=indexZeros();
+    // The scope's own and its parents' limits hold every card in it.
+    const shared=[];for(let id=scope.id;id!=null;id=this.study.decks[id]?.parent_id)if(budgets.has(id))shared.push(budgets.get(id));
     for(const kind of ["intraday","interday","review","new"]){
       const fields=studyLimitFields(kind,ignore);
       scope.orders[kind].each(card=>{
         if(shared.some(b=>fields.some(f=>b[f]<=0)))return false;
-        const path=[];
-        for(let d=decks[card.deck_id];d;d=decks[d.parent_id]){const node=this.nativeById.get(d.id);if(node&&(used.get(d.id)?.[kind]||0)>=node[kind])return;path.push(d.id);}
-        if(!takeStudyLimit(budgets,this.cardDecks.get(card.id),kind,ignore))return;
-        for(const id of path){const entry=used.get(id)||indexZeros();entry[kind]++;used.set(id,entry);}
+        const holds=this.cardDecks.get(card.id)||new Set();
+        if(!studyLimitAllows(budgets,this.study,scope.id,holds,kind,ignore))return;
+        chargeStudyLimit(budgets,holds,kind,ignore);
         counts[kind]++;cards.push(card);
       });
     }
     return {cards,counts};
   }
-  limitedCounts(scope){
-    const out=indexZeros();for(const b of scope.buckets.values()){out.total+=b.total;out.errors+=b.errors;}
-    Object.assign(out,this.limitedAllocation(scope).counts);
-    return {...out,fresh:out.new,learning:out.intraday+out.interday};
-  }
   tree(group=''){
-    if(!this.manifest.study){const copy=nodes=>nodes.map(n=>({...n,...this.counts(n.id,group),children:copy(n.children)}));return copy(this.nativeTree());}
     const nodes=new Map();for(const [id,deck] of this.deckOrder)nodes.set(id,{id,...deck,...this.counts(id,group),children:[]});
     const roots=[];for(const node of nodes.values())(nodes.get(node.parent_id)?.children||roots).push(node);
     return roots;
@@ -4274,40 +4132,26 @@ class SchedulingIndex {
   bury(id){
     if(this.buried.has(id))return;this.buried.add(id);
     const card=this.cards.get(id),kind=this.kinds.get(id);if(!kind)return;
-    for(const key of this.reverse.get(id)||[]){const scope=this.scopes.get(key);scope.buckets.get(card.deck_id).orders[kind].remove(card);scope.orders[kind].remove(card);}
+    for(const key of this.reverse.get(id)||[])this.scopes.get(key).orders[kind].remove(card);
   }
   clearBuried(){
     const ids=[...this.buried];this.buried.clear();
     for(const id of ids){const card=this.cards.get(id),kind=this.kinds.get(id);if(!card||!kind)continue;
-      for(const key of this.reverse.get(id)||[]){const scope=this.scopes.get(key);scope.buckets.get(card.deck_id).orders[kind].insert(card);scope.orders[kind].insert(card);}
+      for(const key of this.reverse.get(id)||[])this.scopes.get(key).orders[kind].insert(card);
     }
   }
+  // Counts are recomputed on the next read. A daily limit couples every scope that shares one.
+  invalidate(){for(const scope of this.scopes.values())scope.counts=null;}
   queue(id=null,group=''){
     this.stats.queueReads++;const scope=this.scopes.get(this.key(id,group));if(!scope)return {...this.counts(id,group),cards:[]};
     let best;const take=c=>{if(c&&(!best||this.compareDue(c,best)<0))best=c;};
-    if(this.limited.size){const counts=this.counts(id,group);this.limitedAllocation(scope).cards.forEach(take);return {...counts,cards:best?[best]:[]};}
-    for(const kind of INDEX_KINDS){
-      // A node's allowance selects a prefix in Anki allocation order. Rank and
-      // prefix-min queries find its next card without materializing that prefix.
-      const count=(n,bound)=>{let value=bound?scope.buckets.get(n.id)?.orders[kind].rank(bound)||0:scope.buckets.get(n.id)?.orders[kind].root?.size||0;for(const child of n.children)value+=count(child,bound);return Math.min(value,n[kind]);};
-      const boundary=(n,limit)=>{let at=scope.orders[kind].root,result;while(at){if(count(n,at.card)>=limit){result=at.card;at=at.left;}else at=at.right;}return result;};
-      const visit=(n,bound)=>{
-        if(!n[kind])return;
-        let available=bound?scope.buckets.get(n.id)?.orders[kind].rank(bound)||0:scope.buckets.get(n.id)?.orders[kind].root?.size||0;
-        for(const child of n.children)available+=count(child,bound);
-        if(available>n[kind])bound=boundary(n,n[kind]);
-        take(scope.buckets.get(n.id)?.orders[kind].bestThrough(bound));
-        for(const child of n.children)visit(child,bound);
-      };
-      for(const root of this.selectedRoots(scope))visit(root,null);
-    }
-    return {...scope.counts,cards:best?[best]:[]};
+    if(this.limitedScope(scope))this.limitedAllocation(scope).cards.forEach(take);
+    else for(const kind of INDEX_KINDS)take(scope.orders[kind].root?.best);
+    return {...this.counts(id,group),cards:best?[best]:[]};
   }
   update(card,value,event){
     const previous=this.cards.get(card.id);this.change(previous,-1);this.cards.set(card.id,card);if(value)this.states.set(card.id,value);this.change(card,1);this.scheduleWake(card);if(event)this.addActivity(event);this.stats.cardUpdates++;
-    // Shared parent/preset allowances can change sibling counts too.
-    const roots=new Set([this.roots.get(previous.deck_id),this.roots.get(card.deck_id)]);
-    const keys=new Set();for(const root of roots)for(const key of this.rootScopes.get(root)||[])keys.add(key);this.refreshCounts(keys,roots);
+    this.invalidate();
   }
   scheduleWake(card){
     const version=(this.versions.get(card.id)||0)+1;this.versions.set(card.id,version);
@@ -4657,7 +4501,7 @@ class CardMaintenance {
         const template=input.templates.groups[item.group].templates.find(t=>t.key===item.template_key),suffix=item.template_key+(item.anki_ordinal!==template.anki_ordinal?`:cloze:${item.anki_ordinal}`:'');
         const id=await maintenanceCardId(item.group,item.note_uid,suffix);if(ids.has(id))throw Error(`Card identity collision: ${id}`);
         const state={due:now,queue:0,state:0,stability:0,difficulty:0,reps:0,lapses:0,elapsed_days:0,scheduled_days:0,learning_steps:0};
-        const card={...item,id,anki_card_id:null,original_deck_id:null,deck_id:`profile:${item.profile_id}`,active:true,supported:true,queue:0,card_type:0,due_ms:now,anki_due:0,baseline:state,scheduling:{queue:0},memory:{}};
+        const card={...item,id,anki_card_id:null,active:true,supported:true,queue:0,card_type:0,due_ms:now,anki_due:0,baseline:state,scheduling:{queue:0},memory:{}};
         cards.push(card);known.set(key,card);ids.add(id);added++;
       }
       let retired=0;
@@ -4736,7 +4580,7 @@ function maintenanceFileChoices(rules,io){
 
   if (globalThis.__SRS_TEST__) {
     globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, splitProfiles, joinProfiles, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserCardTags, browserSearchFields, cardDueDay, compareBrowserCards, browserRowStatus, planBrowserSession, tokenizeQuery, parseQuery, queryToFilter, filterToQuery, queryPredicate, queryDeckProblem, queryNeedsReport, queryDeckScope, metricQuery, toggleQueryTerm, querySuggestions, queryDeckRef, resolveQueryDeck, QUERY_HELP, cardSettingsChanges, cardStatsText, reviewHistoryLine, browserRowText, cardSnippet, State, RATING_LABELS, reviewCardName, catalogProjection, emptyQueueMessage, cardSettingsEvent, answerEvent, withoutLastLogEvent, changedPathEffects, cardDependsOnPath, noteBody, sourceNoteUid, sourceTagList, blockMetadata, templateFields, metadataFilters, contentScanSignature, isTodaysAnswer, activeCountKind, maintenanceSummary, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
-      deckTree, queueKind, reviewQueueV2, reviewIntervalLabel, nextStateV2, studyDay, studyDayStart, dayNumber, cardSuspended,
+      queueKind, reviewQueueV2, reviewIntervalLabel, nextStateV2, studyDay, studyDayStart, dayNumber, cardSuspended,
       ReviewIndex, appendReview, validateEvent, saveSchedulerConfig, verifySchedulerConfig, parseCSV, indexRows, configuredCards, initialState};
     return;
   }
@@ -5509,8 +5353,6 @@ function maintenanceFileChoices(rules,io){
       const metadata=sourceFrontmatter(card);
       return {...card,source_tags:card.source_tags??sourceTagList(metadata?.tags),properties:card.properties??metadata??{}};
     }
-    // Query terms that name decks: study decks for deck:, native scheduling decks for ledger:.
-    const queryDeckOptions=()=>({resolveLedger:value=>resolveQueryDeck(manifest.scheduling?.decks||{},value,"ledger")});
     function deckTerm(id){return id?`deck:${queryValue(queryDeckRef(configuration.decks,id))}`:"";}
     function managerScope(){try{return queryDeckScope(parseQuery(managerQuery),value=>resolveQueryDeck(configuration.decks,value));}catch{return "";}}
     function queryHelp(parent,deckOnly){
@@ -5580,8 +5422,7 @@ function maintenanceFileChoices(rules,io){
         for(const card of available)if(!card.retired){for(const tag of cardTags(card))count(tagCounts,tag);count(groups,card.group);count(templates,card.template_key);}
         const counted=map=>[...map].sort(([a],[b])=>a.localeCompare(b)).map(([v,n])=>[v,`${n.toLocaleString()} card${n===1?"":"s"}`]);
         return {tag:counted(tagCounts),group:counted(groups),rule:counted(groups),template:counted(templates),path:[...notePaths].sort(),
-          deck:Object.keys(configuration.decks).map(id=>queryDeckRef(configuration.decks,id)).sort(),
-          ledger:Object.keys(manifest.scheduling?.decks||{}).map(id=>queryDeckRef(manifest.scheduling.decks,id)).sort()};
+          deck:Object.keys(configuration.decks).map(id=>queryDeckRef(configuration.decks,id)).sort()};
       };
       const searchRow=filters.createDiv({cls:"srs-query-row"});
       // Searching every card is slow, so typing only marks the search pending; Enter or Search runs it.
@@ -5619,7 +5460,7 @@ function maintenanceFileChoices(rules,io){
       const list=browser.createDiv({cls:"srs-card-list"}), editor=browser.createDiv({cls:"srs-card-editor"});
       const emptyEditor=()=>{editor.empty();editor.createEl("p",{text:"Select a card to preview its question and answer, suspend it, or edit its tags.",cls:"srs-empty"});};
       emptyEditor();
-      const entries=available.map(card=>({card,fields:browserSearchFields(card,cardTags(card),manifest.scheduling?.decks[card.deck_id]?.name)}));
+      const entries=available.map(card=>({card,fields:browserSearchFields(card,cardTags(card))}));
       const searchContent=homepage.createEl("button",{text:"Search card content"});
       const scope=managerScope();
       searchContent.onclick=()=>checkContent(managerScope(),true);
@@ -5685,7 +5526,7 @@ function maintenanceFileChoices(rules,io){
         try{
           const parsed=parseQuery(managerQuery);
           predicate=queryPredicate(parsed,{manifest,timing:manifest.timing,today,report,audit,studyCard,fields:card=>fieldsById.get(card.id),
-            value:card=>states.get(card.id),inDeck:deckMatches,resolveDeck:value=>resolveQueryDeck(configuration.decks,value),...queryDeckOptions()});
+            value:card=>states.get(card.id),inDeck:deckMatches,resolveDeck:value=>resolveQueryDeck(configuration.decks,value)});
           tree=parsed;
         }catch(e){queryError=e.message;showQueryStatus(false);return;}
         const problem=tree&&queryDeckProblem(tree);
@@ -5753,7 +5594,7 @@ function maintenanceFileChoices(rules,io){
     function showCardEditor(editor,card,{title,reviewable,stats,browseNote,close}) {
       editor.empty();
       editor.createEl("h4",{text:title});
-      editor.createEl("p",{text:manifest.scheduling?.decks[card.deck_id]?.name||card.group||"",cls:"srs-muted"});
+      editor.createEl("p",{text:card.group||"",cls:"srs-muted"});
       if(!card.content_error) {
         const preview=editor.createDiv({cls:"srs-card-preview"});
         preview.createEl("h5",{text:"Question"});displayCardContent(preview,card.frontText);
@@ -5863,14 +5704,13 @@ function maintenanceFileChoices(rules,io){
         }
         search.oninput=()=>{sourceSearchQuery=search.value;renderSources();};renderSources();return;
       }
-      homepage.createEl("p",{text:"Changes apply to future answers. Current memory states and due dates are preserved. Imported deck limits and daily counters remain in force."});
+      homepage.createEl("p",{text:"Changes apply to future answers. Current memory states and due dates are preserved. Daily limits are set on study decks."});
       const profileForms=[];
       for(const [id,profile] of Object.entries(configuration.profiles)){
         const row=homepage.createEl("details",{cls:"srs-profile"});row.createEl("summary",{text:profile.name||id});
         row.createEl("p",{text:`Train on desktop from tools/: uv run python srs.py train --profile ${id} --apply`});
         const fields={};profileForms.push(row);
         for(const [key,label,value,type] of [["name","Name",profile.name,"text"],["desired_retention","Desired retention (0–1)",profile.settings.desired_retention,"number"],
-          ["new_cards_per_day","New cards per day",profile.settings.new_cards_per_day,"number"],["reviews_per_day","Reviews per day",profile.reviews_per_day,"number"],
           ["learning_steps","Learning steps in minutes",profile.settings.learning_steps.join(", "),"text"],["relearning_steps","Relearning steps in minutes",profile.settings.relearning_steps.join(", "),"text"]]){
           const labelEl=row.createEl("label",{text:label});fields[key]=labelEl.createEl("input",{type,value:String(value),attr:{"aria-label":`${profile.name||id}: ${label}`}});
           fields[key].oninput=()=>{managerDirty=true;for(const other of profileForms)if(other!==row){other.querySelectorAll("input").forEach(e=>e.disabled=true);other.querySelectorAll("button").forEach(e=>e.disabled=true);}notice.textContent="Unsaved profile changes. Save or discard before navigating.";};
@@ -5880,8 +5720,7 @@ function maintenanceFileChoices(rules,io){
           if(busy)return;busy=true;
           try{
             const replacement=JSON.parse(JSON.stringify(configuration)),next=replacement.profiles[id];
-            next.name=fields.name.value.trim()||id;next.reviews_per_day=Number(fields.reviews_per_day.value);
-            for(const key of ["desired_retention","new_cards_per_day"])next.settings[key]=Number(fields[key].value);
+            next.name=fields.name.value.trim()||id;next.settings.desired_retention=Number(fields.desired_retention.value);
             for(const key of ["learning_steps","relearning_steps"])next.settings[key]=fields[key].value.trim()?fields[key].value.split(",").map(x=>Number(x.trim())):[];
             validateStudy(replacement);
             await commitStudy(replacement);
@@ -5926,19 +5765,18 @@ function maintenanceFileChoices(rules,io){
       const limits={};
       for(const [key,title] of [["review_limit","Daily review limit"],["new_limit","Daily new card limit"]])
         limits[key]=form.createEl("label",{text:title}).createEl("input",{type:"number",value:previous?.[key]??"",attr:{min:"0",step:"1",placeholder:"No limit","aria-label":title}});
-      form.createEl("p",{text:"Limits cover this deck and its children. A card counts against every limited deck that holds it, so the strictest limit wins; 0 parks the deck. Blank means no limit.",cls:"srs-muted"});
+      form.createEl("p",{text:"Limits cover this deck and its children. Studying a deck applies its limits and its parents'; a subdeck's limit holds back a card only when every subdeck holding it is at its limit. Every answer counts toward each limited deck holding the card. 0 parks the deck. Blank means no limit.",cls:"srs-muted"});
       // The deck's filter as a query. A filter queries can't write stays as stored.
       let initial="",unwritable=null;
       if(pendingDeckQuery!==null){initial=pendingDeckQuery;pendingDeckQuery=null;}
-      else if(previous){try{initial=filterToQuery(previous.filter,{ledgerName:id=>queryDeckRef(manifest.scheduling?.decks||{},id)});}catch(e){unwritable=e.message;}}
+      else if(previous){try{initial=filterToQuery(previous.filter);}catch(e){unwritable=e.message;}}
       const queryLabel=form.createEl("label",{text:"Cards"});
       const query=queryInput(queryLabel,{value:initial,label:"Deck query",placeholder:"group:chinese-vocab tag:hsk/1",onInput:()=>{change();preview();},
         vocab:()=>{
           const tags=new Set(),groups=new Set(),templates=new Set(),paths=new Set();
           for(const card of available)if(!card.retired){const c=browserStudyCard(card);for(const t of [...c.source_tags,...(card.card_settings?.tags||[])])tags.add(String(t));groups.add(card.group);templates.add(card.template_key);if(card.source?.path)paths.add(card.source.path);}
           const sorted=set=>[...set].filter(Boolean).sort();
-          return {tag:sorted(tags),group:sorted(groups),rule:sorted(groups),template:sorted(templates),path:sorted(paths),
-            ledger:Object.keys(manifest.scheduling?.decks||{}).map(id=>queryDeckRef(manifest.scheduling.decks,id)).sort()};
+          return {tag:sorted(tags),group:sorted(groups),rule:sorted(groups),template:sorted(templates),path:sorted(paths)};
         }});
       query.disabled=Boolean(unwritable);
       const queryInfo=form.createEl("p",{cls:"srs-muted",attr:{role:"status"}});
@@ -5950,7 +5788,7 @@ function maintenanceFileChoices(rules,io){
         if(unwritable||previous&&query.value===initial)return {filter:previous.filter};
         try{
           const tree=parseQuery(query.value);
-          return {filter:tree?queryToFilter(tree,queryDeckOptions()):{groups:[]}};
+          return {filter:tree?queryToFilter(tree):{groups:[]}};
         }catch(e){return {error:e.message};}
       };
       function preview(){
@@ -6075,7 +5913,7 @@ function maintenanceFileChoices(rules,io){
     }
     // The review screen: the session's next card, its answer buttons and card menu.
     async function showReview(available,snapshot) {
-      const queue=onDemand?onDemandQueue():await measure("Selected queue",()=>schedulingIndex?schedulingIndex.queue(selectedDeck,activeGroup):reviewQueueV2(available,states,snapshot.activity,manifest,Date.now(),activeGroup));
+      const queue=onDemand?onDemandQueue():await measure("Selected queue",()=>schedulingIndex?schedulingIndex.queue(selectedDeck,activeGroup):reviewQueueV2(available,states,snapshot.activity,manifest,Date.now(),{group:activeGroup,deckId:selectedDeck,memberships:membershipCache.size?membershipCache:null}));
       if(onDemand){
         context.createEl("h2",{text:`On demand: ${onDemand.label}`});
         context.createEl("button",{text:"Back to cards"}).onclick=()=>{onDemand=null;managing=true;guardedDraw();};

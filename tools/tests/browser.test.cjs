@@ -13,47 +13,53 @@ const now=Date.parse('2026-11-14T16:00:00Z');
 const day=SRS.dayNumber(now,timing);
 const options={algorithm:'FSRS-6',desired_retention:.85,maximum_interval:36500,new_cards_per_day:20,enable_fuzz:false,
   parameter_policy:'anki-25.09',learning_steps:[1,10],relearning_steps:[10],weights:[0.4,0.6,2.4,5.8,4.9,0.9,0.8,0.01,1.5,0.1,0.9,2.0,0.1,0.3,1.6,0.2,2.9,0.5,0.6]};
-const preset={id:'1',settings:{new_per_day:20,reviews_per_day:100,learn_steps:[1,10],relearn_steps:[10],desired_retention:.85,maximum_review_interval:36500,minimum_lapse_interval:1,fsrs_params_5:options.weights}};
-function manifest(){return {format_version:2,import_id:'import',timing,scheduling:{source_anki_version:'25.9.2',parameter_policy:'anki-25.09',presets:{'1':preset},collection:{collapseTime:1200,lastUnburied:day,newCardsIgnoreReviewLimit:false,applyAllParentLimits:false},decks:{
-  parent:{id:'parent',name:'Parent',parent_id:null,normal:{config_id:'1'},common:{}},
-  a:{id:'a',name:'Parent::A',parent_id:'parent',normal:{config_id:'1'},common:{}},
-  b:{id:'b',name:'Parent::B',parent_id:'parent',normal:{config_id:'1'},common:{}}
-}}};}
+function manifest(){return {format_version:2,import_id:'import',timing,scheduling:{source_anki_version:'25.9.2',parameter_policy:'anki-25.09',collection:{collapseTime:1200,lastUnburied:day,newCardsIgnoreReviewLimit:false}}};}
+// Study decks over test cards: Parent gathers A (group a, even cards) and B (group b, odd cards).
+function studied(m,decks){
+  m.study={format_version:1,profiles:{default:{settings:options}},default_profile:'default',decks:decks||{
+    parent:{name:'Parent',parent_id:null,filter:{groups:[]}},
+    a:{name:'Parent::A',parent_id:'parent',filter:{groups:['a']}},
+    b:{name:'Parent::B',parent_id:'parent',filter:{groups:['b']}}}};
+  return m;
+}
+const deckCounts=(cs,m,at=now,activity=[])=>{const flatten=t=>t.flatMap(n=>[n,...flatten(n.children)]);
+  return Object.fromEntries(flatten(SRS.studyDeckTree(cs,states(cs),m,at,activity,new Set(),'')).map(n=>[n.id,n]));};
 function state(q=0){return {state:q===0?0:q===2?2:1,queue:q,due:q===1?now-1000:now,anki_due:day,
   stability:q?5:0,difficulty:q?7:0,elapsed_days:0,scheduled_days:q?5:0,reps:q?2:0,lapses:0,learning_steps:0,
   ...(q?{last_review:now-5*86400000}: {})};}
-function cards(qs){return qs.map((q,i)=>({id:`card-${i}`,deck_id:i%2?'b':'a',queue:q,card_type:q===0?0:q===2?2:1,
+function cards(qs){return qs.map((q,i)=>({id:`card-${i}`,group:i%2?'b':'a',queue:q,card_type:q===0?0:q===2?2:1,
   anki_due:day,due_ms:q===1?now-1000:now,baseline:state(q),active:true,supported:true}));}
 const states=cs=>new Map(cs.map(c=>[c.id,{state:c.baseline}]));
 
 test('content errors and disabled/missing templates never reduce deck counts',()=>{
-  const m=manifest(),cs=cards([0,0,1,2,2]);
+  const m=studied(manifest()),cs=cards([0,0,1,2,2]);
   cs.forEach(c=>{c.content_error='Missing source';c.active=false;c.supported=false;});
-  const [tree]=SRS.deckTree(cs,states(cs),m,now);
-  assert.deepEqual([tree.new,tree.learning,tree.review,tree.errors],[2,1,2,5]);
+  const {parent}=deckCounts(cs,m);
+  assert.deepEqual([parent.new,parent.learning,parent.review,parent.errors],[2,1,2,5]);
 });
-test('daily overrides, parent limits, study counters and historical observations',()=>{
-  const m=manifest(),cs=cards([0,0,0,0,2,2,2,2]);
-  m.scheduling.decks.parent.normal.new_limit=1;
-  m.scheduling.decks.a.normal.new_limit_today={limit:0,today:day};
-  let [tree]=SRS.deckTree(cs,states(cs),m,now);
-  assert.equal(tree.new,1);assert.equal(tree.children[0].new,0);assert.equal(tree.children[1].new,2);
-  m.scheduling.collection.applyAllParentLimits=true;
-  [tree]=SRS.deckTree(cs,states(cs),m,now);assert.equal(tree.children[1].new,1);
-  m.scheduling.decks.parent.common={last_day_studied:day,new_studied:1,review_studied:2};
-  [tree]=SRS.deckTree(cs,states(cs),m,now,[{kind:'historical_review',review_time_ms:now,card_id:cs[0].id,was_new:true}]);
-  assert.equal(tree.new,0);
-  [tree]=SRS.deckTree(cs,states(cs),m,now+86400000);assert.equal(tree.new,1);
+test('study-deck limits on parents and children, today\'s answers and historical observations',()=>{
+  const m=studied(manifest()),cs=cards([0,0,0,0,2,2,2,2]);
+  m.study.decks.parent.new_limit=1;m.study.decks.a.new_limit=0;
+  let counts=deckCounts(cs,m);
+  assert.deepEqual([counts.parent.new,counts.a.new,counts.b.new],[1,0,1],'B inherits the parent limit; A is parked');
+  delete m.study.decks.parent.new_limit;counts=deckCounts(cs,m);
+  assert.deepEqual([counts.parent.new,counts.a.new,counts.b.new],[2,0,2],'studying Parent, A\'s limit holds back only A\'s cards');
+  m.study.decks.parent.new_limit=1;
+  const historical={kind:'historical_review',review_time_ms:now,card_id:cs[1].id,was_new:true};
+  assert.equal(deckCounts(cs,m,now,[historical]).parent.new,1,'imported history is not today\'s study');
+  const answered={kind:'answer',review_time_ms:now,card_id:cs[1].id,was_new:true};
+  assert.equal(deckCounts(cs,m,now,[answered]).parent.new,0);
+  assert.equal(deckCounts(cs,m,now+86400000,[answered]).parent.new,1,'limits reset at rollover');
 });
 test('learning availability, interday learning, suspended and buried rollover',()=>{
-  const m=manifest(),cs=cards([1,1,3,-1,-2]);
+  const m=studied(manifest()),cs=cards([1,1,3,-1,-2]);
   cs[1].baseline.due=now+1200001;
   cs[4].card_type=2;
-  assert.deepEqual(SRS.deckTree(cs,states(cs),m,now).map(n=>[n.learning,n.review]),[[2,0]]);
-  assert.equal(SRS.deckTree(cs,states(cs),m,now+86400000)[0].review,1);
-  m.scheduling.decks.parent.normal.review_limit=1;
-  const [tree]=SRS.deckTree(cs,states(cs),m,now+86400000);
-  assert.equal(tree.interday,1);assert.equal(tree.review,0);
+  assert.deepEqual([deckCounts(cs,m).parent].map(n=>[n.learning,n.review]),[[2,0]]);
+  assert.deepEqual([deckCounts(cs,m,now+86400000).parent].map(n=>[n.learning,n.review]),[[3,1]]);
+  m.study.decks.parent.review_limit=1;
+  const index=new SRS.SchedulingIndex(cs,states(cs),m,[],now+86400000);
+  assert.deepEqual([index.counts('parent').intraday,index.counts('parent').interday,index.counts('parent').review],[2,1,0],'interday learning uses the review limit first');
 });
 test('study rollover observes DST and computes due boundaries',()=>{
   assert.equal(SRS.studyDay(Date.parse('2026-11-01T08:59:00Z'),timing),'2026-10-31');
@@ -81,7 +87,8 @@ test('saved memory, trained presets, study-day elapsed time and Anki learning st
   const different={...options,weights:[...options.weights]};different.weights[2]=4;
   assert.notEqual(SRS.nextStateV2({},fresh,options,m,now,3).stability,SRS.nextStateV2({},fresh,different,m,now,3).stability);
   assert.throws(()=>SRS.schedulerV2({...options,parameter_policy:null}),/unconfirmed/);
-  assert.equal(SRS.effectiveSettings({deck_id:'a'},m).weights.length,19);
+  assert.equal(SRS.effectiveSettings({},studied(m)).weights.length,19);
+  assert.equal(SRS.effectiveSettings({},m).preset_id,'default');
 });
 test('FSRS elapsed days use Anki cutoff arithmetic across DST',()=>{
   const m=manifest(), stamp=Date.parse('2026-03-09T16:00:00Z');
@@ -299,8 +306,6 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   const root=new Element(), files=new Map(), cleanups=[];
   const m=manifest(), cs=cards([0,0,0]);m.partition_count=1;m.revision='r';
   delete cs[1].baseline; // Exercise lazy initialization through the scheduler adapter.
-  m.scheduling.decks.other={id:'other',name:'Other',parent_id:null,normal:{config_id:'1'},common:{}};
-  cs[2].deck_id='other';
   const config={format_version:1,scheduler:options,groups:{test:{templates:[{key:'recognition',enabled:true,anki_notetype:'vocab',anki_ordinal:0,required_fields:['word','definition'],front:'{{word}}',back:'{{definition}}'}]}}};
   cs.forEach((c,i)=>Object.assign(c,{group:'test',note_uid:`anki:${i+1}`,template_key:'recognition',anki_notetype:'vocab',anki_ordinal:0,
     source:{candidates:['vocab.csv'],kind:'csv',fields:[{anki:'word',source:'word',transform:'text'},{anki:'definition',source:'definition',transform:'text'}]}}));
@@ -308,6 +313,8 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   let cardPath='srs/data/imports/r/cards-00000.json';
   put('srs/data/manifest.json',JSON.stringify(m));put(cardPath,JSON.stringify(cs));
   const liveStudy=studyConfiguration(m);
+  liveStudy.decks.a.filter={card_ids:['card-0']};liveStudy.decks.b.filter={card_ids:['card-1']};
+  liveStudy.decks.other={name:'Other',parent_id:null,filter:{card_ids:['card-2']}};
   const putConfig=()=>{
     put('srs/config/sources.json',JSON.stringify({format_version:1,rules:{test:{sources:['vocab.csv'],fields:cs[0].source.fields.map(({anki,...f})=>({...f,name:anki}))}}}));
     put('srs/config/cards.json',JSON.stringify({format_version:1,groups:config.groups,rules:{test:{templates:['recognition'],profile:'main'}}}));
@@ -423,7 +430,7 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.equal(logs.length,1);const event=JSON.parse(logs[0].text);
   assert.match(logs[0].path,/\/computer-2026-11.jsonl$/);assert.equal(event.device_id,'computer');
   assert.equal(event.card_id,'card-1');assert.equal(event.kind,'answer');
-  const adapter=SRS.createScheduler(SRS.effectiveSettings(cs[1],m));
+  const adapter=SRS.createScheduler(SRS.effectiveSettings(cs[1],SRS.studyRuntimeManifest(m,liveStudy)));
   const initial=adapter.initialize({card:cs[1],history:[],now});
   assert.deepEqual(event.state,adapter.nextState({card:cs[1],state:initial,manifest:m,now,rating:3}));
   assert.match(event.scheduler_config_id,/^[0-9a-f]{64}$/);
@@ -688,33 +695,41 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   cleanups.forEach(f=>f());
 });
 
-function studyConfiguration(m=manifest()) {
-  return {format_version:1,default_profile:'main',profiles:{main:{name:'Main',settings:{...options,minimum_interval:1},reviews_per_day:100,imported_preset:'1'}},
-    profile_rules:[{profile:'main',filter:{deck_ids:['a','b','parent']}}],source_rules:{},decks:Object.fromEntries(Object.values(m.scheduling.decks).map(d=>[d.id,{name:d.name,parent_id:d.parent_id,filter:{deck_ids:[d.id],include_children:true}}]))};
+function studyConfiguration() {
+  return {format_version:1,default_profile:'main',profiles:{main:{name:'Main',settings:{...options,minimum_interval:1}}},
+    profile_rules:[{profile:'main',filter:{groups:['a','b']}}],source_rules:{},decks:{
+      parent:{name:'Parent',parent_id:null,filter:{groups:[]}},
+      a:{name:'Parent::A',parent_id:'parent',filter:{groups:['a']}},
+      b:{name:'Parent::B',parent_id:'parent',filter:{groups:['b']}}}};
 }
-test('filter study decks preserve imported counts, union overlapping selections and share daily allowances',()=>{
+test('filter study decks union overlapping selections; limits bind the studied deck and its parents',()=>{
   const cs=cards([0,1,2,0,2]),m=manifest(),config=studyConfiguration(m);
   config.decks.all={name:'All cards',parent_id:null,filter:{}};
   config.decks.overlap={name:'Overlapping',parent_id:null,filter:{any:[{groups:['test']},{templates:['front']}]}};
   cs.forEach((c,i)=>Object.assign(c,{group:'test',template_key:'front',source:{path:i%2?'wiki/b/item.md':'wiki/a/item.md'},card_settings:{tags:i%2?['hard']:[]},properties:{production:i%2===0}}));
   const runtime=SRS.studyRuntimeManifest(m,SRS.validateStudy(config));
-  const original=SRS.deckTree(cs,states(cs),m,now)[0];
   const tree=SRS.studyDeckTree(cs,states(cs),runtime,now,[],new Set(),'');
-  const parent=tree.find(n=>n.id==='parent'),all=tree.find(n=>n.id==='all'),overlap=tree.find(n=>n.id==='overlap');
-  assert.deepEqual([parent.new,parent.learning,parent.review],[original.new,original.learning,original.review]);
+  const all=tree.find(n=>n.id==='all'),overlap=tree.find(n=>n.id==='overlap');
+  assert.deepEqual([all.new,all.learning,all.review],[2,1,2]);
   assert.deepEqual([all.new,all.learning,all.review],[overlap.new,overlap.learning,overlap.review],'overlapping filters do not duplicate cards');
   assert.equal(SRS.matchesStudyFilter(cs[1],{all:[{paths:['wiki/b']},{tags:['hard']}],not:{properties:{production:true}}},runtime),true);
   assert.equal(SRS.matchesStudyFilter(cs[1],{properties:{absent:{exists:true}}},runtime),false);
-  config.profiles.main.settings.new_cards_per_day=1;
-  const capped=SRS.studyRuntimeManifest(m,config),sameDeck=cards([0,0,0]);sameDeck.forEach(c=>c.deck_id='a');
+  const sameDeck=cards([0,0,0]);
+  const limited=SRS.studyRuntimeManifest(m,{...config,decks:{
+    shared:{name:'Shared',parent_id:null,filter:{groups:['a','b']},new_limit:1},
+    one:{name:'Shared::One',parent_id:'shared',filter:{card_ids:[sameDeck[2].id]}},
+    parked:{name:'Parked',parent_id:null,filter:{card_ids:[sameDeck[2].id]},new_limit:0}}});
   const activity=[{kind:'answer',card_id:sameDeck[0].id,review_time_ms:now,was_new:true,state:state(1)}];
-  const q=SRS.reviewQueueV2(sameDeck,states(sameDeck),activity,capped,now,'',undefined,null,new Set(),c=>c.id===sameDeck[2].id);
-  assert.equal(q.fresh,0,'an answer outside the selected filter still consumes the shared allowance');
+  const fresh=deck=>SRS.reviewQueueV2(sameDeck,states(sameDeck),activity,limited,now,{deckId:deck}).fresh;
+  assert.equal(fresh('one'),0,'an answer outside the selected deck still uses its parent\'s allowance');
+  delete limited.study.decks.shared.new_limit;
+  assert.equal(fresh('one'),1,'a limited deck outside the studied deck\'s line does not hold its cards back');
+  assert.equal(fresh('parked'),0);
   assert.deepEqual(m,manifest(),'editable profiles do not mutate the imported manifest');
 });
 test('profile assignment, explicit card overrides and cloze variants preserve identity and saved memory',()=>{
   const m=manifest(),config=studyConfiguration(m),[card]=cards([2]);
-  config.profiles.other={name:'Other',settings:{...options,desired_retention:.95},reviews_per_day:50};
+  config.profiles.other={name:'Other',settings:{...options,desired_retention:.95}};
   config.profile_rules.unshift({profile:'other',filter:{tags:['hard']}});
   card.card_settings={tags:['hard']};const runtime=SRS.studyRuntimeManifest(m,SRS.validateStudy(config));
   assert.equal(SRS.studyProfileId(card,config,runtime),'other');
@@ -755,7 +770,8 @@ test('separate configuration and note bindings reproduce scheduling and render m
   const notes=[{id:'note',uid:'anki:12',rule_id:'words',locator:{path:'words.csv',kind:'csv'}}];
   const hydrated=SRS.hydrateCatalog(raw,notes,config);
   assert.deepEqual(hydrated.map(c=>c.id),original.map(c=>c.id));
-  assert.deepEqual(SRS.deckTree(hydrated,states(hydrated),m,now),SRS.deckTree(original,states(original),m,now));
+  const counts=cs=>{const q=SRS.reviewQueueV2(cs,states(cs),[],m,now);return [q.fresh,q.learning,q.review];};
+  assert.deepEqual(counts(hydrated),counts(original));
   assert.equal(hydrated[0].source.fields[0].anki,'Front');
   const fields=SRS.fieldsFromNote({...hydrated[0],template:{required_fields:['Front','Back']}},{metadata:{word:'spume',definition:'foam'},body:'',filename:'words',lookups:{}});
   assert.equal(SRS.renderV2('{{Front}}',fields,0,false),'spume');
@@ -767,7 +783,7 @@ test('separate configuration and note bindings reproduce scheduling and render m
   assert.throws(()=>SRS.hydrateCatalog(raw,[],config),/Missing SRS note binding/);
   const broken=SRS.hydrateCatalog(raw,notes,{source_rules:{}});
   assert.match(broken[0].source.error,/Missing source rule/);
-  assert.equal(SRS.deckTree(broken,states(broken),m,now)[0].review,1);
+  assert.equal(SRS.reviewQueueV2(broken,states(broken),[],m,now).review,1);
 });
 
 test('blocks prefer existing Anki IDs across blank lines and inserted SRS IDs',()=>{
@@ -833,18 +849,15 @@ test('catalog reads are limited to four, preserve partition order and reject inc
 test('maintained counts and next-card queries match the reference across filters, limits and queue states',()=>{
   let seed=8191;const rand=n=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%n;};
   for(let trial=0;trial<20;trial++){
-    const m=manifest();m.scheduling.collection.applyAllParentLimits=Boolean(trial%2);
-    m.scheduling.collection.newCardsIgnoreReviewLimit=Boolean(trial%3);
-    m.scheduling.decks.parent.normal.new_limit=rand(20);m.scheduling.decks.parent.normal.review_limit=rand(35);
-    m.scheduling.decks.a.normal.new_limit_today={today:day,limit:rand(10)};
-    m.scheduling.decks.b.common={last_day_studied:day,new_studied:rand(5),review_studied:rand(5)};
-    m.scheduling.decks.other={id:'other',name:'Other',parent_id:null,normal:{config_id:'1'},common:{}};
+    const m=manifest();m.scheduling.collection.newCardsIgnoreReviewLimit=Boolean(trial%3);
+    const limit=()=>trial%2&&!rand(2)?rand(30):null;
     const cs=Array.from({length:100},(_,i)=>{
-      const q=[0,1,2,3,-1,-2,4][rand(7)],c=cards([q])[0];c.id=`c-${i}`;c.deck_id=['a','b','other'][rand(3)];c.group=['x','y'][rand(2)];
+      const q=[0,1,2,3,-1,-2,4][rand(7)],c=cards([q])[0];c.id=`c-${i}`;c.group=['x','y','z'][rand(3)];c.template_key=['t1','t2'][rand(2)];
       c.baseline={...state(q),queue:q,anki_due:day+rand(3)-1,due:now+(rand(7)-3)*600000};c.anki_due=rand(100);c.retired=i===0;
       if(i%17===0)c.content_error='Missing field';if(i%13===0)c.card_settings={suspended:true};return c;
     });
-    m.study={decks:{all:{name:'All',parent_id:null,filter:{groups:[]}},x:{name:'X',parent_id:'all',filter:{groups:['x']}},subset:{name:'Subset',parent_id:null,filter:{deck_ids:['a']}},other:{name:'Other',parent_id:null,filter:{deck_ids:['other']}}}};
+    m.study={decks:{all:{name:'All',parent_id:null,filter:{groups:[]},new_limit:limit(),review_limit:limit()},x:{name:'X',parent_id:'all',filter:{groups:['x']},review_limit:limit()},
+      subset:{name:'Subset',parent_id:null,filter:{templates:['t1']},new_limit:limit()},other:{name:'Other',parent_id:null,filter:{groups:['z']}}}};
     const st=states(cs),memberships=SRS.studyMemberships(cs,m.study,m),idx=new SRS.SchedulingIndex(cs,st,m,[],now,memberships);
     const flatten=tree=>tree.flatMap(n=>[n,...flatten(n.children)]);
     for(const group of ['', 'x','y']){
@@ -852,9 +865,12 @@ test('maintained counts and next-card queries match the reference across filters
       const actual=new Map(flatten(idx.tree(group)).map(n=>[n.id,n]));
       for(const n of reference){
         assert.deepEqual(['new','learning','review','total','errors'].map(k=>actual.get(n.id)[k]),['new','learning','review','total','errors'].map(k=>n[k]),`counts ${trial}/${group}/${n.id}`);
-        const expected=SRS.reviewQueueV2(cs,st,[],m,now,group,undefined,null,new Set(),c=>memberships.get(n.id).has(c.id));
+        const expected=SRS.reviewQueueV2(cs,st,[],m,now,{group,deckId:n.id,memberships});
         assert.equal(idx.queue(n.id,group).cards[0]?.id,expected.cards[0]?.id,`next ${trial}/${group}/${n.id}`);
       }
+      const everything=SRS.reviewQueueV2(cs,st,[],m,now,{group,memberships});
+      assert.deepEqual(['new','learning','review'].map(k=>idx.counts(null,group)[k]),[everything.fresh,everything.learning,everything.review],`all cards ${trial}/${group}`);
+      assert.equal(idx.queue(null,group).cards[0]?.id,everything.cards[0]?.id,`all cards next ${trial}/${group}`);
     }
     // Once built, navigation and one-card changes cannot enumerate the catalog.
     const scans=idx.stats.catalogCards;
@@ -870,20 +886,23 @@ test('maintained counts and next-card queries match the reference across filters
 test('incremental answers, shared allowances, Bury and availability boundaries preserve counts',()=>{
   const m=manifest(),cs=cards([0,0,1,2]);cs.forEach(c=>c.group='x');
   cs[2].baseline.due=now+1200001;
-  m.scheduling.decks.parent.normal.new_limit=1;
-  m.study={decks:{a:{name:'A',parent_id:null,filter:{deck_ids:['a']}},b:{name:'B',parent_id:null,filter:{deck_ids:['b']}},all:{name:'All',parent_id:null,filter:{groups:['x']}}}};
+  m.study={decks:{all:{name:'All',parent_id:null,filter:{groups:['x']},new_limit:1},
+    a:{name:'A',parent_id:'all',filter:{card_ids:[cs[0].id,cs[2].id]}},b:{name:'B',parent_id:'all',filter:{card_ids:[cs[1].id,cs[3].id]}}}};
   const st=states(cs),memberships=SRS.studyMemberships(cs,m.study,m),idx=new SRS.SchedulingIndex(cs,st,m,[],now,memberships);
+  assert.deepEqual([idx.counts('a').new,idx.counts('b').new,idx.counts('all').new],[1,1,1],'A and B share All\'s new card');
   const unchanged={...idx.counts('all')};const first=idx.queue('all').cards[0];idx.bury(first.id);
   assert.deepEqual(idx.counts('all'),unchanged);assert.notEqual(idx.queue('all').cards[0]?.id,first.id);
   assert.ok(idx.advance(now+2));assert.equal(idx.counts('all').learning,1);
+  idx.clearBuried();
   const next={...cs[0].baseline,state:1,queue:1,due:now+60000};
   const event={...answer('77777777-7777-4777-8777-777777777777',now+2),card_id:cs[0].id,state:next,was_new:true};
   idx.update(cs[0],{state:next,parent:event.id},event);
+  assert.equal(idx.counts('b').new,0,'an answer in A uses All\'s allowance for B too');
   const reference=SRS.studyDeckTree(cs,st,m,now+2,[event],new Set(),'',memberships);
-  for(const n of reference)assert.deepEqual(['new','learning','review'].map(k=>idx.counts(n.id)[k]),['new','learning','review'].map(k=>n[k]));
+  const flatten=tree=>tree.flatMap(n=>[n,...flatten(n.children)]);
+  for(const n of flatten(reference))assert.deepEqual(['new','learning','review'].map(k=>idx.counts(n.id)[k]),['new','learning','review'].map(k=>n[k]),n.id);
   assert.equal(idx.advance(now+86400000),false,'rollover requests a scheduling rebuild');
 });
-
 
 test('block topic filters partition nested Obsidian and Anki tags',()=>{
   const math={any:[{tag_prefixes:['oa/math']},{tag_prefixes:['oa/cs']}]};
@@ -1524,13 +1543,13 @@ test('analytics separates recall from learning, excludes snapshots/manual change
   assert.equal(report.daily.size,2);
 });
 test('early answers keep the daily review allowance, stay out of recall, and validate their flag',()=>{
-  const m=manifest(),cs=cards([2,2,2,2]);
-  m.scheduling.decks.parent.normal.review_limit=3;
+  const m=studied(manifest()),cs=cards([2,2,2,2]);
+  m.study.decks.parent.review_limit=3;
   const review=(id,card,early)=>({...answer(id),card_id:card,was_new:false,was_review:true,...(early?{early:true}:{})});
-  assert.equal(SRS.deckTree(cs,states(cs),m,now,[review('ontime',cs[0].id)])[0].review,2,'an on-time review uses the allowance');
-  assert.equal(SRS.deckTree(cs,states(cs),m,now,[review('early',cs[0].id,true)])[0].review,3,'an early review does not');
-  assert.equal(new SRS.SchedulingIndex(cs,states(cs),m,[review('ontime',cs[0].id)],now).counts().review,2);
-  assert.equal(new SRS.SchedulingIndex(cs,states(cs),m,[review('early',cs[0].id,true)],now).counts().review,3);
+  assert.equal(deckCounts(cs,m,now,[review('ontime',cs[0].id)]).parent.review,2,'an on-time review uses the allowance');
+  assert.equal(deckCounts(cs,m,now,[review('early',cs[0].id,true)]).parent.review,3,'an early review does not');
+  assert.equal(new SRS.SchedulingIndex(cs,states(cs),m,[review('ontime',cs[0].id)],now).counts('parent').review,2);
+  assert.equal(new SRS.SchedulingIndex(cs,states(cs),m,[review('early',cs[0].id,true)],now).counts('parent').review,3);
   const report=SRS.reviewAnalytics(now,30,timing);
   report.visit(review('early',cs[0].id,true));report.visit({...review('ontime',cs[0].id),rating:1});
   assert.deepEqual(report.cards.get(cs[0].id),{attempts:2,again:1,hard:0,correct:1,correctDuration:100,duration:200,recallAttempts:1,recalled:0},'early answers count as attempts, not recall');
@@ -1703,14 +1722,12 @@ test('queries parse into deck filters with AND, OR, negation and exact terms',()
   assert.deepEqual(filter('prop:year=2020 prop:title="2020" prop:done=true prop:none=null prop:url -prop:draft'),
     {properties:{year:2020,title:'2020',done:true,none:null,url:{exists:true}},not:{properties:{draft:{exists:true}}}});
   assert.deepEqual(filter('prop:"a=b"=c'),{properties:{'a=b':'c'}},'quoted names keep their = signs');
-  assert.deepEqual(filter('ledger:p ledger:=c'),{all:[{deck_ids:['p'],include_children:true},{deck_ids:['c']}]});
   assert.deepEqual(filter('-*'),{groups:[]});
-  assert.deepEqual(SRS.queryToFilter(SRS.parseQuery('ledger:Parent'),{resolveLedger:v=>({Parent:'p'})[v]}),{deck_ids:['p'],include_children:true});
   assert.deepEqual(filter('group:a OR -*'),{groups:['a']},'OR drops branches that match nothing');
   assert.deepEqual(filter('-(group:a OR group:b) AND template:t'),{not:{groups:['a','b']},templates:['t']});
   assert.deepEqual(filter('group:a group:b OR template:t'),{any:[{all:[{groups:['a']},{groups:['b']}]},{templates:['t']}]},'AND binds tighter than OR');
   for(const [text,message] of [['tag:"x',/Unclosed quote \(column 5\)/],['(group:a',/Missing \)/],['group:a)',/Unexpected \)/],['OR group:a',/Expected a search term before OR/],
-    ['group:',/group: needs a value/],['colour:red',/Unknown field colour:/],['is:big',/Unknown is:big/],['due:soon',/due: takes days/],['again:-1',/again: takes a number/],
+    ['group:',/group: needs a value/],['colour:red',/Unknown field colour:/],['ledger:x',/Unknown field ledger:/],['is:big',/Unknown is:big/],['due:soon',/due: takes days/],['again:-1',/again: takes a number/],
     ['prop:x=',/prop:x= needs a value/],['attention:nope',/Unknown attention:nope/],['tag:=',/tag:= needs a value/]])
     assert.throws(()=>SRS.queryToFilter(SRS.parseQuery(text)),message,text);
   for(const [text,reason] of [['cell',/searches card text/],['front:x',/searches card text/],['deck:x',/another deck's filter/],['is:due',/changes as you review/],
@@ -1743,7 +1760,6 @@ test('every stored deck filter prints as a query that parses back to the same ca
       if(!rand(4))f[key]=rand(8)?[...new Set([pick(values),pick(values)])]:[];
     if(!rand(5))f.tags=[pick(['x','x/y','Z'])];
     if(!rand(5))f.tag_prefixes=[pick(['x','x::y','q'])];
-    if(!rand(6)){f.deck_ids=[pick(['p','c'])];if(rand(2))f.include_children=true;}
     if(!rand(5))f.properties={[pick(['year','title','odd name','a=b'])]:pick([2020,'2020','x y',true,null,{exists:true},{exists:false},'-1.5e3',''])};
     return f;
   };
@@ -1755,18 +1771,17 @@ test('every stored deck filter prints as a query that parses back to the same ca
     return f;
   };
   const random=Array.from({length:400},()=>tree(3));
-  const manifest={scheduling:{decks:{p:{id:'p',name:'Parent',parent_id:null},c:{id:'c',name:'Parent::Child',parent_id:'p'}}}};
+  const manifest={};
   const cards=[];
-  for(let i=0;i<300;i++)cards.push({id:pick(['c1','c2','c3']),group:pick(['g1','g2','g3']),template_key:pick(['t1','t2']),deck_id:pick(['p','c']),
+  for(let i=0;i<300;i++)cards.push({id:pick(['c1','c2','c3']),group:pick(['g1','g2','g3']),template_key:pick(['t1','t2']),
     source:{path:pick(['a','a/b.md','c d/e.md','z.md'])},source_tags:[...new Set([pick(['x','x/y','x::y::z','Z','q']),pick(['','q/r','w'])])].filter(Boolean),
     card_settings:rand(4)?{}:{tags:['q']},properties:rand(3)?{year:pick([2020,'2020']),title:pick(['x y','2020']),'odd name':pick([true,null,-1500]),'a=b':''}:{}});
-  const options={ledgerName:id=>manifest.scheduling.decks[id].name,resolveLedger:name=>Object.values(manifest.scheduling.decks).find(d=>d.name===name).id};
   for(const filter of [...stored,...random]){
     SRS.validateStudyFilter(filter);
-    const text=SRS.filterToQuery(filter,options),parsed=SRS.queryToFilter(SRS.parseQuery(text),options);
+    const text=SRS.filterToQuery(filter),parsed=SRS.queryToFilter(SRS.parseQuery(text));
     SRS.validateStudyFilter(parsed);
     for(const card of cards)assert.equal(SRS.matchesStudyFilter(card,parsed,manifest),SRS.matchesStudyFilter(card,filter,manifest),`${JSON.stringify(filter)} → ${text}`);
-    assert.equal(SRS.filterToQuery(parsed,options),text,`printing is stable for ${text}`);
+    assert.equal(SRS.filterToQuery(parsed),text,`printing is stable for ${text}`);
   }
   assert.equal(SRS.filterToQuery({groups:[]}),'');
   assert.equal(SRS.filterToQuery({}),'*');
@@ -1918,10 +1933,9 @@ test('source helpers read note identities, tags and template fields the way card
   assert.deepEqual(SRS.sourceTagList(['a']),['a']);
   assert.deepEqual(SRS.sourceTagList(undefined),[]);
   assert.deepEqual(SRS.blockMetadata({tags:'a b',title:'T'},{front:'F',back:'B',tags:['b','c']}),{tags:['a','b','c'],title:'T',$front:'F',$back:'B'});
-  const manifest={scheduling:{decks:{d1:{name:'Geo::Capitals'}}}};
-  const card={deck_id:'d1',template:{key:'Card 1'},anki_notetype:'Basic'};
-  assert.deepEqual(SRS.templateFields(card,{Front:'x'},{tags:['a','b']},manifest),{Front:'x',Deck:'Geo::Capitals',Subdeck:'Capitals',Card:'Card 1',Type:'Basic',Tags:'a b'});
-  assert.deepEqual(SRS.templateFields({...card,deck_id:'gone'},{},{},manifest),{Deck:'',Subdeck:'',Card:'Card 1',Type:'Basic',Tags:''});
+  const card={template:{key:'Card 1'},anki_notetype:'Basic'};
+  assert.deepEqual(SRS.templateFields(card,{Front:'x'},{tags:['a','b']},{}),{Front:'x',Deck:'',Subdeck:'',Card:'Card 1',Type:'Basic',Tags:'a b'});
+  assert.deepEqual(SRS.templateFields(card,{},{},{}),{Deck:'',Subdeck:'',Card:'Card 1',Type:'Basic',Tags:''});
 });
 
 test('data helpers decide metadata needs, scan validity and today\'s answers',()=>{
@@ -1957,22 +1971,22 @@ test('card editor saves only what changed and describes a card\'s statistics',()
     '3 attempts · 1 Again · 0 Hard · 1.5 min in period · 0 lifetime lapses · stability 4.3 days · difficulty 5.0');
   assert.match(SRS.reviewHistoryLine({review_time_ms:0,rating:3,duration_ms:2500,kind:'answer'}),/ · Good · 2\.5s · Local$/);
   assert.match(SRS.reviewHistoryLine({review_time_ms:0,rating:1,kind:'historical_review'}),/ · Again · 0\.0s · Anki$/);
-  const manifest={timing:{timezone:'UTC',rollover_hour:4},scheduling:{decks:{d:{name:'Geo'}}}};
-  assert.equal(SRS.browserRowText({group:'g',template_key:'t',deck_id:'d',card_settings:{tags:['x']}},{suspended:true,day:null},manifest),'Suspended · New · g/t · Geo · x');
-  assert.equal(SRS.browserRowText({anki_ordinal:0,deck_id:'gone'},{suspended:false,day:null},manifest),'Active · New · 0 · ');
+  const manifest={timing:{timezone:'UTC',rollover_hour:4}};
+  assert.equal(SRS.browserRowText({group:'g',template_key:'t',card_settings:{tags:['x']}},{suspended:true,day:null},manifest),'Suspended · New · g/t · x');
+  assert.equal(SRS.browserRowText({anki_ordinal:0},{suspended:false,day:null},manifest),'Active · New · 0');
 });
 
 test('capped review allowance follows the current due day, not the imported one',()=>{
- const m=manifest();m.scheduling.presets={'1':{...preset,settings:{...preset.settings,reviews_per_day:1}}};
+ const m=studied(manifest());m.study.decks.a.review_limit=1;
  // `moved` was imported due earliest but has since been rescheduled to day-2;
  // `waiting` has been due since day-5, so it is the one that should fill the cap.
- const cs=cards([2,2]).map(c=>({...c,deck_id:'a'}));
+ const cs=cards([2,2]).map(c=>({...c,group:'a'}));
  const [moved,waiting]=cs;moved.anki_due=day-10;waiting.anki_due=day-5;
  const st=new Map([[moved.id,{state:{...moved.baseline,anki_due:day-2,due:SRS.studyDayStart(day-2,timing)}}],
    [waiting.id,{state:{...waiting.baseline,anki_due:day-5,due:SRS.studyDayStart(day-5,timing)}}]]);
  const index=new SRS.SchedulingIndex(cs,st,m,[],now);
  assert.equal(index.queue('a').cards[0].id,waiting.id);
- assert.deepEqual(SRS.reviewQueueV2(cs,st,[],m,now,undefined,undefined,'a').cards.map(c=>c.id),[waiting.id]);
+ assert.deepEqual(SRS.reviewQueueV2(cs,st,[],m,now,{deckId:'a'}).cards.map(c=>c.id),[waiting.id]);
  // Callers replace the state before update(); the cached tree key must still find the old node.
  st.set(waiting.id,{state:{...waiting.baseline,anki_due:day-1,due:SRS.studyDayStart(day-1,timing)}});
  index.update(waiting,st.get(waiting.id));
@@ -1982,8 +1996,8 @@ test('capped review allowance follows the current due day, not the imported one'
  assert.equal(fresh.queue('a').cards[0].id,moved.id);
 });
 
-test('study-deck limits cap every deck holding a card, including parents and overlaps',()=>{
- const m=manifest(),cs=cards([2,2,2,2,0,0]).map((c,i)=>({...c,deck_id:'a',group:i<2?'x':i<4?'y':'z'}));
+test('study-deck limits hold back cards by the studied deck, its parents and its subdecks',()=>{
+ const m=manifest(),cs=cards([2,2,2,2,0,0]).map((c,i)=>({...c,group:i<2?'x':i<4?'y':'z'}));
  m.study={decks:{
    all:{name:'All',parent_id:null,filter:{},review_limit:3},
    x:{name:'X',parent_id:'all',filter:{groups:['x']},review_limit:1},
@@ -1992,18 +2006,19 @@ test('study-deck limits cap every deck holding a card, including parents and ove
    parked:{name:'Parked',parent_id:null,filter:{groups:['y']},review_limit:0}}};
  const st=states(cs),members=SRS.studyMemberships(cs,m.study,m),idx=new SRS.SchedulingIndex(cs,st,m,[],now,members);
  const count=id=>{const c=idx.counts(id);return [c.review,c.new];};
- // `parked` holds the y cards with limit 0, so they never appear: x gives 1, z's new cards fill all's cap.
- assert.deepEqual(count('x'),[1,0]);assert.deepEqual(count('y'),[0,0]);assert.deepEqual(count('parked'),[0,0]);
- assert.deepEqual(count('z'),[0,2]);assert.deepEqual(count('all'),[1,2],'new cards also use the review limit');
- assert.equal(idx.queue('y').cards.length,0);
- // Today's answers in x use up x and all.
+ assert.deepEqual(count('x'),[1,0]);assert.deepEqual(count('parked'),[0,0]);
+ assert.deepEqual(count('y'),[2,0],'Parked holds the y cards too, but it is not Y or above it');
+ assert.deepEqual(count('z'),[0,2],'new cards also use the parent\'s review limit');
+ assert.deepEqual(count('all'),[3,0],'X\'s limit holds back its second card; Y\'s fill the rest of All\'s 3');
+ assert.equal(idx.queue('y').cards.length,1);
+ // Today's answer in X uses up X and All.
  const event={kind:'answer',card_id:cs[0].id,review_time_ms:now,was_new:false,was_review:true,state:st.get(cs[0].id).state};
  const answered={...cs[0].baseline,anki_due:day+5,due:now+5*86400000};st.set(cs[0].id,{state:answered});idx.update(cs[0],st.get(cs[0].id),event);
- assert.deepEqual(count('x'),[0,0]);assert.deepEqual(count('all'),[0,2]);
+ assert.deepEqual(count('x'),[0,0]);assert.deepEqual(count('all'),[2,0]);assert.deepEqual(count('z'),[0,2]);
  const reference=SRS.studyDeckTree(cs,st,m,now,[event],new Set(),'',members);
  const flatten=tree=>tree.flatMap(n=>[n,...flatten(n.children)]);
  for(const n of flatten(reference))assert.deepEqual([n.review,n.new],count(n.id),n.id);
- assert.throws(()=>SRS.validateStudy({...studyConfiguration(manifest()),decks:{d:{name:'D',filter:{},review_limit:-1}}}),/Invalid review limit/);
+ assert.throws(()=>SRS.validateStudy({...studyConfiguration(),decks:{d:{name:'D',filter:{},review_limit:-1}}}),/Invalid review limit/);
 });
 
 test('maintained counts match the reference under random study-deck limits and activity',()=>{
@@ -2011,25 +2026,27 @@ test('maintained counts match the reference under random study-deck limits and a
  const flatten=tree=>tree.flatMap(n=>[n,...flatten(n.children)]);
  for(let trial=0;trial<25;trial++){
    const m=manifest();m.scheduling.collection.newCardsIgnoreReviewLimit=Boolean(trial%2);
-   m.scheduling.decks.parent.normal.review_limit=rand(40);
    const limit=()=>rand(3)?null:rand(12);
    const cs=Array.from({length:80},(_,i)=>{
-     const q=[0,1,2,3,-1][rand(5)],c=cards([q])[0];c.id=`c-${i}`;c.deck_id=['a','b'][rand(2)];c.group=['x','y','w'][rand(3)];
+     const q=[0,1,2,3,-1][rand(5)],c=cards([q])[0];c.id=`c-${i}`;c.template_key=['t1','t2'][rand(2)];c.group=['x','y','w'][rand(3)];
      c.baseline={...state(q),queue:q,anki_due:day-rand(6),due:now+(rand(5)-2)*600000};c.anki_due=rand(50);return c;
    });
    m.study={decks:{all:{name:'All',parent_id:null,filter:{},review_limit:limit(),new_limit:limit()},
      x:{name:'X',parent_id:'all',filter:{groups:['x']},review_limit:limit(),new_limit:limit()},
-     xa:{name:'XA',parent_id:'x',filter:{groups:['x'],deck_ids:['a']},review_limit:limit()},
+     xa:{name:'XA',parent_id:'x',filter:{groups:['x'],templates:['t1']},review_limit:limit()},
      y:{name:'Y',parent_id:'all',filter:{groups:['y']},review_limit:limit(),new_limit:limit()},
-     overlap:{name:'Overlap',parent_id:null,filter:{deck_ids:['b']},review_limit:limit(),new_limit:limit()}}};
+     overlap:{name:'Overlap',parent_id:null,filter:{templates:['t2']},review_limit:limit(),new_limit:limit()}}};
    const activity=Array.from({length:rand(6)},(_,i)=>{const c=cs[rand(cs.length)];return {kind:'answer',id:`e${i}`,card_id:c.id,review_time_ms:now-1000,was_new:Boolean(rand(2)),was_review:true,state:c.baseline};});
    const st=states(cs),members=SRS.studyMemberships(cs,m.study,m),idx=new SRS.SchedulingIndex(cs,st,m,activity,now,members);
    const check=(events,label)=>{for(const group of ['','x','y']){
      for(const n of flatten(SRS.studyDeckTree(cs,st,m,now,events,new Set(),group,members))){
        assert.deepEqual(['new','learning','review'].map(k=>idx.counts(n.id,group)[k]),['new','learning','review'].map(k=>n[k]),`${label} ${trial}/${group}/${n.id}`);
-       const expected=SRS.reviewQueueV2(cs,st,events,m,now,group,undefined,null,new Set(),c=>members.get(n.id).has(c.id),null,{memberships:members});
+       const expected=SRS.reviewQueueV2(cs,st,events,m,now,{group,deckId:n.id,memberships:members});
        assert.equal(idx.queue(n.id,group).cards[0]?.id,expected.cards[0]?.id,`${label} next ${trial}/${group}/${n.id}`);
-     }}};
+     }
+     const everything=SRS.reviewQueueV2(cs,st,events,m,now,{group,memberships:members});
+     assert.deepEqual(['new','learning','review'].map(k=>idx.counts(null,group)[k]),[everything.fresh,everything.learning,everything.review],`${label} all cards ${trial}/${group}`);
+   }};
    check(activity,'built');
    const changed=cs[rand(cs.length)],next={state:{...changed.baseline,state:2,queue:2,anki_due:day+3,due:now+3*86400000}};
    const event={kind:'answer',id:'later',card_id:changed.id,review_time_ms:now,was_new:changed.baseline.queue===0,was_review:true,state:next.state};

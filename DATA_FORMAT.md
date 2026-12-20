@@ -102,16 +102,14 @@ Older imports may still have an unused copy there.
 Concretely, the reviewer needs the manifest to:
 
 1. Find the active card partitions and detect a catalog change during review.
-2. Build the deck hierarchy and associate each deck with its preset.
-3. Calculate answers using trained weights, retention, learning steps, and interval bounds.
-4. Calculate exact deck counts using daily limits, overrides, saved counters,
-   learning lookahead, and bury/parent-limit policies.
-5. Interpret due days using the timezone, rollover hour, and day zero, and tie
+2. Apply the collection's queue settings: learning lookahead, unburying, and
+   whether new cards also use the review limit.
+3. Interpret due days using the timezone, rollover hour, and day zero, and tie
    new answers to the correct imported baseline.
 
 It contains no per-card history or note content. Reimports also use the collection
 key and a comparison of scheduling baselines to prevent mixing collections or replacing scheduling
-under existing answers. The remaining size comes mainly from deck/preset settings.
+under existing answers.
 A partition count replaces the old repetitive path list.
 
 | Field | Meaning |
@@ -124,38 +122,21 @@ A partition count replaces the old repetitive path list.
 | `note_partition_count` | Number of note arrays, with at most 250 notes per file. |
 | `partition_count` | Number of card arrays under `cards/`, named `cards-00000.json` onwards, with at most 250 cards per file. Older manifests with an explicit `partitions` list remain readable. |
 | `timing` | `day_zero` (`YYYY-MM-DD`), IANA `timezone`, and local `rollover_hour` (0–23). Import timing is supplied at runtime; the timezone defaults to the system timezone. |
-| `scheduling` | Native deck hierarchy, presets, selected collection settings, source Anki version, and parameter policy. |
+| `scheduling` | Selected collection settings, source Anki version, and parameter policy. |
 
-The native scheduling object contains:
+The scheduling object contains:
 
 ```text
-scheduling.presets[<preset-id>]
-  id
-  settings             only the selected fields listed below
-
-scheduling.decks[<deck-id>]
-  id, name, parent_id  hierarchy; names use :: separators
-  normal               config_id, limits/overrides, retention, etc. when present
-  common
-    last_day_studied, new_studied, review_studied
-
-scheduling.collection  five runtime queue/count settings listed below
+scheduling.collection  runtime queue settings listed below
 scheduling.source_anki_version
 scheduling.parameter_policy
 ```
 
-Preset `settings` contain one selected trained `fsrs_params_*` array,
-`desired_retention`, `learn_steps`/`relearn_steps` (minutes), `new_per_day`,
-`reviews_per_day`, `minimum_lapse_interval`, and `maximum_review_interval`. Deck
-fields can override preset values. The saved native daily counters and newly
-logged answers together determine remaining daily allowances. Imported historical
-observations are not counted again as new study activity.
-
-Deck `normal` contains only `config_id`, optional `desired_retention`,
-`new_limit`, `review_limit`, and the `new_limit_today`/`review_limit_today`
-overrides when present. Collection settings are `collapseTime`,
-`applyAllParentLimits`, `newCardsIgnoreReviewLimit`, `lastUnburied`, and
-`fsrsShortTermWithStepsEnabled`.
+Collection settings are `collapseTime`, `newCardsIgnoreReviewLimit`,
+`lastUnburied`, and `fsrsShortTermWithStepsEnabled`. Anki's deck hierarchy,
+presets and daily counters are not kept: study decks in `config/decks.json` are
+the only decks, daily limits are set on them, and scheduler settings come from
+profiles. Imported historical observations are not counted as new study activity.
 
 New manifests omit native legacy blobs, unused preset options and labels,
 unused counters/offsets, duplicate global scheduler settings, snapshot timestamps,
@@ -198,7 +179,6 @@ Multiple cards reference the same note record by `note_id`.
 | `id`, `note_id` | Stable card ID and reference to the SRS note binding. This is the persisted note-to-card mapping. |
 | `template_key`, optional `cloze` | Selected template/variant from `config/cards.json`; null template for unmapped imported cards. |
 | `anki_card_id`, `anki_notetype`, `anki_ordinal` | Original import identity and zero-based variant ordinal. Local cards have null Anki card ID. |
-| `deck_id`, `original_deck_id` | Scheduling ledger/home deck association, retained for imported daily limits and counters. Study decks are separately defined filters. |
 | Optional `profile_id` | Initial profile assignment; explicit settings and assignment rules can override it. |
 | `active`, `supported`, optional `retired` | Catalog flags; missing content does not remove a card from scheduling counts. |
 | `queue`, `card_type`, `anki_due`, `due_ms` | Baseline scheduling queue/type and due values. |
@@ -316,7 +296,6 @@ kind: answer
 id: <random event UUID>
 device_id: computer | android
 card_id: <persistent reviewer card ID>
-deck_id: <home deck ID>
 import_id: <compatible imported baseline>
 parent: <previous answer UUID or import:<import_id>:<card_id>>
 review_time_ms, duration_ms
@@ -330,7 +309,8 @@ state: <complete resulting scheduler state>
 `scheduler_config_id` references `data/scheduler-configs/<id>.json`, described
 below. Older version 2 answers with inline `scheduler_version` and
 `scheduler_config` remain readable; existing logs are not rewritten. Each answer
-has either the reference or the inline fields, never both.
+has either the reference or the inline fields, never both. Older answers also
+carry `deck_id`, the card's imported Anki deck; it is ignored.
 `early` is present only on answers given before the card was due, which happens in
 on-demand sessions started from the card browser. Scheduling and training treat
 them like any other answer: FSRS uses the actual elapsed time. They do not use up
@@ -479,9 +459,7 @@ documents filters, profile precedence, and daily budgets.
 
 New source-discovered cards use the same card-partition format and persistent
 source/template identity. Optional `profile_id` supplies their initial profile;
-`cloze: true` allows several cloze ordinals to use one template. Their internal
-`deck_id` is `profile:<profile-id>`, a scheduling ledger constructed by the
-reviewer from current profiles. These ledger IDs are not editable study decks.
+`cloze: true` allows several cloze ordinals to use one template.
 The initial new-card state lives in the card's `baseline`; discovery does not
 invent historical reviews or change `import_id`. After publishing the new
 metadata generation it removes superseded generated import directories.

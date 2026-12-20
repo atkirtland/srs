@@ -275,24 +275,16 @@
             "type": "object",
             "required": [
               "name",
-              "settings",
-              "reviews_per_day"
+              "settings"
             ],
             "properties": {
               "name": {
                 "type": "string"
               },
-              "imported_preset": {
-                "type": "string"
-              },
-              "reviews_per_day": {
-                "type": "integer",
-                "minimum": 0
-              },
               "settings": {
                 "allOf": [
                   {
-                    "$ref": "data.schema.json#/$defs/SchedulerOptions"
+                    "$ref": "data.schema.json#/$defs/SchedulerParameters"
                   },
                   {
                     "required": [

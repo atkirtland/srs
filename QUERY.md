@@ -34,7 +34,6 @@ evaluates them exactly as a deck would. So **Save as deck** keeps the cards you 
 | `prop:year=2020` | The source property equals this value. Unquoted numbers, `true`, `false` and `null` are those JSON values; quote to compare text (`prop:year="2020"`) | `properties` |
 | `prop:url` | The source property is present; `-prop:url` means absent | `properties` with `{"exists": true}` |
 | `id:<card id>` | This card | `card_ids` |
-| `ledger:<name>` | Cards in this native scheduling deck or its children; `ledger:=<name>` for that deck only. Name or ID | `deck_ids` (with `include_children`) |
 | `*` | Every card | `{}` |
 
 Tags come from the source note and from the card's own settings. Properties are the
