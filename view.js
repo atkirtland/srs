@@ -2941,7 +2941,8 @@ function reviewQueueV2(cards, states, events, manifest, now, group, introducedCo
     const gather = p => {ids.add(p.id); p.children.forEach(gather);}; gather(n);
     const eligible = cards.filter(c => ids.has(c.deck_id) && (!group || c.group === group) && (!cardFilter || cardFilter(c)) && states.has(c.id));
     const budget = {new:n.new,review:n.review,interday:n.interday,intraday:n.intraday};
-    eligible.sort((a,b) => Number(skipped.has(a.id))-Number(skipped.has(b.id)) || (a.anki_due ?? 0) - (b.anki_due ?? 0) || a.id.localeCompare(b.id));
+    const dueDay = c => states.get(c.id)?.state?.anki_due ?? c.anki_due ?? 0;
+    eligible.sort((a,b) => Number(skipped.has(a.id))-Number(skipped.has(b.id)) || dueDay(a) - dueDay(b) || a.id.localeCompare(b.id));
     const used = new Map();
     for (const kind of ["intraday", "interday", "review", "new"]) for (const c of eligible) {
       if (budget[kind] <= 0 || kindOf(c) !== kind) continue;
@@ -3685,18 +3686,23 @@ function maintenanceSummary(result,{sourcePath,prune}){
 // In-memory scheduling index. Catalog scans belong to construction, not navigation.
 const INDEX_KINDS = ["new", "review", "intraday", "interday"];
 const indexZeros = () => ({new:0,review:0,intraday:0,interday:0,total:0,errors:0});
+// Anki allocation order: current due day (a review moves it), then id. The
+// imported card.anki_due is only the fallback for cards never rescheduled.
+const dueDayOf = (card,states) => states?.get(card.id)?.state?.anki_due ?? card.anki_due ?? 0;
 const indexOrder = (a,b) => (a.anki_due??0)-(b.anki_due??0)||a.id.localeCompare(b.id);
+// `compare` picks the best card; `order` is the tree key and must stay fixed
+// while a card is in the tree, so SchedulingIndex caches each card's due day.
 class SchedulingOrder {
-  constructor(compare=indexOrder){this.root=null;this.compare=compare;}
+  constructor(compare=indexOrder,order=indexOrder){this.root=null;this.compare=compare;this.order=order;}
   priority(id){let h=2166136261;for(let i=0;i<id.length;i++)h=Math.imul(h^id.charCodeAt(i),16777619);return h>>>0;}
   fix(n){if(!n)return n;n.size=1+(n.left?.size||0)+(n.right?.size||0);n.best=n.card;for(const child of [n.left,n.right])if(child&&this.compare(child.best,n.best)<0)n.best=child.best;return n;}
   rotate(n,right){const p=n[right?'left':'right'];n[right?'left':'right']=p[right?'right':'left'];p[right?'right':'left']=this.fix(n);return this.fix(p);}
   insert(card){
-    const add=n=>{if(!n)return this.fix({card,priority:this.priority(card.id),left:null,right:null});const cmp=indexOrder(card,n.card);if(!cmp){n.card=card;return this.fix(n);}const side=cmp<0?'left':'right';n[side]=add(n[side]);return n[side].priority<n.priority?this.rotate(n,cmp<0):this.fix(n);};
+    const add=n=>{if(!n)return this.fix({card,priority:this.priority(card.id),left:null,right:null});const cmp=this.order(card,n.card);if(!cmp){n.card=card;return this.fix(n);}const side=cmp<0?'left':'right';n[side]=add(n[side]);return n[side].priority<n.priority?this.rotate(n,cmp<0):this.fix(n);};
     this.root=add(this.root);
   }
   remove(card){
-    const del=n=>{if(!n)return null;const cmp=indexOrder(card,n.card);if(cmp<0)n.left=del(n.left);else if(cmp>0)n.right=del(n.right);else{if(!n.left)return n.right;if(!n.right)return n.left;const right=n.left.priority<n.right.priority;n=this.rotate(n,right);n[right?'right':'left']=del(n[right?'right':'left']);}return this.fix(n);};
+    const del=n=>{if(!n)return null;const cmp=this.order(card,n.card);if(cmp<0)n.left=del(n.left);else if(cmp>0)n.right=del(n.right);else{if(!n.left)return n.right;if(!n.right)return n.left;const right=n.left.priority<n.right.priority;n=this.rotate(n,right);n[right?'right':'left']=del(n[right?'right':'left']);}return this.fix(n);};
     this.root=del(this.root);
   }
   bulk(cards){
@@ -3704,11 +3710,11 @@ class SchedulingOrder {
     for(const card of cards){const node={card,priority:this.priority(card.id),left:null,right:null};let last=null;while(stack.length&&stack.at(-1).priority>node.priority)last=stack.pop();node.left=last;if(stack.length)stack.at(-1).right=node;stack.push(node);}
     this.root=stack[0]||null;const finish=n=>{if(n){finish(n.left);finish(n.right);this.fix(n);}};finish(this.root);
   }
-  rank(card){let n=this.root,total=0;while(n){if(indexOrder(n.card,card)<=0){total+=1+(n.left?.size||0);n=n.right;}else n=n.left;}return total;}
+  rank(card){let n=this.root,total=0;while(n){if(this.order(n.card,card)<=0){total+=1+(n.left?.size||0);n=n.right;}else n=n.left;}return total;}
   bestThrough(bound){
     if(!bound)return this.root?.best;
     let n=this.root,best;const take=c=>{if(c&&(!best||this.compare(c,best)<0))best=c;};
-    while(n){if(indexOrder(n.card,bound)<=0){take(n.left?.best);take(n.card);n=n.right;}else n=n.left;}return best;
+    while(n){if(this.order(n.card,bound)<=0){take(n.left?.best);take(n.card);n=n.right;}else n=n.left;}return best;
   }
 }
 class SchedulingIndex {
@@ -3721,11 +3727,12 @@ class SchedulingIndex {
     const memberDecks=new Map();
     if(manifest.study){for(const [id,ids] of memberships||studyMemberships(cards,manifest.study,manifest))for(const cid of ids){if(!memberDecks.has(cid))memberDecks.set(cid,[]);memberDecks.get(cid).push(id);}}
     else for(const card of cards){const ids=[];let deck=manifest.scheduling.decks[card.deck_id];while(deck){ids.push(deck.id);deck=manifest.scheduling.decks[deck.parent_id];}memberDecks.set(card.id,ids);}
-    for(const card of [...cards].sort(indexOrder)){
+    const startDay=new Map(cards.map(c=>[c.id,dueDayOf(c,states)]));
+    for(const card of [...cards].sort((a,b)=>startDay.get(a.id)-startDay.get(b.id)||a.id.localeCompare(b.id))){
       this.stats.catalogCards++;
       const keys=[];for(const id of [null,...(memberDecks.get(card.id)||[])])for(const group of ['',...(card.group?[card.group]:[])]){
         const key=JSON.stringify([id,group]);keys.push(key);
-        if(!this.scopes.has(key))this.scopes.set(key,{id,group,buckets:new Map(),counts:null,orders:Object.fromEntries(INDEX_KINDS.map(k=>[k,new SchedulingOrder((a,b)=>this.compareDue(a,b))]))});
+        if(!this.scopes.has(key))this.scopes.set(key,{id,group,buckets:new Map(),counts:null,orders:Object.fromEntries(INDEX_KINDS.map(k=>[k,new SchedulingOrder((a,b)=>this.compareDue(a,b),(a,b)=>this.compareKey(a,b))]))});
         const root=this.roots.get(card.deck_id);if(!this.rootScopes.has(root))this.rootScopes.set(root,new Set());this.rootScopes.get(root).add(key);
       }
       this.reverse.set(card.id,keys);this.change(card,1);this.scheduleWake(card);
@@ -3736,11 +3743,11 @@ class SchedulingIndex {
     this.refreshCounts(new Set(this.scopes.keys()));
   }
   key(id,group=''){return JSON.stringify([id??null,group||'']);}
-  bucket(scope,id){if(!scope.buckets.has(id))scope.buckets.set(id,{...indexZeros(),orders:Object.fromEntries(INDEX_KINDS.map(k=>[k,new SchedulingOrder((a,b)=>this.compareDue(a,b))]))});return scope.buckets.get(id);}
+  bucket(scope,id){if(!scope.buckets.has(id))scope.buckets.set(id,{...indexZeros(),orders:Object.fromEntries(INDEX_KINDS.map(k=>[k,new SchedulingOrder((a,b)=>this.compareDue(a,b),(a,b)=>this.compareKey(a,b))]))});return scope.buckets.get(id);}
   change(card,delta){
     if(card.retired)return;
     const kind=delta>0?queueKind(card,this.states.get(card.id),this.manifest,this.now,this.today):this.kinds.get(card.id);
-    if(delta>0){this.kinds.set(card.id,kind);const state=this.states.get(card.id)?.state;this.ordering.set(card.id,{priority:kind==='intraday'?(state.due>this.now?4:0):kind==='interday'?1:kind==='review'?2:3,due:state?.due||0});}
+    if(delta>0){this.kinds.set(card.id,kind);const state=this.states.get(card.id)?.state;this.ordering.set(card.id,{priority:kind==='intraday'?(state.due>this.now?4:0):kind==='interday'?1:kind==='review'?2:3,due:state?.due||0,day:dueDayOf(card,this.states)});}
     for(const key of this.reverse.get(card.id)||[]){const b=this.bucket(this.scopes.get(key),card.deck_id);b.total+=delta;if(card.content_error)b.errors+=delta;if(kind){b[kind]+=delta;if(delta>0&&!this.buried.has(card.id)){for(const order of [b.orders[kind],this.scopes.get(key).orders[kind]]){if(this.building)(order.pending??=[]).push(card);else order.insert(card);}}else{b.orders[kind].remove(card);this.scopes.get(key).orders[kind].remove(card);}}}
     if(delta>0)this.kinds.set(card.id,kind);
   }
@@ -3796,6 +3803,7 @@ class SchedulingIndex {
     const roots=[];for(const node of nodes.values())(nodes.get(node.parent_id)?.children||roots).push(node);
     return roots;
   }
+  compareKey(a,b){return this.ordering.get(a.id).day-this.ordering.get(b.id).day||a.id.localeCompare(b.id);}
   compareDue(a,b){
     const x=this.ordering.get(a.id),y=this.ordering.get(b.id);
     return x.priority-y.priority||x.due-y.due||a.id.localeCompare(b.id);

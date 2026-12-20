@@ -1801,3 +1801,23 @@ test('card editor saves only what changed and describes a card\'s statistics',()
   assert.equal(SRS.browserRowText({group:'g',template_key:'t',deck_id:'d',card_settings:{tags:['x']}},{suspended:true,day:null},manifest),'Suspended · New · g/t · Geo · x');
   assert.equal(SRS.browserRowText({anki_ordinal:0,deck_id:'gone'},{suspended:false,day:null},manifest),'Active · New · 0 · ');
 });
+
+test('capped review allowance follows the current due day, not the imported one',()=>{
+ const m=manifest();m.scheduling.presets={'1':{...preset,settings:{...preset.settings,reviews_per_day:1}}};
+ // `moved` was imported due earliest but has since been rescheduled to day-2;
+ // `waiting` has been due since day-5, so it is the one that should fill the cap.
+ const cs=cards([2,2]).map(c=>({...c,deck_id:'a'}));
+ const [moved,waiting]=cs;moved.anki_due=day-10;waiting.anki_due=day-5;
+ const st=new Map([[moved.id,{state:{...moved.baseline,anki_due:day-2,due:SRS.studyDayStart(day-2,timing)}}],
+   [waiting.id,{state:{...waiting.baseline,anki_due:day-5,due:SRS.studyDayStart(day-5,timing)}}]]);
+ const index=new SRS.SchedulingIndex(cs,st,m,[],now);
+ assert.equal(index.queue('a').cards[0].id,waiting.id);
+ assert.deepEqual(SRS.reviewQueueV2(cs,st,[],m,now,undefined,undefined,'a').cards.map(c=>c.id),[waiting.id]);
+ // Callers replace the state before update(); the cached tree key must still find the old node.
+ st.set(waiting.id,{state:{...waiting.baseline,anki_due:day-1,due:SRS.studyDayStart(day-1,timing)}});
+ index.update(waiting,st.get(waiting.id));
+ const fresh=new SRS.SchedulingIndex(cs,st,m,[],now);
+ assert.equal(index.queue('a').cards[0].id,moved.id);
+ assert.deepEqual(index.counts('a'),fresh.counts('a'));
+ assert.equal(fresh.queue('a').cards[0].id,moved.id);
+});

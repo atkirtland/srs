@@ -280,7 +280,8 @@ function reviewQueueV2(cards, states, events, manifest, now, group, introducedCo
     const gather = p => {ids.add(p.id); p.children.forEach(gather);}; gather(n);
     const eligible = cards.filter(c => ids.has(c.deck_id) && (!group || c.group === group) && (!cardFilter || cardFilter(c)) && states.has(c.id));
     const budget = {new:n.new,review:n.review,interday:n.interday,intraday:n.intraday};
-    eligible.sort((a,b) => Number(skipped.has(a.id))-Number(skipped.has(b.id)) || (a.anki_due ?? 0) - (b.anki_due ?? 0) || a.id.localeCompare(b.id));
+    const dueDay = c => states.get(c.id)?.state?.anki_due ?? c.anki_due ?? 0;
+    eligible.sort((a,b) => Number(skipped.has(a.id))-Number(skipped.has(b.id)) || dueDay(a) - dueDay(b) || a.id.localeCompare(b.id));
     const used = new Map();
     for (const kind of ["intraday", "interday", "review", "new"]) for (const c of eligible) {
       if (budget[kind] <= 0 || kindOf(c) !== kind) continue;
