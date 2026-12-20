@@ -61,5 +61,13 @@ function maintenanceSummary(result,{sourcePath,prune}){
   return (sourcePath?`File synced: ${result.added} added · ${result.updated} updated · ${result.retired} retired.`
     :prune?`Pruned ${result.removable_cards} cards and ${result.removable_notes} notes.`
     :`Refresh complete: ${result.added} added · ${result.updated} updated · ${result.cards} total cards.`)
-    +` ${scan.parsed_files} files parsed · ${scan.reused_files} reused · ${scan.hashed_files} hashed.`;
+    +` ${scan.parsed_files} files parsed · ${scan.reused_files} reused · ${scan.hashed_files} hashed.`
+    +(result.skipped?.length?` ${result.skipped.length} cards skipped by template filters.`:"");
+}
+
+// Refresh results' `when`-filter skips by group/template, each with its source paths.
+function skippedByTemplate(skipped=[]){
+  const groups=new Map();
+  for(const item of skipped){const key=`${item.group}/${item.template_key}`;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(item.path);}
+  return [...groups].sort(([a],[b])=>a.localeCompare(b)).map(([template,paths])=>({template,paths:[...new Set(paths)].sort()}));
 }

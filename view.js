@@ -3137,6 +3137,13 @@ function joinProfiles(profilesDoc,weightsDoc){
 const CONFIGURATION_FILES={sources:"config/sources.json",cards:"config/cards.json",decks:"config/decks.json",
   assignments:"config/profile-rules.json",profiles:"config/profiles.json",weights:"data/weights.json"};
 // Editable study configuration is independent of imported scheduling baselines.
+// Templates in a card's rule whose `when` filter excludes the card's note, so Refresh
+// cards generates no card from them for this note. Needs the note's resolved properties.
+function templatesSkippedByFilter(card,templates,rule,manifest){
+  if(!card.properties||!rule)return [];
+  return (templates?.groups?.[card.group]?.templates||[]).filter(t=>rule.templates.includes(t.key)&&t.enabled!==false&&t.when
+    &&!matchesStudyFilter({...card,template_key:t.key},t.when,manifest)).map(t=>t.key);
+}
 function composeStudyDocuments(parts) {
   for(const doc of Object.values(parts))if(doc?.format_version!==1)throw Error("Unsupported configuration layout");
   const source_rules={};
@@ -3451,13 +3458,32 @@ function browserRowText(card,{suspended,day},manifest){
 }
 
 // One line of plain text for a rendered question or answer, like Anki's browser columns.
-// Scripts and styles are dropped, images become [image], and an answer drops the
+// Scripts and styles are dropped, images become [image], simple Markdown (emphasis,
+// links) is reduced to its text, and an answer drops the
 // question it repeats (Anki's {{FrontSide}}<hr id=answer>).
 function cardSnippet(html,question="",max=160){
   const text=cardAnswerPart(html,question).replace(/<(script|style)\b[\s\S]*?<\/\1>/gi," ").replace(/<img\b[^>]*>/gi," [image] ").replace(/<(br|\/p|\/div|\/li|hr)\b[^>]*>/gi," ")
     .replace(/<[^>]*>/g,"").replace(/&nbsp;/g," ").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,"&")
+    .replace(/!?\[\[([^\]|]+)\|([^\]]+)\]\]/g,"$2").replace(/!?\[\[([^\]]+)\]\]/g,"$1").replace(/\[([^\]]+)\]\([^)\s]+\)/g,"$1")
+    .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g,"$2").replace(/(^|[\s(])[*_](?=\S)([^*_\n]*?\S)[*_](?=[\s.,;:!?)]|$)/g,"$1$2")
     .replace(/\s+/g," ").trim();
   return text.length>max?text.slice(0,max-1)+"…":text;
+}
+
+// Whether a rendered answer adds nothing after the question: no text and no media.
+// Such a card can't be checked, so it is a content error (fill in the note, or skip
+// the template for notes like it with a `when` filter).
+function answerIsEmpty(html,question=""){
+  const answer=cardAnswerPart(html,question).replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi,"");
+  return !/<(img|audio|video|svg|iframe)\b|!\[\[|\[sound:/i.test(answer)&&!answer.replace(/<[^>]*>/g,"").replace(/&nbsp;/g," ").trim();
+}
+
+// A card's one-line name in the card manager (list rows, preview heading, sort by text):
+// its answer, since the question is drawn right beside it and an image question flattens
+// to "[image]". Block cards whose answer is in the note use their question instead.
+function cardTitle(card){
+  const inNote=card.source?.kind==="block"&&!String(card.fields?.Back||"").trim();
+  return (card.backText&&!inNote&&cardSnippet(card.backText,card.frontText,140))||(card.frontText&&cardSnippet(card.frontText,"",140))||card.note_uid||card.id;
 }
 
 // The part of an answer after the question it repeats ({{FrontSide}}<hr id=answer>).
@@ -4002,7 +4028,15 @@ function maintenanceSummary(result,{sourcePath,prune}){
   return (sourcePath?`File synced: ${result.added} added · ${result.updated} updated · ${result.retired} retired.`
     :prune?`Pruned ${result.removable_cards} cards and ${result.removable_notes} notes.`
     :`Refresh complete: ${result.added} added · ${result.updated} updated · ${result.cards} total cards.`)
-    +` ${scan.parsed_files} files parsed · ${scan.reused_files} reused · ${scan.hashed_files} hashed.`;
+    +` ${scan.parsed_files} files parsed · ${scan.reused_files} reused · ${scan.hashed_files} hashed.`
+    +(result.skipped?.length?` ${result.skipped.length} cards skipped by template filters.`:"");
+}
+
+// Refresh results' `when`-filter skips by group/template, each with its source paths.
+function skippedByTemplate(skipped=[]){
+  const groups=new Map();
+  for(const item of skipped){const key=`${item.group}/${item.template_key}`;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(item.path);}
+  return [...groups].sort(([a],[b])=>a.localeCompare(b)).map(([template,paths])=>({template,paths:[...new Set(paths)].sort()}));
 }
 // In-memory scheduling index. Catalog scans belong to construction, not navigation.
 const INDEX_KINDS = ["new", "review", "intraday", "interday"];
@@ -4364,7 +4398,7 @@ class CardMaintenance {
     return this.finishSource(path,text,identity?[{path,filename,metadata,body:body(),identity}]:[]);
   }
   async discover(input,prune){
-    const found=[],bindings=[],live=new Set(),issues=[];
+    const found=[],bindings=[],live=new Set(),issues=[],skipped=[];
     for(const [group,rule]of Object.entries(input.config.source_rules)){
       const templates=input.templates.groups[group]?.templates;if(!templates)throw Error(`Unknown template group: ${group}`);
       if(rule.templates.some(key=>!templates.some(t=>t.key===key)))throw Error(`Unknown templates: ${group}`);
@@ -4381,12 +4415,12 @@ class CardMaintenance {
         const generationValid=valid&&generated?.hash===shared.hash;
         let result;
         if(valid&&(prune||generationValid&&!shared.needsSeed)){
-          result=prune?{identities:shared.identities,bindings:[],found:[]}:generated.result;
+          result=prune?{identities:shared.identities,bindings:[],found:[],skipped:[]}:generated.result;
           this.stats.reused_files++;
           if(shared.stamp!==stamp){shared={...shared,stamp};await this.cache.put(sourceKey,shared);}
         }else{
           this.stats.parsed_files++;let notes=await this.source(file.path,rule,!prune);
-          result={identities:notes.map(n=>n.identity).filter(Boolean),bindings:[],found:[]};
+          result={identities:notes.map(n=>n.identity).filter(Boolean),bindings:[],found:[],skipped:[]};
           let generationComplete=true;
           try {
             if(rule.prepare){const prepared=rule.prepare==='prepare_taxonomy_notes'?prepareTaxonomy(notes):rule.prepare==='prepare_president_notes'?preparePresidents(notes):null;if(!prepared)throw Error(`Unknown preparation: ${rule.prepare}`);notes=notes.map(n=>({...n,metadata:prepared.get(n.path)||n.metadata}));}
@@ -4397,13 +4431,15 @@ class CardMaintenance {
               if(!matchesStudyFilter(candidate,rule.filter||{},input.manifest))continue;
               result.bindings.push({group,note_uid:note.identity,source});
               for(const template of templates.filter(t=>rule.templates.includes(t.key)&&t.enabled!==false)){
-                if(!matchesStudyFilter({...candidate,template_key:template.key},template.when||{},input.manifest)||!maintenanceQuestion(template,note,rule))continue;
+                // A `when` filter that excludes the note is reported, so a missing property isn't silent.
+                if(!matchesStudyFilter({...candidate,template_key:template.key},template.when||{},input.manifest)){result.skipped.push({group,note_uid:note.identity,template_key:template.key,path:file.path});continue;}
+                if(!maintenanceQuestion(template,note,rule))continue;
                 const cloze=template.front.includes('{{cloze:');let ordinals=[template.anki_ordinal];
                 if(cloze){const fields=Object.fromEntries(rule.fields.map(f=>[f.anki,f.source==='$body'?note.body:f.source==='$filename'?note.filename:note.metadata[f.source]??'']));ordinals=[...new Set([...template.front.matchAll(/{{cloze:([^}]+)}}/g)].flatMap(m=>[...String(fields[m[1]]||'').matchAll(/{{c([1-9][0-9]*)::/g)].map(x=>Number(x[1])-1)))].sort((a,b)=>a-b);}
                 for(const ordinal of ordinals)result.found.push({group,note_uid:note.identity,source,template_key:template.key,anki_notetype:template.anki_notetype,anki_ordinal:ordinal,profile_id:rule.profile,...(cloze?{cloze:true}:{})});
               }
             }
-          }catch(error){if(!prune)throw error;generationComplete=false;result.bindings=[];result.found=[];}
+          }catch(error){if(!prune)throw error;generationComplete=false;result.bindings=[];result.found=[];result.skipped=[];}
           const after=this.io.stat(file.path),finalHash=await hash(await this.io.read(file.path));
           if(this.parsedHashes.has(file.path)&&this.parsedHashes.get(file.path)!==finalHash)throw Error(`Source changed during scan: ${file.path}`);
           this.observed.set(file.path,canonical(after));
@@ -4412,11 +4448,11 @@ class CardMaintenance {
           if(generationComplete)await this.cache.put(key,{hash:finalHash,result});
         }
         for(const uid of result.identities){if(seen.has(uid))throw Error(`Duplicate source identity in rule ${group}: ${uid}`);seen.add(uid);live.add(canonical([group,uid]));}
-        found.push(...result.found);bindings.push(...result.bindings);
+        found.push(...result.found);bindings.push(...result.bindings);skipped.push(...(result.skipped||[]));
         this.options.progress?.({path:file.path,...this.stats});await new Promise(resolve=>setTimeout(resolve,0));
       }
     }
-    return {found,bindings,live,issues};
+    return {found,bindings,live,issues,skipped};
   }
   async catalog(manifest){
     if(manifest.note_partition_count===undefined)throw Error('Maintenance requires the current notes/cards layout');
@@ -4521,7 +4557,7 @@ class CardMaintenance {
         for(const card of missing){card.retired=true;retired++;}
       }
       const separated=await this.separate(cards);notes=separated.notes;stored=separated.cards;
-      result={added,updated,...(this.options.sourcePath?{retired}:{}),cards:cards.length,issues:discovered.issues,type_conversions:conversions.batches,scan:this.stats};
+      result={added,updated,...(this.options.sourcePath?{retired}:{}),cards:cards.length,issues:discovered.issues,skipped:discovered.skipped,type_conversions:conversions.batches,scan:this.stats};
     }
     this.check();for(const [path,stamp]of this.observed)if(canonical(this.io.stat(path))!==stamp)throw Error(`Source changed during scan: ${path}`);const after=await this.inputs(),finalSignature=await this.fingerprint(after,prune);
     // Only our own identity insertions may change input versions during discovery.
@@ -4579,9 +4615,9 @@ function maintenanceFileChoices(rules,io){
 }
 
   if (globalThis.__SRS_TEST__) {
-    globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, splitProfiles, joinProfiles, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserCardTags, browserSearchFields, cardDueDay, compareBrowserCards, browserRowStatus, planBrowserSession, tokenizeQuery, parseQuery, queryToFilter, filterToQuery, queryPredicate, queryDeckProblem, queryNeedsReport, queryDeckScope, metricQuery, toggleQueryTerm, querySuggestions, queryDeckRef, resolveQueryDeck, QUERY_HELP, cardSettingsChanges, cardStatsText, reviewHistoryLine, browserRowText, cardSnippet, State, RATING_LABELS, reviewCardName, catalogProjection, emptyQueueMessage, cardSettingsEvent, answerEvent, withoutLastLogEvent, changedPathEffects, cardDependsOnPath, noteBody, sourceNoteUid, sourceTagList, blockMetadata, templateFields, metadataFilters, contentScanSignature, isTodaysAnswer, activeCountKind, maintenanceSummary, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
+    globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, splitProfiles, joinProfiles, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserCardTags, browserSearchFields, cardDueDay, compareBrowserCards, browserRowStatus, planBrowserSession, tokenizeQuery, parseQuery, queryToFilter, filterToQuery, queryPredicate, queryDeckProblem, queryNeedsReport, queryDeckScope, metricQuery, toggleQueryTerm, querySuggestions, queryDeckRef, resolveQueryDeck, QUERY_HELP, cardSettingsChanges, cardStatsText, reviewHistoryLine, browserRowText, cardSnippet, cardTitle, answerIsEmpty, skippedByTemplate, templatesSkippedByFilter, State, RATING_LABELS, reviewCardName, catalogProjection, emptyQueueMessage, cardSettingsEvent, answerEvent, withoutLastLogEvent, changedPathEffects, cardDependsOnPath, noteBody, sourceNoteUid, sourceTagList, blockMetadata, templateFields, metadataFilters, contentScanSignature, isTodaysAnswer, activeCountKind, maintenanceSummary, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
       queueKind, reviewQueueV2, reviewIntervalLabel, nextStateV2, studyDay, studyDayStart, dayNumber, cardSuspended,
-      ReviewIndex, appendReview, validateEvent, saveSchedulerConfig, verifySchedulerConfig, parseCSV, indexRows, configuredCards, initialState};
+      ReviewIndex, appendReview, validateEvent, saveSchedulerConfig, verifySchedulerConfig, parseCSV, indexRows, configuredCards, initialState, prepareTaxonomy, US_STATES};
     return;
   }
   (async () => {
@@ -4928,14 +4964,17 @@ function maintenanceFileChoices(rules,io){
           const result=await engine.apply(plan);notice.textContent=JSON.stringify(result);
           sessionCache.invalidate();reviewFiles=null;cache.clear();contentCache.clear();metadataCache.clear();candidateSources.clear();taxonomy=null;presidents=null;runtimeDirty=true;catalogDirty=true;indexDirty=true;invalidateScanProgress();sourceGeneration++;resetQueues();
           maintenanceResult=maintenanceSummary(result,{sourcePath,prune});
-          maintenanceIssues=result.issues||[];
+          maintenanceIssues=result.issues||[];maintenanceSkipped=skippedByTemplate(result.skipped);
         });
       }catch(error){maintenanceResult=error.message;}
       finally{maintenanceCache?.close();maintenanceActive=false;busy=false;cancelMaintenanceButton.hidden=true;buttons.forEach((b,i)=>b.disabled=disabled[i]);pending=false;if(!disposed){await guardedDraw();notice.textContent=maintenanceResult||'Maintenance closed.';
         if(maintenanceIssues.length){const details=notice.createEl('details');details.createEl('summary',{text:`${maintenanceIssues.length} source issues`});for(const issue of maintenanceIssues)details.createEl('p',{text:`${issue.rule} · ${issue.path}: ${issue.error}`});}
-      }maintenanceResult='';maintenanceIssues=[];}
+        if(maintenanceSkipped.length){const details=notice.createEl('details');details.createEl('summary',{text:'Skipped by template filters (when)'});
+          for(const {template,paths}of maintenanceSkipped){const group=details.createEl('details');group.createEl('summary',{text:`${template} · ${paths.length} notes`});
+            for(const path of paths)group.createDiv().createEl('a',{text:path}).onclick=()=>api.workspace.openLinkText(path,"","tab");}}
+      }maintenanceResult='';maintenanceIssues=[];maintenanceSkipped=[];}
     }
-    let maintenanceResult='',maintenanceIssues=[];
+    let maintenanceResult='',maintenanceIssues=[],maintenanceSkipped=[];
     refreshCardsButton.onclick=()=>runMaintenance(false);pruneSourcesButton.onclick=()=>runMaintenance(true);
 
     async function json(path) {const text=await store.read(path);if(text===null)throw Error(`Missing SRS file: ${path}`);return JSON.parse(text);}
@@ -5039,6 +5078,7 @@ function maintenanceFileChoices(rules,io){
       const backText=images(renderV2(card.template.back,{...special,FrontSide:frontText},card.anki_ordinal,true,config));
       templateScriptParts(frontText,config.allow_javascript);templateScriptParts(backText,config.allow_javascript);
       if(!frontText.trim())throw Error("Template produced an empty question");
+      if(answerIsEmpty(backText,frontText))throw Error("Template produced an empty answer");
       return {...card,source:{...card.source,path},fields,frontText,backText};
     }
     async function readSources() {
@@ -5469,7 +5509,7 @@ function maintenanceFileChoices(rules,io){
       if(unchecked)homepage.createEl("p",{text:`${unchecked} unchecked cards; content search and error results are incomplete until you check content.`,cls:"srs-muted"});
       const rowButtons=new Map();
       const dueDay=card=>cardDueDay(card,states.get(card.id),manifest.timing);
-      const label=card=>(card.frontText&&cardSnippet(card.frontText,"",140))||card.note_uid||card.id;
+      const label=cardTitle;
       // Cards an on-demand session can never answer, and why.
       const unavailable=card=>card.retired?"retired":card.content_error?"with content errors":skipped.has(card.id)?"buried":null;
       const reviewable=card=>!unavailable(card);
@@ -5596,10 +5636,17 @@ function maintenanceFileChoices(rules,io){
       editor.empty();
       editor.createEl("h4",{text:title});
       editor.createEl("p",{text:card.group||"",cls:"srs-muted"});
+      const skipped=templatesSkippedByFilter(card,config,configuration.source_rules[card.group],manifest);
+      if(skipped.length)editor.createEl("p",{text:`Not generated for this note (template filter): ${skipped.join(", ")}`,cls:"srs-muted",
+        attr:{title:"These templates' `when` filters exclude this note. See config/cards.json."}});
       if(!card.content_error) {
+        // Question and answer in separate boxes. Like the browser rows, the answer drops
+        // the question it repeats ({{FrontSide}}<hr id=answer>).
         const preview=editor.createDiv({cls:"srs-card-preview"});
-        preview.createEl("h5",{text:"Question"});displayCardContent(preview,card.frontText);
-        preview.createEl("h5",{text:"Answer"});displayCardContent(preview,card.backText,true);
+        for(const [heading,text,answer] of [["Question",card.frontText,false],["Answer",cardAnswerPart(card.backText,card.frontText),true]]){
+          const side=preview.createEl("section",{cls:"srs-preview-side"});
+          side.createEl("h5",{text:heading});displayCardContent(side,text,answer);
+        }
       }
       const metadata=editor.createEl("details",{cls:"srs-card-metadata"});
       metadata.createEl("summary",{text:"Card details"});

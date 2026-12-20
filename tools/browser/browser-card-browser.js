@@ -95,13 +95,32 @@ function browserRowText(card,{suspended,day},manifest){
 }
 
 // One line of plain text for a rendered question or answer, like Anki's browser columns.
-// Scripts and styles are dropped, images become [image], and an answer drops the
+// Scripts and styles are dropped, images become [image], simple Markdown (emphasis,
+// links) is reduced to its text, and an answer drops the
 // question it repeats (Anki's {{FrontSide}}<hr id=answer>).
 function cardSnippet(html,question="",max=160){
   const text=cardAnswerPart(html,question).replace(/<(script|style)\b[\s\S]*?<\/\1>/gi," ").replace(/<img\b[^>]*>/gi," [image] ").replace(/<(br|\/p|\/div|\/li|hr)\b[^>]*>/gi," ")
     .replace(/<[^>]*>/g,"").replace(/&nbsp;/g," ").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,"&")
+    .replace(/!?\[\[([^\]|]+)\|([^\]]+)\]\]/g,"$2").replace(/!?\[\[([^\]]+)\]\]/g,"$1").replace(/\[([^\]]+)\]\([^)\s]+\)/g,"$1")
+    .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g,"$2").replace(/(^|[\s(])[*_](?=\S)([^*_\n]*?\S)[*_](?=[\s.,;:!?)]|$)/g,"$1$2")
     .replace(/\s+/g," ").trim();
   return text.length>max?text.slice(0,max-1)+"…":text;
+}
+
+// Whether a rendered answer adds nothing after the question: no text and no media.
+// Such a card can't be checked, so it is a content error (fill in the note, or skip
+// the template for notes like it with a `when` filter).
+function answerIsEmpty(html,question=""){
+  const answer=cardAnswerPart(html,question).replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi,"");
+  return !/<(img|audio|video|svg|iframe)\b|!\[\[|\[sound:/i.test(answer)&&!answer.replace(/<[^>]*>/g,"").replace(/&nbsp;/g," ").trim();
+}
+
+// A card's one-line name in the card manager (list rows, preview heading, sort by text):
+// its answer, since the question is drawn right beside it and an image question flattens
+// to "[image]". Block cards whose answer is in the note use their question instead.
+function cardTitle(card){
+  const inNote=card.source?.kind==="block"&&!String(card.fields?.Back||"").trim();
+  return (card.backText&&!inNote&&cardSnippet(card.backText,card.frontText,140))||(card.frontText&&cardSnippet(card.frontText,"",140))||card.note_uid||card.id;
 }
 
 // The part of an answer after the question it repeats ({{FrontSide}}<hr id=answer>).

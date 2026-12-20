@@ -153,7 +153,7 @@ class CardMaintenance {
     return this.finishSource(path,text,identity?[{path,filename,metadata,body:body(),identity}]:[]);
   }
   async discover(input,prune){
-    const found=[],bindings=[],live=new Set(),issues=[];
+    const found=[],bindings=[],live=new Set(),issues=[],skipped=[];
     for(const [group,rule]of Object.entries(input.config.source_rules)){
       const templates=input.templates.groups[group]?.templates;if(!templates)throw Error(`Unknown template group: ${group}`);
       if(rule.templates.some(key=>!templates.some(t=>t.key===key)))throw Error(`Unknown templates: ${group}`);
@@ -170,12 +170,12 @@ class CardMaintenance {
         const generationValid=valid&&generated?.hash===shared.hash;
         let result;
         if(valid&&(prune||generationValid&&!shared.needsSeed)){
-          result=prune?{identities:shared.identities,bindings:[],found:[]}:generated.result;
+          result=prune?{identities:shared.identities,bindings:[],found:[],skipped:[]}:generated.result;
           this.stats.reused_files++;
           if(shared.stamp!==stamp){shared={...shared,stamp};await this.cache.put(sourceKey,shared);}
         }else{
           this.stats.parsed_files++;let notes=await this.source(file.path,rule,!prune);
-          result={identities:notes.map(n=>n.identity).filter(Boolean),bindings:[],found:[]};
+          result={identities:notes.map(n=>n.identity).filter(Boolean),bindings:[],found:[],skipped:[]};
           let generationComplete=true;
           try {
             if(rule.prepare){const prepared=rule.prepare==='prepare_taxonomy_notes'?prepareTaxonomy(notes):rule.prepare==='prepare_president_notes'?preparePresidents(notes):null;if(!prepared)throw Error(`Unknown preparation: ${rule.prepare}`);notes=notes.map(n=>({...n,metadata:prepared.get(n.path)||n.metadata}));}
@@ -186,13 +186,15 @@ class CardMaintenance {
               if(!matchesStudyFilter(candidate,rule.filter||{},input.manifest))continue;
               result.bindings.push({group,note_uid:note.identity,source});
               for(const template of templates.filter(t=>rule.templates.includes(t.key)&&t.enabled!==false)){
-                if(!matchesStudyFilter({...candidate,template_key:template.key},template.when||{},input.manifest)||!maintenanceQuestion(template,note,rule))continue;
+                // A `when` filter that excludes the note is reported, so a missing property isn't silent.
+                if(!matchesStudyFilter({...candidate,template_key:template.key},template.when||{},input.manifest)){result.skipped.push({group,note_uid:note.identity,template_key:template.key,path:file.path});continue;}
+                if(!maintenanceQuestion(template,note,rule))continue;
                 const cloze=template.front.includes('{{cloze:');let ordinals=[template.anki_ordinal];
                 if(cloze){const fields=Object.fromEntries(rule.fields.map(f=>[f.anki,f.source==='$body'?note.body:f.source==='$filename'?note.filename:note.metadata[f.source]??'']));ordinals=[...new Set([...template.front.matchAll(/{{cloze:([^}]+)}}/g)].flatMap(m=>[...String(fields[m[1]]||'').matchAll(/{{c([1-9][0-9]*)::/g)].map(x=>Number(x[1])-1)))].sort((a,b)=>a-b);}
                 for(const ordinal of ordinals)result.found.push({group,note_uid:note.identity,source,template_key:template.key,anki_notetype:template.anki_notetype,anki_ordinal:ordinal,profile_id:rule.profile,...(cloze?{cloze:true}:{})});
               }
             }
-          }catch(error){if(!prune)throw error;generationComplete=false;result.bindings=[];result.found=[];}
+          }catch(error){if(!prune)throw error;generationComplete=false;result.bindings=[];result.found=[];result.skipped=[];}
           const after=this.io.stat(file.path),finalHash=await hash(await this.io.read(file.path));
           if(this.parsedHashes.has(file.path)&&this.parsedHashes.get(file.path)!==finalHash)throw Error(`Source changed during scan: ${file.path}`);
           this.observed.set(file.path,canonical(after));
@@ -201,11 +203,11 @@ class CardMaintenance {
           if(generationComplete)await this.cache.put(key,{hash:finalHash,result});
         }
         for(const uid of result.identities){if(seen.has(uid))throw Error(`Duplicate source identity in rule ${group}: ${uid}`);seen.add(uid);live.add(canonical([group,uid]));}
-        found.push(...result.found);bindings.push(...result.bindings);
+        found.push(...result.found);bindings.push(...result.bindings);skipped.push(...(result.skipped||[]));
         this.options.progress?.({path:file.path,...this.stats});await new Promise(resolve=>setTimeout(resolve,0));
       }
     }
-    return {found,bindings,live,issues};
+    return {found,bindings,live,issues,skipped};
   }
   async catalog(manifest){
     if(manifest.note_partition_count===undefined)throw Error('Maintenance requires the current notes/cards layout');
@@ -310,7 +312,7 @@ class CardMaintenance {
         for(const card of missing){card.retired=true;retired++;}
       }
       const separated=await this.separate(cards);notes=separated.notes;stored=separated.cards;
-      result={added,updated,...(this.options.sourcePath?{retired}:{}),cards:cards.length,issues:discovered.issues,type_conversions:conversions.batches,scan:this.stats};
+      result={added,updated,...(this.options.sourcePath?{retired}:{}),cards:cards.length,issues:discovered.issues,skipped:discovered.skipped,type_conversions:conversions.batches,scan:this.stats};
     }
     this.check();for(const [path,stamp]of this.observed)if(canonical(this.io.stat(path))!==stamp)throw Error(`Source changed during scan: ${path}`);const after=await this.inputs(),finalSignature=await this.fingerprint(after,prune);
     // Only our own identity insertions may change input versions during discovery.

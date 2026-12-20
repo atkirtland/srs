@@ -100,6 +100,7 @@
       const backText=images(renderV2(card.template.back,{...special,FrontSide:frontText},card.anki_ordinal,true,config));
       templateScriptParts(frontText,config.allow_javascript);templateScriptParts(backText,config.allow_javascript);
       if(!frontText.trim())throw Error("Template produced an empty question");
+      if(answerIsEmpty(backText,frontText))throw Error("Template produced an empty answer");
       return {...card,source:{...card.source,path},fields,frontText,backText};
     }
     async function readSources() {

@@ -74,8 +74,10 @@
 .ankobs-srs .srs-card-editor input[type="text"] { width: 100%; }
 .ankobs-srs .srs-card-editor input[type="checkbox"] { min-height: auto; }
 .ankobs-srs .srs-card-editor button { margin: .3rem .4rem .3rem 0; white-space: normal; height: auto; }
-.ankobs-srs .srs-card-preview { border-block: 1px solid var(--srs-border); padding: .4rem 0 1rem; margin: .8rem 0; max-height: 45vh; overflow: auto; }
-.ankobs-srs .srs-card-preview h5 { color: var(--text-muted); margin: .8rem 0 .5rem; }
+.ankobs-srs .srs-card-preview { display: grid; gap: .75rem; margin: .8rem 0; }
+.ankobs-srs .srs-preview-side { border: 1px solid var(--srs-border); border-radius: .5rem; padding: .5rem .8rem .8rem; max-height: 35vh; overflow: auto; }
+.ankobs-srs .srs-preview-side:last-child { background: var(--background-secondary); }
+.ankobs-srs .srs-card-preview h5 { color: var(--text-muted); font-size: .75em; text-transform: uppercase; letter-spacing: .04em; margin: 0 0 .4rem; }
 .ankobs-srs .srs-card-preview img, .ankobs-srs .srs-front img, .ankobs-srs .srs-back img { max-width: min(100%, 40rem); max-height: 40vh; max-height: 40dvh; width: auto; height: auto; object-fit: contain; vertical-align: middle; }
 .ankobs-srs .srs-card-metadata { margin: .8rem 0; font-size: .85em; }
 .ankobs-srs .srs-empty { color: var(--text-muted); padding: 1rem; }

@@ -5,10 +5,17 @@
       editor.empty();
       editor.createEl("h4",{text:title});
       editor.createEl("p",{text:card.group||"",cls:"srs-muted"});
+      const skipped=templatesSkippedByFilter(card,config,configuration.source_rules[card.group],manifest);
+      if(skipped.length)editor.createEl("p",{text:`Not generated for this note (template filter): ${skipped.join(", ")}`,cls:"srs-muted",
+        attr:{title:"These templates' `when` filters exclude this note. See config/cards.json."}});
       if(!card.content_error) {
+        // Question and answer in separate boxes. Like the browser rows, the answer drops
+        // the question it repeats ({{FrontSide}}<hr id=answer>).
         const preview=editor.createDiv({cls:"srs-card-preview"});
-        preview.createEl("h5",{text:"Question"});displayCardContent(preview,card.frontText);
-        preview.createEl("h5",{text:"Answer"});displayCardContent(preview,card.backText,true);
+        for(const [heading,text,answer] of [["Question",card.frontText,false],["Answer",cardAnswerPart(card.backText,card.frontText),true]]){
+          const side=preview.createEl("section",{cls:"srs-preview-side"});
+          side.createEl("h5",{text:heading});displayCardContent(side,text,answer);
+        }
       }
       const metadata=editor.createEl("details",{cls:"srs-card-metadata"});
       metadata.createEl("summary",{text:"Card details"});

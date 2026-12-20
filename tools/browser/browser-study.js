@@ -85,6 +85,13 @@ function joinProfiles(profilesDoc,weightsDoc){
 const CONFIGURATION_FILES={sources:"config/sources.json",cards:"config/cards.json",decks:"config/decks.json",
   assignments:"config/profile-rules.json",profiles:"config/profiles.json",weights:"data/weights.json"};
 // Editable study configuration is independent of imported scheduling baselines.
+// Templates in a card's rule whose `when` filter excludes the card's note, so Refresh
+// cards generates no card from them for this note. Needs the note's resolved properties.
+function templatesSkippedByFilter(card,templates,rule,manifest){
+  if(!card.properties||!rule)return [];
+  return (templates?.groups?.[card.group]?.templates||[]).filter(t=>rule.templates.includes(t.key)&&t.enabled!==false&&t.when
+    &&!matchesStudyFilter({...card,template_key:t.key},t.when,manifest)).map(t=>t.key);
+}
 function composeStudyDocuments(parts) {
   for(const doc of Object.values(parts))if(doc?.format_version!==1)throw Error("Unsupported configuration layout");
   const source_rules={};

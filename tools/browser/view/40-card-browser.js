@@ -126,7 +126,7 @@
       if(unchecked)homepage.createEl("p",{text:`${unchecked} unchecked cards; content search and error results are incomplete until you check content.`,cls:"srs-muted"});
       const rowButtons=new Map();
       const dueDay=card=>cardDueDay(card,states.get(card.id),manifest.timing);
-      const label=card=>(card.frontText&&cardSnippet(card.frontText,"",140))||card.note_uid||card.id;
+      const label=cardTitle;
       // Cards an on-demand session can never answer, and why.
       const unavailable=card=>card.retired?"retired":card.content_error?"with content errors":skipped.has(card.id)?"buried":null;
       const reviewable=card=>!unavailable(card);

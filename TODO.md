@@ -1,5 +1,9 @@
 # TODO
 
+## misc
+
+- [ ] html meta-templating for multiple card templates
+
 ## Exact Anki intervals
 
 The reviewer uses deterministic intervals. Matching Anki's final intervals is

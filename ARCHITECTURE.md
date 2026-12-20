@@ -165,9 +165,13 @@ still exists keeps the card; cleanup does not infer unwanted enrollment from age
 
 Each enabled template listed in a source rule generates a card. Optional
 `when` filters on templates select variants using source properties, e.g.
-`"when": {"properties": {"production": true}}`. Cloze templates generate the
+`"when": {"properties": {"production": true}}`. Notes a `when` filter excludes are listed after
+Refresh cards ("Skipped by template filters"), and the card editor names the
+templates skipped for the selected note, so a missing property is never silent. Cloze templates generate the
 ordinals present in the mapped cloze field. Missing content stays visible as a
-card error, with rating disabled. Missing source paths are reported while other sources continue to scan.
+card error, with rating disabled. So does a card whose answer renders nothing after
+the question (no text or media): fill in the note, or give the template a `when`
+filter if the card doesn't apply to notes like it. Missing source paths are reported while other sources continue to scan.
 Discovery does not delete existing cards when a source or rule disappears; suspend them explicitly when desired. Removing a
 source rule does not change an existing card's identity or history. Template
 keys and source-rule keys are identity-bearing names; keep them stable when

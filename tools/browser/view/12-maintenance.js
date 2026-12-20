@@ -56,12 +56,15 @@
           const result=await engine.apply(plan);notice.textContent=JSON.stringify(result);
           sessionCache.invalidate();reviewFiles=null;cache.clear();contentCache.clear();metadataCache.clear();candidateSources.clear();taxonomy=null;presidents=null;runtimeDirty=true;catalogDirty=true;indexDirty=true;invalidateScanProgress();sourceGeneration++;resetQueues();
           maintenanceResult=maintenanceSummary(result,{sourcePath,prune});
-          maintenanceIssues=result.issues||[];
+          maintenanceIssues=result.issues||[];maintenanceSkipped=skippedByTemplate(result.skipped);
         });
       }catch(error){maintenanceResult=error.message;}
       finally{maintenanceCache?.close();maintenanceActive=false;busy=false;cancelMaintenanceButton.hidden=true;buttons.forEach((b,i)=>b.disabled=disabled[i]);pending=false;if(!disposed){await guardedDraw();notice.textContent=maintenanceResult||'Maintenance closed.';
         if(maintenanceIssues.length){const details=notice.createEl('details');details.createEl('summary',{text:`${maintenanceIssues.length} source issues`});for(const issue of maintenanceIssues)details.createEl('p',{text:`${issue.rule} · ${issue.path}: ${issue.error}`});}
-      }maintenanceResult='';maintenanceIssues=[];}
+        if(maintenanceSkipped.length){const details=notice.createEl('details');details.createEl('summary',{text:'Skipped by template filters (when)'});
+          for(const {template,paths}of maintenanceSkipped){const group=details.createEl('details');group.createEl('summary',{text:`${template} · ${paths.length} notes`});
+            for(const path of paths)group.createDiv().createEl('a',{text:path}).onclick=()=>api.workspace.openLinkText(path,"","tab");}}
+      }maintenanceResult='';maintenanceIssues=[];maintenanceSkipped=[];}
     }
-    let maintenanceResult='',maintenanceIssues=[];
+    let maintenanceResult='',maintenanceIssues=[],maintenanceSkipped=[];
     refreshCardsButton.onclick=()=>runMaintenance(false);pruneSourcesButton.onclick=()=>runMaintenance(true);

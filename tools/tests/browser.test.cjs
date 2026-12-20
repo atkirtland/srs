@@ -381,7 +381,7 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.deepEqual(pressed(),['true','false'],'Down selects the first row');
   cardList.onkeydown({key:'ArrowDown',preventDefault(){}});for(let i=0;i<10;i++)await tick();
   assert.deepEqual(pressed(),['false','true'],'Down moves to the next row');
-  assert.ok(root.querySelectorAll('h4').some(e=>e.textContent==='ready'),'the preview follows the selection');
+  assert.ok(root.querySelectorAll('h4').some(e=>e.textContent==='answer'),'the preview follows the selection, titled by its answer');
   cardList.onkeydown({key:'ArrowUp',preventDefault(){}});for(let i=0;i<10;i++)await tick();
   assert.deepEqual(pressed(),['true','false'],'Up moves back');
   rowEls()[1].onclick();for(let i=0;i<10;i++)await tick();
@@ -480,7 +480,7 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.equal(searchBox.value,'is:reviewed','analytics links open as queries');
   searchBox.value='ready';searchBox.oninput();
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='1 matching cards'));
-  await button('Edited ready').onclick();
+  await button('answer').onclick();
   assert.ok(root.querySelectorAll('h5').some(e=>e.textContent==='Question'));
   assert.ok(root.querySelectorAll('h5').some(e=>e.textContent==='Answer'));
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='answer'),'editor shows the answer preview');
@@ -505,7 +505,7 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   button('Search').onclick();
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='1 matching cards'));
   search('is:suspended focused');
-  assert.ok(button('Edited ready'),'card-specific tags are searchable');
+  assert.ok(button('answer'),'card-specific tags are searchable');
   checkbox=suspendedBox();checkbox.checked=false;checkbox.onchange();
   await button('Save card settings').onclick();
   events=logs[0].text.trim().split('\n').map(JSON.parse);
@@ -2060,4 +2060,49 @@ test('cardSnippet gives one line of plain text like Anki browser columns',()=>{
   assert.equal(SRS.cardSnippet('<div>Q</div><hr id=answer><div>A</div>','<div>Q</div>'),'A','the answer drops the repeated question');
   assert.equal(SRS.cardSnippet('Q<br>more','Q'),'more');
   assert.equal(SRS.cardSnippet('x'.repeat(200),'',10),'xxxxxxxxx…');
+});
+
+test('an answer with nothing after the question is empty',()=>{
+  const q='<div class="srs-prompt">Year</div>\n\nSome law';
+  assert.equal(SRS.answerIsEmpty(`${q}\n\n<hr id=answer>\n\n`,q),true);
+  assert.equal(SRS.answerIsEmpty(`${q}\n\n<hr id=answer>\n\n<div></div>&nbsp;<!-- note -->`,q),true);
+  assert.equal(SRS.answerIsEmpty(`${q}\n\n<hr id=answer>\n\n1990`,q),false);
+  assert.equal(SRS.answerIsEmpty(`${q}\n\n<hr id=answer>\n\n<img src="map.png">`,q),false);
+  assert.equal(SRS.answerIsEmpty(`${q}\n\n<hr id=answer>\n\n![[clip.mp3]]`,q),false);
+  assert.equal(SRS.answerIsEmpty('front only','front only'),true,'without a divider, a back that only repeats the question is empty');
+  assert.equal(SRS.answerIsEmpty('<div class="srs-prompt">The answer is in the note.</div>',''),false);
+});
+
+test('maintenance reports cards skipped by template when filters, also from cached results',async()=>{
+  const f=maintenanceFixture();f.template.when={properties:{word:'yes'}};f.put('words.csv','anki_note_id,word\n1,no\n2,yes\n');
+  const config=f.json('srs/config/cards.json');config.groups.words.templates=[f.template];f.put('srs/config/cards.json',config);
+  let e=f.engine(),plan=await e.plan();
+  assert.equal(plan.result.added,1);
+  assert.deepEqual(plan.result.skipped.map(s=>[s.template_key,s.path]),[['read','words.csv']]);
+  assert.match(SRS.maintenanceSummary(plan.result,{}),/1 cards skipped by template filters/);
+  await e.apply(plan);
+  for(const again of [await f.engine().plan(),await f.engine().plan()])assert.equal(again.result.skipped.length,1,'reused and unchanged runs still report skips');
+});
+
+test('template filter skips group by template and show per note',()=>{
+  assert.deepEqual(SRS.skippedByTemplate([{group:'laws',template_key:'year',path:'b.md'},{group:'laws',template_key:'year',path:'a.md'},{group:'art',template_key:'t',path:'c.md'}]),
+    [{template:'art/t',paths:['c.md']},{template:'laws/year',paths:['a.md','b.md']}]);
+  const templates={groups:{laws:{templates:[{key:'contents'},{key:'year',when:{properties:{year:{exists:true}}}},{key:'off',enabled:false,when:{properties:{x:1}}}]}}};
+  const rule={templates:['contents','year','off']},card=p=>({group:'laws',template_key:'contents',source:{path:'a.md'},source_tags:[],properties:p});
+  assert.deepEqual(SRS.templatesSkippedByFilter(card({}),templates,rule,{}),['year']);
+  assert.deepEqual(SRS.templatesSkippedByFilter(card({year:1990}),templates,rule,{}),[]);
+  assert.deepEqual(SRS.templatesSkippedByFilter({...card({}),properties:undefined},templates,rule,{}),[],'unresolved notes show nothing');
+});
+
+test('card manager titles name a card by its answer',()=>{
+  const q='<div class="srs-prompt">Title</div>\n\n<img src="a.jpg">';
+  assert.equal(SRS.cardTitle({frontText:q,backText:`${q}\n\n<hr id=answer>\n\n*Death of the Virgin*\n\nCaravaggio`}),'Death of the Virgin Caravaggio');
+  assert.equal(SRS.cardTitle({source:{kind:'block'},fields:{Back:''},frontText:'State the theorem',backText:'State the theorem<hr id=answer><div class="srs-prompt">The answer is in the note.</div>'}),'State the theorem');
+  assert.equal(SRS.cardTitle({note_uid:'anki:1',id:'c'}),'anki:1','unrendered cards fall back to their note');
+});
+
+test('card snippets reduce simple Markdown to its text',()=>{
+  assert.equal(SRS.cardSnippet('*Death of the Virgin*, 1606 · **Caravaggio**'),'Death of the Virgin, 1606 · Caravaggio');
+  assert.equal(SRS.cardSnippet('[Louvre](https://louvre.fr) and [[wiki/art/caravaggio|Caravaggio]] and [[notes]]'),'Louvre and Caravaggio and notes');
+  assert.equal(SRS.cardSnippet('a * b * c, snake_case_name, 2*3'),'a * b * c, snake_case_name, 2*3','arithmetic and identifiers stay');
 });
