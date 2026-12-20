@@ -287,7 +287,7 @@ test('adding card settings upgrades the local database without rebuilding histor
 test('reviewer scopes content errors, reuses resolved content, and Bury writes nothing; live edits preserve identity',async()=>{
   class Element {
     addEventListener(){}
-    constructor(tag='div',options={}) {this.style={setProperty(){}};this.tag=tag;this.children=[];this.textContent=options.text||'';this.value=options.value||'';this.type=options.type;this.attr=options.attr||{};}
+    constructor(tag='div',options={}) {this.style={setProperty(){}};this.tag=tag;this.children=[];this.textContent=options.text||'';this.value=options.value||'';this.type=options.type;this.attr=options.attr||{};this.className=options.cls||'';}
     createEl(tag,options){const e=new Element(tag,options);this.children.push(e);return e;}
     setAttribute(key,value){this.attr[key]=value;}
     createDiv(options){return this.createEl('div',options);}
@@ -357,8 +357,28 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.ok(root.querySelectorAll('p').some(e=>e.textContent==='No decks match. Try another name.'));
   button('Collapse all').onclick();
   const browse=root.querySelectorAll('button').find(e=>e.attr['aria-label']==='Browse cards in Parent');
+  const scansBeforeBrowse=scans,readsBeforeBrowse=reads.length;
   browse.onclick({preventDefault(){}});
   for(let i=0;i<100&&!root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Search cards');i++)await tick();
+  const answers=()=>root.querySelectorAll('div').filter(e=>e.className.startsWith('srs-row-answer'));
+  for(let i=0;i<100&&!answers().some(e=>e.textContent);i++)await tick();
+  assert.equal(scans-scansBeforeBrowse,1,'visible rows locate their source lazily');
+  assert.deepEqual(reads.slice(readsBeforeBrowse),['vocab.csv'],'visible rows read only their source');
+  const rowEls=()=>root.querySelectorAll('div').filter(e=>e.className.startsWith('srs-card-row'));
+  const sides=row=>row.children[1].querySelectorAll('div').filter(e=>e.className==='srs-row-side').map(e=>e.children.map(c=>c.textContent).join(''));
+  assert.equal(rowEls()[0].children[1].textContent,'Content error: Missing required field: definition');
+  assert.deepEqual(sides(rowEls()[1]),['ready','answer'],'rows render each card\'s question and answer without a click');
+  const cardList=root.querySelectorAll('div').find(e=>e.className==='srs-card-list');
+  const pressed=()=>root.querySelectorAll('div').filter(e=>e.className.startsWith('srs-card-row')).map(e=>e.children[0].attr['aria-pressed']);
+  cardList.onkeydown({key:'ArrowDown',preventDefault(){}});for(let i=0;i<10;i++)await tick();
+  assert.deepEqual(pressed(),['true','false'],'Down selects the first row');
+  cardList.onkeydown({key:'ArrowDown',preventDefault(){}});for(let i=0;i<10;i++)await tick();
+  assert.deepEqual(pressed(),['false','true'],'Down moves to the next row');
+  assert.ok(root.querySelectorAll('h4').some(e=>e.textContent==='ready'),'the preview follows the selection');
+  cardList.onkeydown({key:'ArrowUp',preventDefault(){}});for(let i=0;i<10;i++)await tick();
+  assert.deepEqual(pressed(),['true','false'],'Up moves back');
+  rowEls()[1].onclick();for(let i=0;i<10;i++)await tick();
+  assert.deepEqual(pressed(),['false','true'],'clicking anywhere on a row selects it');
   assert.equal(root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Search cards').value,'deck:Parent','browsing a deck starts from a deck: query');
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='2 matching cards'));
   button('Decks').onclick();
@@ -368,8 +388,8 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   root.querySelectorAll('button').filter(b=>b.textContent==='Review')[1].onclick({preventDefault(){}});
   for(let i=0;i<100&&!button('Rating unavailable');i++)await tick();
   assert.ok(button('Rating unavailable'),'missing fields remain accessible');
-  assert.equal(scans-scansAtHome,1,'first selected source is located lazily');
-  assert.deepEqual(reads.slice(readsAtHome),['vocab.csv'],'deck opening reads only the selected source');
+  assert.equal(scans-scansAtHome,0,'the browser already located the source');
+  assert.deepEqual(reads.slice(readsAtHome),[],'deck opening reuses content the browser rendered');
   assert.ok(root.querySelectorAll('span').some(e=>e.textContent===' · 1 content errors'));
   assert.ok(root.querySelectorAll('summary').some(e=>e.textContent==='Inspect 1 content errors'));
   assert.ok(!root.querySelectorAll('span').some(e=>e.textContent===' · 2 content errors'));
@@ -2009,4 +2029,11 @@ test('maintained counts match the reference under random study-deck limits and a
    st.set(changed.id,next);idx.update(changed,next,event);
    check([...activity,event],'updated');
  }
+});
+test('cardSnippet gives one line of plain text like Anki browser columns',()=>{
+  assert.equal(SRS.cardSnippet('<style>.x{}</style><b>Paris</b>&nbsp;&amp; <i>France</i><script>x()</script>'),'Paris & France');
+  assert.equal(SRS.cardSnippet('<img src="flag.png">'),'[image]');
+  assert.equal(SRS.cardSnippet('<div>Q</div><hr id=answer><div>A</div>','<div>Q</div>'),'A','the answer drops the repeated question');
+  assert.equal(SRS.cardSnippet('Q<br>more','Q'),'more');
+  assert.equal(SRS.cardSnippet('x'.repeat(200),'',10),'xxxxxxxxx…');
 });

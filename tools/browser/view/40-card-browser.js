@@ -129,7 +129,7 @@
       if(unchecked)homepage.createEl("p",{text:`${unchecked} unchecked cards; content search and error results are incomplete until you check content.`,cls:"srs-muted"});
       const rowButtons=new Map();
       const dueDay=card=>cardDueDay(card,states.get(card.id),manifest.timing);
-      const label=card=>(card.frontText||card.note_uid||card.id).replace(/<[^>]*>/g," ").replace(/\s+/g," ").trim().slice(0,140);
+      const label=card=>(card.frontText&&cardSnippet(card.frontText,"",140))||card.note_uid||card.id;
       // Cards an on-demand session can never answer, and why.
       const unavailable=card=>card.retired?"retired":card.content_error?"with content errors":skipped.has(card.id)?"buried":null;
       const reviewable=card=>!unavailable(card);
@@ -164,7 +164,24 @@
       let tree=null;
       const fieldsById=new Map(entries.map(entry=>[entry.card.id,entry.fields])),studyCards=new Map();
       const studyCard=card=>{if(!studyCards.has(card.id))studyCards.set(card.id,browserStudyCard(card));return studyCards.get(card.id);};
+      // Rows show the rendered question and answer, shrunk, once their card renders. Visible
+      // rows render in the background; a new search abandons the previous one's rendering.
+      // Template scripts run only in the preview pane and in review.
+      const showSide=(parent,html)=>{const side=parent.createDiv({cls:"srs-row-side"});dv.el("div",String(html||"").replace(/<script\b[\s\S]*?<\/script\s*>/gi,""),{container:side});};
+      let rowToken=0;
+      async function fillRows(items,token){
+        for(const [i,{card,button,answer}] of items.entries()){
+          const cached=contentCache.has(card.id),result=await rendered(card);
+          if(disposed||token!==rowToken)return;
+          answer.empty();
+          if(result.content_error){answer.textContent=`Content error: ${result.content_error}`;answer.className="srs-row-answer srs-error-badge";}
+          else{button.textContent=label(result);button.setAttribute("aria-label",`Edit ${label(result)}`);
+            showSide(answer,result.frontText);showSide(answer,cardAnswerPart(result.backText,result.frontText));}
+          if(!cached&&i%10===9)await new Promise(resolve=>setTimeout(resolve,0));
+        }
+      }
       function renderList() {
+        const token=++rowToken;
         const today=dayNumber(Date.now(),manifest.timing);
         let predicate;
         try{
@@ -178,7 +195,7 @@
         saveDeck.disabled=!tree||Boolean(problem);
         saveDeck.title=!tree?"Type a search to save it as a deck":problem?`Can't save as a deck: ${problem}`:"Create a study deck that selects these cards";
         for(const [term,button] of quickButtons)button.setAttribute("aria-pressed",String(new RegExp(`(^|\\s)${term}(?=\\s|$)`).test(managerQuery)));
-        list.empty();rowButtons.clear();
+        list.empty();rowButtons.clear();const rowCards=new Map();
         const matches=entries.filter(({card})=>!card.retired&&predicate(card));
         const sortBy={label,dueDay,lapses:card=>states.get(card.id)?.state?.lapses,stats:card=>report?.cards.get(card.id)};
         matches.sort((a,b)=>compareBrowserCards(managerSort,a.card,b.card,sortBy));
@@ -188,12 +205,16 @@
         let offset=0, more;
         const page=()=>{
           if(more)more.remove();
-          const now=Date.now();
+          const now=Date.now(),items=[];
           for(const {card} of matches.slice(offset,offset+50)) {
             const {kind,suspended,day}=browserRowStatus(card,states.get(card.id),manifest,now);
             const row=list.createDiv({cls:`srs-card-row srs-row-${kind}${suspended?" srs-row-suspended":""}`});
             const button=row.createEl("button",{text:label(card),attr:{"aria-label":`Edit ${label(card)}`,"aria-pressed":String(editedCardId===card.id)}});
-            rowButtons.set(card.id,button);button.onclick=()=>edit(card);
+            rowButtons.set(card.id,button);rowCards.set(card.id,card);
+            // The whole row selects the card; the title button keeps it reachable by keyboard.
+            button.onclick=e=>{e?.stopPropagation?.();edit(card);};row.onclick=()=>edit(card);
+            const answer=row.createDiv({cls:"srs-row-answer"});
+            items.push({card,button,answer});
             const stats=report?.cards.get(card.id);
             if(report)row.createEl("small",{text:`${stats?.attempts||0} attempts · ${stats?.again||0} Again · ${((stats?.duration||0)/60000).toFixed(1)} min`});
             const reasons=audit?.get(card.id);
@@ -202,8 +223,20 @@
             row.createEl("span",{text:browserRowText(card,{suspended,day},manifest)});
           }
           offset+=50;
-          if(offset<matches.length){more=list.createEl("button",{text:"Show more cards"});more.onclick=page;}
+          if(offset<matches.length){more=list.createEl("button",{text:"Show more cards"});more.onclick=page;}else more=null;
+          fillRows(items,token);
         };page();
+        // Up and Down move through the rows, previewing each card, as in Anki's browser.
+        list.onkeydown=e=>{
+          if(e.key!=="ArrowDown"&&e.key!=="ArrowUp")return;
+          let ids=[...rowButtons.keys()];if(!ids.length)return;
+          e.preventDefault?.();
+          const at=ids.indexOf(editedCardId),next=at<0?0:at+(e.key==="ArrowDown"?1:-1);
+          if(next<0)return;
+          if(next>=ids.length){if(!more)return;page();ids=[...rowButtons.keys()];}
+          const id=ids[next],button=rowButtons.get(id);
+          button.focus?.();button.scrollIntoView?.({block:"nearest"});edit(rowCards.get(id));
+        };
       }
       sort.onchange=()=>{managerSort=sort.value;renderList();};
       saveDeck.onclick=()=>{if(search.value!==managerQuery)runSearch();if(saveDeck.disabled||!leaveEditor())return;pendingDeckQuery=managerQuery.trim();editingDeckId=null;managing=false;panel="deck";guardedDraw();};

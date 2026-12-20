@@ -93,3 +93,21 @@ function browserRowText(card,{suspended,day},manifest){
   const tags=card.card_settings?.tags?.length?" · "+card.card_settings.tags.join(", "):"";
   return `${suspended?"Suspended":"Active"} · ${day===null?"New":`Due ${dateOfStudyDay(day,manifest.timing)}`} · ${card.group?card.group+"/":""}${card.template_key||card.anki_ordinal} · ${manifest.scheduling?.decks[card.deck_id]?.name||""}${tags}`;
 }
+
+// One line of plain text for a rendered question or answer, like Anki's browser columns.
+// Scripts and styles are dropped, images become [image], and an answer drops the
+// question it repeats (Anki's {{FrontSide}}<hr id=answer>).
+function cardSnippet(html,question="",max=160){
+  const text=cardAnswerPart(html,question).replace(/<(script|style)\b[\s\S]*?<\/\1>/gi," ").replace(/<img\b[^>]*>/gi," [image] ").replace(/<(br|\/p|\/div|\/li|hr)\b[^>]*>/gi," ")
+    .replace(/<[^>]*>/g,"").replace(/&nbsp;/g," ").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,"&")
+    .replace(/\s+/g," ").trim();
+  return text.length>max?text.slice(0,max-1)+"…":text;
+}
+
+// The part of an answer after the question it repeats ({{FrontSide}}<hr id=answer>).
+function cardAnswerPart(html,question=""){
+  const text=String(html||"");
+  const divider=text.search(/<hr[^>]*id=["']?answer/i);
+  if(divider>=0)return text.slice(text.indexOf(">",divider)+1);
+  return question&&text.startsWith(question)?text.slice(question.length):text;
+}
