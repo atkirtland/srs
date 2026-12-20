@@ -131,7 +131,7 @@
       reveal.onclick=()=>{
         if(busy||shown!==card)return;
         try {
-          displayCardContent(back,card.backText);compactReviewAnswer(front,back,card.template.back.includes("{{FrontSide}}"));actions.empty();content.scrollTop=0;
+          displayCardContent(back,card.backText,true);compactReviewAnswer(front,back,card.template.back.includes("{{FrontSide}}"));actions.empty();content.scrollTop=0;
           if(card.source?.kind==="block" && !String(card.fields?.Back||"").trim()) {
             back.createEl("button",{text:"Open source"}).onclick=()=>api.workspace.openLinkText(card.source.path,"","tab");
           }

@@ -1,8 +1,9 @@
     function message(e) {notice.textContent=String(e.message||e);}
     function clearCard() {swipeAction=null;swipeStart=null;context.empty();front.hidden=false;front.empty();back.empty();actions.empty();secondaryActions.empty();source.empty();cardHeader.hidden=true;cardMenu.hidden=true;cardMenu.open=false;homepage.empty();shown=null;}
-    function displayCardContent(container,text) {
+    // `answer` marks the side so template classes like srs-question-only can apply.
+    function displayCardContent(container,text,answer=false) {
       const {html,scripts}=templateScriptParts(text,config.allow_javascript);
-      const side=container.createDiv();
+      const side=container.createDiv({cls:answer?"srs-side-answer":"srs-side-question"});
       dv.el("div",html,{container:side});
       runTemplateScripts(side,scripts);
     }

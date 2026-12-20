@@ -131,6 +131,20 @@
 
 .ankobs-srs .srs-rotated-image { display: grid; place-items: center; width: min(100%, 40dvh, 40rem); aspect-ratio: 1; margin: 0 auto; }
 .ankobs-srs .srs-rotated-image img { max-width: 100%; max-height: min(40dvh, 100%); transform: rotate(var(--srs-image-rotation)); }
+.ankobs-srs .srs-rotate-90 { --srs-image-rotation: 90deg; }
+.ankobs-srs .srs-rotate-180 { --srs-image-rotation: 180deg; }
+.ankobs-srs .srs-rotate-270 { --srs-image-rotation: 270deg; }
+
+/* Card template classes (config/cards.json). A prompt names what to recall. On the
+   answer side, question-only content (a blank map, an unmarked photo) gives way to
+   answer-only content in the same place, blurred logos sharpen, and a flag field's
+   blurred image (first) gives way to the real flag (last). */
+.ankobs-srs .srs-prompt { color: var(--text-muted); font-size: .8em; }
+.ankobs-srs .srs-side-question .srs-answer-only,
+.ankobs-srs .srs-side-answer .srs-question-only { display: none; }
+.ankobs-srs .srs-side-question .srs-blurred img { filter: blur(10px); }
+.ankobs-srs .srs-side-question .srs-flag img:not(:first-of-type),
+.ankobs-srs .srs-side-answer .srs-flag img:not(:last-of-type) { display: none; }
 
 .ankobs-srs .srs-source-rules { border: 1px solid var(--srs-border); border-radius: .5rem; margin-top: 1rem; }
 .ankobs-srs .srs-source-rule + .srs-source-rule { border-top: 1px solid var(--srs-border); }

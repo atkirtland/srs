@@ -8,7 +8,7 @@
       if(!card.content_error) {
         const preview=editor.createDiv({cls:"srs-card-preview"});
         preview.createEl("h5",{text:"Question"});displayCardContent(preview,card.frontText);
-        preview.createEl("h5",{text:"Answer"});displayCardContent(preview,card.backText);
+        preview.createEl("h5",{text:"Answer"});displayCardContent(preview,card.backText,true);
       }
       const metadata=editor.createEl("details",{cls:"srs-card-metadata"});
       metadata.createEl("summary",{text:"Card details"});
