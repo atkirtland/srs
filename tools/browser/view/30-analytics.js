@@ -1,6 +1,6 @@
     // One full scan per period and study day. Answers and undos saved by this view update
     // the report in place (see syncIndex and forgetAnswer); only a rebuilt index rescans.
-    let analytics=null, analyticsLoad=null, analyticsGeneration=0, analyticsDays=30, managerMetric="all", managerSort="again";
+    let analytics=null, analyticsLoad=null, analyticsGeneration=0, analyticsDays=30, managerSort="again";
     const analyticsCurrent=()=>analytics&&analytics.days===analyticsDays&&analytics.day===dayNumber(Date.now(),manifest.timing)?analytics:null;
     function invalidateAnalytics(){analytics=null;analyticsLoad=null;analyticsGeneration++;}
     function recordAnalytics(events){for(const event of events){analytics?.add(event);analyticsLoad?.result.add(event);}}
@@ -25,8 +25,8 @@
     const attentionLabel=metric=>metric==="attention"?"Needs attention":`Needs attention: ${AUDIT_REASONS[metric.slice(10)]?.label||metric.slice(10)}`;
     function openAnalyzedCards(metric="all"){
       // Attention lists put the cards costing the most review time first.
-      panel="";managing=true;managerMetric=metric;managerSort=metric==="time"||metric.startsWith("attention")?"duration":"again";
-      managerFilters=blankBrowserFilters();managerDeck="";editedCardId=null;guardedDraw();
+      panel="";managing=true;managerQuery=metricQuery(metric);managerSort=metric==="time"||metric.startsWith("attention")?"duration":"again";
+      editedCardId=null;guardedDraw();
     }
     function showAnalytics(available){
       homepage.createEl("h2",{text:"Review analytics"});

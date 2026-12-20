@@ -28,7 +28,7 @@
         return true;
     }
     home.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;onDemand=null;panel="";managing=false;managerDirty=false;reviewing=false;selectedDeck=null;guardedDraw();};
-    manage.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;onDemand=null;panel="";managing=true;managerMetric="all";managerDirty=false;guardedDraw();};
+    manage.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;onDemand=null;panel="";managing=true;managerDirty=false;guardedDraw();};
     refresh.onclick=()=>{if(managerDirty){notice.textContent="Save or discard changes before refreshing.";return;}reviewFiles=null;cache.clear();contentCache.clear();metadataCache.clear();candidateSources.clear();taxonomy=null;presidents=null;runtimeDirty=true;catalogDirty=true;indexDirty=true;invalidateScanProgress();sourceGeneration++;operation++;checking=false;resetQueues();guardedDraw();};
     rebuild.onclick=async()=>{if(busy)return;busy=true;try{await withStoreLock(identity,async()=>{sessionCache.invalidate();await index.clear();await catalogCache?.clear();const maintenanceCache=await MaintenanceCache.open(identity);try{await maintenanceCache.cache.clear();}finally{maintenanceCache.close();}});}catch(e){message(e);}finally{busy=false;await guardedDraw();}};
     analyticsButton.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;onDemand=null;managing=false;panel="analytics";guardedDraw();};

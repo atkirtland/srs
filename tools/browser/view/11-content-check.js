@@ -32,5 +32,5 @@
         if(token===operation){checking=false;pending=false;await guardedDraw();}
       }
     }
-    checkButton.onclick=()=>checkContent(managing?managerDeck:selectedDeck);
+    checkButton.onclick=()=>checkContent(managing?managerScope():selectedDeck);
 

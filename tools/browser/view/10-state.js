@@ -55,7 +55,7 @@
     }
     let deckQuery="", expandedDecks=new Set(), editingDeckId=null;
     // Card browser filters; the deck, review filter and sort are set separately by callers.
-    let managing=false, managerFilters=blankBrowserFilters(), managerDeck="", editedCardId=null, managerDirty=false;
+    let managing=false, managerQuery="", pendingDeckQuery=null, editedCardId=null, managerDirty=false;
     // An on-demand session reviews a fixed list of cards chosen in the card browser,
     // whether or not they are due. Cards leave it once answered, unless still learning.
     let onDemand=null;const ON_DEMAND_CONFIRM=100;

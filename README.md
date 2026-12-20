@@ -54,7 +54,8 @@ Choose one starting point:
 
 Edit `config/sources.json` for source paths and fields, `config/cards.json` for
 templates, and `config/decks.json` for deck filters. **Sources** shows the current
-rules; **New deck** and **Edit** change deck membership.
+rules; **New deck** and **Edit** change deck membership. Decks and the Cards screen
+use one search language; [QUERY.md](QUERY.md) lists its terms.
 
 - **Tools → Refresh cards:** discover new notes and update cards.
 - **Sync source file:** update one file from the card menu or **Sources**.

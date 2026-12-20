@@ -14,7 +14,7 @@ for record fields and event formats.
 | --- | --- |
 | `view.js`, `view.css` | Built reviewer loaded by Dataview. |
 | `tools/browser/` | Rendering, scheduling, indexing, analytics, and card maintenance. `tools/build.py` joins these files into `view.js`: `browser-core.js` (event validation, CSV sources, study days, review logs) and `browser-review-index.js` (the IndexedDB review index) come first, after the vendored ts-fsrs bundle in `vendor/`. |
-| `tools/browser/view/` | The reviewer view: one closure split into a file per screen (shell, decks, analytics, card browser, configuration, review, card editor) plus the plumbing around them (view state and lifecycle, content check, maintenance, source reading, review-index sync, card display, runtime preparation and hand-over, undo, vault change tracking, startup), joined in filename order. Screens keep their testable logic in plain functions in `tools/browser/`: `browser-card-browser.js` for the card browser and its card editor, `browser-review.js` for answer and settings events, undo and change tracking, `browser-sources.js` for note identities, tags, template fields and data-loading summaries. |
+| `tools/browser/view/` | The reviewer view: one closure split into a file per screen (shell, decks, analytics, card browser, configuration, review, card editor) plus the plumbing around them (view state and lifecycle, content check, maintenance, source reading, review-index sync, card display, runtime preparation and hand-over, undo, vault change tracking, startup), joined in filename order. Screens keep their testable logic in plain functions in `tools/browser/`: `browser-card-browser.js` for the card browser and its card editor, `browser-query.js` for the query language shared by the card browser and deck editor, `browser-review.js` for answer and settings events, undo and change tracking, `browser-sources.js` for note identities, tags, template fields and data-loading summaries. |
 | `tools/srs_tools/` | Configuration, vault parsing, training, and deck audits. |
 | `migration/lib/` | Anki snapshot import, review bridge, native verification, and legacy conversion. |
 | `schemas/` | Configuration and store schemas. |
@@ -128,8 +128,11 @@ Imported filters initially use legacy deck IDs. They can be replaced with source
 and template filters when those describe the intended membership. Splits of the same
 source/template need an explicit property or tag; legacy filters can preserve those
 splits until that distinction is defined. New cards always appear in **All cards**.
-Use **New deck** or a deck’s **Edit** button for path/template/tag filters;
-advanced compositions are editable in `config/decks.json`; source rules in `config/sources.json`. **Sources** summarizes the configured paths, templates and initial profiles.
+**New deck** and a deck’s **Edit** button edit the filter as a query (see
+[QUERY.md](QUERY.md)): `tools/browser/browser-query.js` parses queries into these
+filters and prints filters back as queries, and the card browser uses the same
+language, adding terms for card text and review state that decks can't use. Source
+rules are edited in `config/sources.json`. **Sources** summarizes the configured paths, templates and initial profiles.
 See [schemas/config.schema.json](schemas/config.schema.json).
 
 ## Card discovery

@@ -1,6 +1,6 @@
     let sourceSearchQuery="";const expandedSources=new Set();
-    function showConfiguration(section){
-      if(section==="deck"){showDeckEditor();return;}
+    function showConfiguration(section,available){
+      if(section==="deck"){showDeckEditor(available);return;}
       homepage.createEl("h2",{text:section==="profiles"?"Scheduling profiles":"Sources"});
       homepage.createEl("button",{text:panel==="profiles"?"Open scheduling profiles":"Open source rules"}).onclick=()=>api.workspace.openLinkText(`${root}/${panel==="profiles"?"config/profiles.json":"config/sources.json"}`,"","tab");
       if(section==="sources"){
@@ -110,8 +110,8 @@
         runtimeDirty=true;resetQueues();
       });
     }
-    function showDeckEditor(){
-      const previous=editingDeckId && configuration.decks[editingDeckId];
+    function showDeckEditor(available=[]){
+      const previous=editingDeckId && configuration.decks[editingDeckId];frontmatterCache.clear();
       homepage.createEl("h2",{text:previous?"Edit study deck":"New study deck"});
       homepage.createEl("p",{text:"A study deck selects existing cards. It does not create cards or change their schedules. Parent decks also include their children's selections."});
       const form=homepage.createDiv({cls:"srs-card-editor"});
@@ -123,17 +123,44 @@
       for(const [key,title] of [["review_limit","Daily review limit"],["new_limit","Daily new card limit"]])
         limits[key]=form.createEl("label",{text:title}).createEl("input",{type:"number",value:previous?.[key]??"",attr:{min:"0",step:"1",placeholder:"No limit","aria-label":title}});
       form.createEl("p",{text:"Limits cover this deck and its children. A card counts against every limited deck that holds it, so the strictest limit wins; 0 parks the deck. Blank means no limit.",cls:"srs-muted"});
-      const mode=form.createEl("label",{text:"Select cards using"}).createEl("select",{attr:{"aria-label":"Deck filter mode"}});
-      if(previous)mode.createEl("option",{value:"existing",text:"Keep existing filter"});mode.createEl("option",{value:"sources",text:"Source paths, templates and tags"});mode.value=previous?"existing":"sources";
-      const inputs={};
-      for(const [key,title,placeholder] of [["paths","Source paths","wiki/biology, data/words.csv"],["groups","Source rule names","example-notes"],["templates","Template keys","recognition"],["tags","Required tags","extra-practice"]]){
-        const label=form.createEl("label",{text:title});inputs[key]=label.createEl("input",{type:"text",value:(previous?.filter[key]||[]).join(", "),attr:{placeholder,"aria-label":`Deck ${title.toLowerCase()}`}});
-        inputs[key].disabled=mode.value==="existing";
+      // The deck's filter as a query. A filter queries can't write stays as stored.
+      let initial="",unwritable=null;
+      if(pendingDeckQuery!==null){initial=pendingDeckQuery;pendingDeckQuery=null;}
+      else if(previous){try{initial=filterToQuery(previous.filter,{ledgerName:id=>queryDeckRef(manifest.scheduling?.decks||{},id)});}catch(e){unwritable=e.message;}}
+      const queryLabel=form.createEl("label",{text:"Cards"});
+      const query=queryInput(queryLabel,{value:initial,label:"Deck query",placeholder:"group:chinese-vocab tag:hsk/1",onInput:()=>{change();preview();},
+        vocab:()=>{
+          const tags=new Set(),groups=new Set(),templates=new Set(),paths=new Set();
+          for(const card of available)if(!card.retired){const c=browserStudyCard(card);for(const t of [...c.source_tags,...(card.card_settings?.tags||[])])tags.add(String(t));groups.add(card.group);templates.add(card.template_key);if(card.source?.path)paths.add(card.source.path);}
+          const sorted=set=>[...set].filter(Boolean).sort();
+          return {tag:sorted(tags),group:sorted(groups),rule:sorted(groups),template:sorted(templates),path:sorted(paths),
+            ledger:Object.keys(manifest.scheduling?.decks||{}).map(id=>queryDeckRef(manifest.scheduling.decks,id)).sort()};
+        }});
+      query.disabled=Boolean(unwritable);
+      const queryInfo=form.createEl("p",{cls:"srs-muted",attr:{role:"status"}});
+      form.createEl("p",{text:"Blank selects no cards of its own, so the deck shows only its children's cards. * selects every card. Decks can't use terms that read card text or change as you review.",cls:"srs-muted"});
+      queryHelp(form,true);
+      // The filter the box describes, or an error message.
+      const compiled=()=>{
+        // An untouched query keeps the stored filter exactly as written.
+        if(unwritable||previous&&query.value===initial)return {filter:previous.filter};
+        try{
+          const tree=parseQuery(query.value);
+          return {filter:tree?queryToFilter(tree,queryDeckOptions()):{groups:[]}};
+        }catch(e){return {error:e.message};}
+      };
+      function preview(){
+        if(unwritable){queryInfo.textContent=`${unwritable}. Saving keeps the stored filter.`;return;}
+        const {filter,error}=compiled();
+        if(error){queryInfo.textContent=error;queryInfo.className="srs-error";return;}
+        queryInfo.className="srs-muted";
+        const n=available.filter(card=>!card.retired&&matchesStudyFilter(browserStudyCard(card),filter,manifest)).length;
+        queryInfo.textContent=`Selects ${n.toLocaleString()} card${n===1?"":"s"} of its own${n===available.filter(card=>!card.retired).length&&n?" (every card)":""}.`;
       }
-      form.createEl("p",{text:"Separate alternatives with commas. All listed tags are required. Blank fields match all cards. Choose source filters to replace the existing filter.",cls:"srs-muted"});
-      for(const control of [name,parent,mode,...Object.values(limits),...Object.values(inputs)]){
-        const change=()=>{managerDirty=true;notice.textContent="Unsaved deck changes.";for(const field of Object.values(inputs))field.disabled=mode.value==="existing";};
-        if(control===parent||control===mode)control.onchange=change;else control.oninput=change;
+      preview();
+      const change=()=>{managerDirty=true;notice.textContent="Unsaved deck changes.";};
+      for(const control of [name,parent,...Object.values(limits)]){
+        if(control===parent)control.onchange=change;else control.oninput=change;
       }
       form.createEl("button",{text:"Save deck",cls:"mod-cta"}).onclick=async()=>{
         if(busy)return;busy=true;
@@ -141,7 +168,7 @@
           if(!name.value.trim())throw Error("Give the deck a name");
           const replacement=JSON.parse(JSON.stringify(configuration)),id=editingDeckId||name.value.trim().toLocaleLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")||crypto.randomUUID();
           if(!editingDeckId && replacement.decks[id])throw Error("A deck with that ID already exists; choose another name");
-          const filter=mode.value==="existing"?previous.filter:Object.fromEntries(Object.entries(inputs).map(([key,field])=>[key,field.value.split(",").map(x=>x.trim()).filter(Boolean)]).filter(([,values])=>values.length));
+          const {filter,error}=compiled();if(error)throw Error(error);
           const deck={name:name.value.trim(),parent_id:parent.value||null,filter};
           for(const [key,field] of Object.entries(limits)){
             const raw=field.value.trim();if(!raw)continue;

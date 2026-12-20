@@ -25,7 +25,7 @@
     }
     function openCardSettings(card) {
       if(!leaveEditor())return;
-      panel="";managing=true;managerMetric="all";editedCardId=card.id;managerDirty=false;guardedDraw();
+      panel="";managing=true;editedCardId=card.id;managerDirty=false;guardedDraw();
     }
     function leaveEditor() {
       if(managerDirty){notice.textContent="You have unsaved changes. Save them or use the discard/close action before navigating.";return false;}
@@ -53,7 +53,7 @@
           const buttons=summary.createDiv({cls:"srs-deck-actions"});
           buttons.createEl("button",{text:"Review",attr:{"aria-label":`Review ${n.name}`}}).onclick=e=>{e.preventDefault();selectedDeck=n.id;onDemand=null;reviewing=true;guardedDraw();};
           buttons.createEl("button",{text:"Browse cards",attr:{"aria-label":`Browse cards in ${n.name}`}}).onclick=e=>{
-            e.preventDefault();managerDeck=n.id;managerMetric="all";managerFilters=blankBrowserFilters();editedCardId=null;managing=true;guardedDraw();
+            e.preventDefault();managerQuery=deckTerm(n.id);editedCardId=null;managing=true;guardedDraw();
           };
           buttons.createEl("button",{text:"Edit",attr:{"aria-label":`Edit deck ${n.name}`}}).onclick=e=>{e.preventDefault();editingDeckId=n.id;panel="deck";guardedDraw();};
           const children=details.createDiv({cls:"srs-subdecks"});build(n.children,children);

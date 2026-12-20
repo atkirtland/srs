@@ -1,5 +1,62 @@
+    // Deck matching in the browser and the deck editor sees source tags and properties
+    // even before content is checked: Markdown frontmatter stands in for them.
+    const frontmatterCache=new Map();
+    function sourceFrontmatter(card){
+      const path=card.source?.path;if(!path?.endsWith(".md")||card.source?.kind==="block")return null;
+      if(!frontmatterCache.has(path)){const file=api.vault.getAbstractFileByPath(path);frontmatterCache.set(path,(file&&api.metadataCache.getFileCache(file)?.frontmatter)||null);}
+      return frontmatterCache.get(path);
+    }
+    function browserStudyCard(card){
+      if(card.source_tags&&card.properties)return card;
+      const metadata=sourceFrontmatter(card);
+      return {...card,source_tags:card.source_tags??sourceTagList(metadata?.tags),properties:card.properties??metadata??{}};
+    }
+    // Query terms that name decks: study decks for deck:, native scheduling decks for ledger:.
+    const queryDeckOptions=()=>({resolveLedger:value=>resolveQueryDeck(manifest.scheduling?.decks||{},value,"ledger")});
+    function deckTerm(id){return id?`deck:${queryValue(queryDeckRef(configuration.decks,id))}`:"";}
+    function managerScope(){try{return queryDeckScope(parseQuery(managerQuery),value=>resolveQueryDeck(configuration.decks,value));}catch{return "";}}
+    function queryHelp(parent,deckOnly){
+      const help=parent.createEl("details",{cls:"srs-query-help"});
+      help.createEl("summary",{text:deckOnly?"Search terms for decks":"Search terms"});
+      help.createEl("p",{text:"Terms combine with AND. Write OR between alternatives, - before a term to exclude it, and parentheses to group. Quote values with spaces.",cls:"srs-muted"});
+      const table=help.createEl("table");const head=table.createEl("tr");
+      for(const text of deckOnly?["Term","Selects"]:["Term","Selects","In decks"])head.createEl("th",{text});
+      for(const [term,meaning,deck] of QUERY_HELP){
+        if(deckOnly&&!deck)continue;
+        const row=table.createEl("tr");row.createEl("td").createEl("code",{text:term});row.createEl("td",{text:meaning});
+        if(!deckOnly)row.createEl("td",{text:deck?"Yes":"No"});
+      }
+    }
+    // A query box with suggestions for the word at the cursor. `vocab` is called lazily.
+    function queryInput(parent,{value,label,placeholder,vocab,onInput}){
+      const box=parent.createDiv({cls:"srs-query-box"});
+      const input=box.createEl("input",{type:"search",value,attr:{placeholder,"aria-label":label,spellcheck:"false",autocomplete:"off"}});
+      const list=box.createDiv({cls:"srs-query-suggestions",attr:{role:"listbox","aria-label":`${label} suggestions`}});list.hidden=true;
+      let current=null,known=null;
+      const accept=item=>{
+        input.value=input.value.slice(0,current.start)+item.insert+input.value.slice(current.end);
+        const at=current.start+item.insert.length;list.hidden=true;onInput(input.value);
+        input.focus?.();input.setSelectionRange?.(at,at);
+      };
+      const suggest=()=>{
+        list.empty();current=querySuggestions(input.value,input.selectionStart??input.value.length,known??=vocab());
+        list.hidden=!current.items.length;
+        for(const item of current.items){
+          const option=list.createEl("button",{cls:"srs-query-suggestion",attr:{role:"option",type:"button"}});
+          option.createSpan({text:item.label});if(item.detail)option.createSpan({text:item.detail,cls:"srs-muted"});
+          option.onmousedown=e=>e.preventDefault?.();option.onclick=()=>accept(item);
+        }
+      };
+      input.oninput=()=>{onInput(input.value);suggest();};
+      input.onkeydown=e=>{
+        if(e.key==="Escape"&&!list.hidden){list.hidden=true;e.preventDefault();}
+        else if(e.key==="Tab"&&!list.hidden&&current?.items.length){e.preventDefault();accept(current.items[0]);}
+      };
+      input.onblur=()=>{list.hidden=true;};
+      return input;
+    }
     async function showCardManager(available) {
-      homepage.createEl("h3",{text:"Cards"});
+      homepage.createEl("h3",{text:"Cards"});frontmatterCache.clear();
       // Sessions take only due cards unless these toggles add others.
       const sessionBar=homepage.createDiv({cls:"srs-on-demand"});
       const reviewMatches=sessionBar.createEl("button",{text:"Review these cards"});
@@ -12,98 +69,39 @@
       includeToggle("new","New cards");includeToggle("notDue","Not yet due");includeToggle("suspended","Suspended");
       const sessionInfo=sessionBar.createEl("span",{cls:"srs-muted"});
       let sessionCards=[],sessionSuspended=[],confirmLarge=false;
-      // Filters are laid out as labelled fields: text fields search one value each,
-      // and fields with known values (decks, templates, tags…) are pickers.
+      // One query selects cards (QUERY.md lists the terms). Deck-legal queries save as decks.
       const filters=homepage.createDiv({cls:"srs-browser-filters"});
-      const field=(parent,text)=>{const label=parent.createEl("label",{cls:"srs-filter-field"});label.createSpan({text,cls:"srs-filter-label"});return label;};
-      const select=(parent,text,options,value,aria=text)=>{const el=field(parent,text).createEl("select",{attr:{"aria-label":aria}});for(const [v,t] of options)el.createEl("option",{value:v,text:t});el.value=value;return el;};
-      const textFields=filters.createDiv({cls:"srs-filter-row"});
-      const textInputs={};
-      for(const [key,text,placeholder,aria] of [["text","Any field","Search everything","Search cards"],["front","Question","Question text"],["back","Answer","Answer text"],["path","Source note","Path or folder"],["id","Card or note ID","ID"]]){
-        const input=textInputs[key]=field(textFields,text).createEl("input",{type:"search",value:managerFilters[key],attr:{placeholder,"aria-label":aria||text}});
-        input.oninput=()=>{managerFilters[key]=input.value;renderList();};
-      }
-      // Notes that produce cards: a resolved source file, or a candidate path that is a file.
       const notePaths=new Set(),candidatePaths=new Set();
       for(const c of available){if(c.source?.path)notePaths.add(c.source.path);else for(const p of c.source?.candidates||[])candidatePaths.add(p);}
       for(const p of candidatePaths)if(api.vault.getAbstractFileByPath(p)?.stat)notePaths.add(p);
-      const noteListId=`srs-note-paths-${Math.random().toString(36).slice(2)}`;
-      textInputs.path.setAttribute("list",noteListId);
-      const noteList=textFields.createEl("datalist",{attr:{id:noteListId}});
-      for(const path of [...notePaths].sort())noteList.createEl("option",{value:path});
-      const pickers=filters.createDiv({cls:"srs-filter-row"});
-      const deck=select(pickers,"Deck",[["","All decks"],...Object.entries(configuration.decks).sort(([,a],[,b])=>a.name.localeCompare(b.name)).map(([id,d])=>[id,d.name])],managerDeck,"Card deck");
-      const group=select(pickers,"Template group",[["","All groups"],...[...new Set(available.map(c=>c.group).filter(Boolean))].sort().map(g=>[g,g])],managerFilters.group);
-      const template=field(pickers,"Template").createEl("select",{attr:{"aria-label":"Template"}});
-      // Template keys repeat across groups, so the list follows the chosen group.
-      const fillTemplates=()=>{
-        template.empty();template.createEl("option",{value:"",text:"All templates"});
-        const keys=[...new Set(available.filter(c=>!managerFilters.group||c.group===managerFilters.group).map(c=>c.template_key).filter(Boolean))].sort();
-        for(const key of keys)template.createEl("option",{value:key,text:key});
-        if(!keys.includes(managerFilters.template))managerFilters.template="";
-        template.value=managerFilters.template;
-      };fillTemplates();
-      const status=select(pickers,"Status",[["all","All cards"],["active","Active"],["suspended","Suspended"],["errors","Content errors"]],managerFilters.status,"Card status");
-      const dueField=field(pickers,"Due");
-      const due=dueField.createEl("select",{attr:{"aria-label":"Due date"}});
-      for(const [value,text] of [["all","Any due date"],["overdue","Overdue"],["today","Due today or earlier"],["tomorrow","Due tomorrow"],["week","Due within 7 days"],["month","Due within 30 days"],["new","New (not yet scheduled)"],["range","Due between dates…"]])due.createEl("option",{value,text});
-      due.value=managerFilters.due;
-      const dueRange=dueField.createSpan({cls:"srs-due-range"});
-      const dueFrom=dueRange.createEl("input",{type:"date",value:managerFilters.dueFrom,attr:{"aria-label":"Due on or after"}});
-      dueRange.createSpan({text:"–"});
-      const dueTo=dueRange.createEl("input",{type:"date",value:managerFilters.dueTo,attr:{"aria-label":"Due on or before"}});
-      dueRange.hidden=managerFilters.due!=="range";
-      const metrics=[["all","All cards"],["reviewed","Reviewed in period"],["difficult","3+ Again answers"],["time","Has recorded review time"],["attention","Needs attention"],
-        ...Object.keys(AUDIT_REASONS).map(key=>[`attention:${key}`,attentionLabel(`attention:${key}`)])];
-      if(!metrics.some(([value])=>value===managerMetric))metrics.push([managerMetric,"Chart selection"]);
-      const metric=select(pickers,"Review history",metrics,managerMetric,"Review filter");
-      const sort=select(pickers,"Sort by",[["again","Most Again answers"],["due","Due date (soonest first)"],["duration","Most time spent"],["attempts","Most attempts"],["lapses","Most lifetime lapses"],["name","Card name"]],managerSort,"Sort cards");
-      // Tags: source-note tags (frontmatter until content is checked, which adds block and
-      // row tags) plus card-specific tags. Picked tags show as chips; clicking one excludes it.
-      const frontmatterTags=new Map();
-      const sourceTags=card=>{
-        if(card.source_tags)return card.source_tags;
-        const path=card.source?.path;if(!path?.endsWith(".md"))return [];
-        if(!frontmatterTags.has(path)){
-          const file=api.vault.getAbstractFileByPath(path);
-          frontmatterTags.set(path,sourceTagList(file&&api.metadataCache.getFileCache(file)?.frontmatter?.tags));
-        }
-        return frontmatterTags.get(path);
+      const cardTags=card=>browserCardTags(browserStudyCard(card).source_tags,card);
+      const vocab=()=>{
+        const tagCounts=new Map(),count=(map,key)=>key&&map.set(key,(map.get(key)||0)+1),groups=new Map(),templates=new Map();
+        for(const card of available)if(!card.retired){for(const tag of cardTags(card))count(tagCounts,tag);count(groups,card.group);count(templates,card.template_key);}
+        const counted=map=>[...map].sort(([a],[b])=>a.localeCompare(b)).map(([v,n])=>[v,`${n.toLocaleString()} card${n===1?"":"s"}`]);
+        return {tag:counted(tagCounts),group:counted(groups),rule:counted(groups),template:counted(templates),path:[...notePaths].sort(),
+          deck:Object.keys(configuration.decks).map(id=>queryDeckRef(configuration.decks,id)).sort(),
+          ledger:Object.keys(manifest.scheduling?.decks||{}).map(id=>queryDeckRef(manifest.scheduling.decks,id)).sort()};
       };
-      const cardTags=card=>browserCardTags(sourceTags(card),card);
-      const tagCounts=new Map();
-      for(const card of available)if(!card.retired)for(const tag of cardTags(card))tagCounts.set(tag,(tagCounts.get(tag)||0)+1);
-      const tagRow=filters.createDiv({cls:"srs-filter-row srs-tag-filter"});
-      const tagField=field(tagRow,"Tags");
-      const tagListId=`srs-tags-${Math.random().toString(36).slice(2)}`;
-      const tagInput=tagField.createEl("input",{type:"search",attr:{"aria-label":"Add tag filter",placeholder:tagCounts.size?`Pick from ${tagCounts.size.toLocaleString()} tags`:"No tags found",list:tagListId}});
-      const tagList=tagField.createEl("datalist",{attr:{id:tagListId}});
-      for(const [tag,n] of [...tagCounts].sort(([a],[b])=>a.localeCompare(b)))tagList.createEl("option",{value:tag,attr:{label:`${n.toLocaleString()} card${n===1?"":"s"}`}});
-      const tagMode=select(tagRow,"Match",[["all","All picked tags"],["any","Any picked tag"]],managerFilters.tagMode,"Tag match");
-      const chips=tagRow.createDiv({cls:"srs-tag-chips"});
-      const renderChips=()=>{
-        chips.empty();
-        for(const pick of managerFilters.tags){
-          const chip=chips.createSpan({cls:`srs-tag-chip${pick.exclude?" srs-tag-excluded":""}`});
-          const toggle=chip.createEl("button",{text:`${pick.exclude?"not ":""}#${pick.tag}`,attr:{title:pick.exclude?"Click to require this tag":"Click to exclude this tag","aria-pressed":String(pick.exclude)}});
-          toggle.onclick=()=>{pick.exclude=!pick.exclude;renderChips();renderList();};
-          chip.createEl("button",{text:"×",attr:{"aria-label":`Remove tag ${pick.tag}`}}).onclick=()=>{managerFilters.tags=managerFilters.tags.filter(p=>p!==pick);renderChips();renderList();};
-        }
-        tagMode.disabled=managerFilters.tags.filter(p=>!p.exclude).length<2;
-      };
-      const addTag=()=>{
-        const tag=tagInput.value.trim().replace(/^#/,"");if(!tag)return;
-        if(!managerFilters.tags.some(p=>p.tag===tag))managerFilters.tags.push({tag,exclude:false});
-        tagInput.value="";renderChips();renderList();
-      };
-      // Picking from the list fills the input in one step; typed tags are added with Enter.
-      tagInput.oninput=e=>{if(e.inputType!=="insertText"&&tagCounts.has(tagInput.value.trim().replace(/^#/,"")))addTag();};
-      tagInput.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();addTag();}};
-      renderChips();
-      const clear=tagRow.createEl("button",{text:"Clear filters",cls:"srs-clear-filters"});
+      const searchRow=filters.createDiv({cls:"srs-query-row"});
+      const search=queryInput(searchRow,{value:managerQuery,label:"Search cards",placeholder:'Search: tag:bio -is:suspended due:<=7 "cell"',vocab,
+        onInput:value=>{managerQuery=value;renderList();}});
+      const sort=searchRow.createEl("select",{attr:{"aria-label":"Sort cards"}});
+      for(const [value,text] of [["again","Most Again answers"],["due","Due date (soonest first)"],["duration","Most time spent"],["attempts","Most attempts"],["lapses","Most lifetime lapses"],["name","Card name"]])sort.createEl("option",{value,text:`Sort: ${text}`});
+      sort.value=managerSort;
+      const quick=filters.createDiv({cls:"srs-quick-filters"});
+      const quickButtons=[];
+      for(const [term,text] of [["is:due","Due"],["is:new","New"],["is:suspended","Suspended"],["is:attention","Needs attention"],["is:error","Content errors"]]){
+        const button=quick.createEl("button",{text,attr:{title:term,"aria-pressed":"false"}});quickButtons.push([term,button]);
+        button.onclick=()=>{managerQuery=search.value=toggleQueryTerm(search.value,term);renderList();};
+      }
+      const saveDeck=quick.createEl("button",{text:"Save as deck"});
+      const clear=quick.createEl("button",{text:"Clear search",cls:"srs-clear-filters"});
+      const queryStatus=filters.createEl("p",{cls:"srs-query-status",attr:{role:"status"}});
+      queryHelp(filters,false);
       // Statistics load in the background so the editor opens at once (e.g. from Card settings).
       let report=analyticsCurrent(),audit=auditCards(available,report),reportError=null,editorStats=null;
-      const statsStatus=tagRow.createEl("span",{cls:"srs-muted srs-stats-status"});
+      const statsStatus=filters.createEl("span",{cls:"srs-muted srs-stats-status"});
       const showStatsStatus=()=>{statsStatus.textContent=reportError?`Review statistics unavailable: ${reportError.message}`:
         report?`Review statistics: last ${analyticsDays} study days`:`Loading review statistics for the last ${analyticsDays} study days…`;};
       showStatsStatus();
@@ -114,8 +112,9 @@
       emptyEditor();
       const entries=available.map(card=>({card,fields:browserSearchFields(card,cardTags(card),manifest.scheduling?.decks[card.deck_id]?.name)}));
       const searchContent=homepage.createEl("button",{text:"Search card content"});
-      searchContent.onclick=()=>checkContent(managerDeck,true);
-      const unchecked=available.filter(c=>inScope(c,managerDeck)&&!contentCache.has(c.id)).length;
+      const scope=managerScope();
+      searchContent.onclick=()=>checkContent(managerScope(),true);
+      const unchecked=available.filter(c=>inScope(c,scope)&&!contentCache.has(c.id)).length;
       if(unchecked)homepage.createEl("p",{text:`${unchecked} unchecked cards; content search and error results are incomplete until you check content.`,cls:"srs-muted"});
       const rowButtons=new Map();
       const dueDay=card=>cardDueDay(card,states.get(card.id),manifest.timing);
@@ -127,7 +126,7 @@
         confirmLarge=false;
         const plan=planBrowserSession(shown,{include:reviewInclude,unavailable,valueOf:card=>states.get(card.id),manifest,now:Date.now()});
         sessionCards=plan.ids;sessionSuspended=plan.suspended;
-        const waiting=!report&&managerMetric!=="all";
+        const waiting=!report&&queryNeedsReport(tree);
         reviewMatches.disabled=waiting||!sessionCards.length;
         reviewMatches.textContent=`Review these ${sessionCards.length.toLocaleString()} cards`;
         sessionInfo.textContent=waiting?"Waiting for review statistics…":
@@ -139,8 +138,7 @@
           confirmLarge=true;reviewMatches.textContent=`Confirm: review ${sessionCards.length.toLocaleString()} cards`;
           sessionInfo.textContent="Answers reschedule these cards. Cards answered early gain less memory stability than on-time reviews.";return;
         }
-        const deckName=configuration.decks[managerDeck]?.name;
-        startOnDemand([...sessionCards],browserSessionLabel(deckName,managerFilters),sessionSuspended);
+        startOnDemand([...sessionCards],managerQuery.trim()||"Card browser results",sessionSuspended);
       };
       async function edit(card) {
         const token=operation;editedCardId=card.id;card=await rendered(card);if(disposed||token!==operation||editedCardId!==card.id)return;
@@ -148,20 +146,34 @@
         for(const [id,button] of rowButtons)button.setAttribute("aria-pressed",String(id===card.id));
         editedCardId=card.id;managerDirty=false;
         editorStats=showCardEditor(editor,card,{title:label(card),reviewable:reviewable(card),stats:()=>({report,audit}),
-          browseNote:path=>{managerFilters.path=textInputs.path.value=path;renderList();},
+          browseNote:path=>{managerQuery=search.value=`${managerQuery.replace(/(^|\s)-?path:("(?:[^"\\]|\\.)*"|\S+)/g,"$1").trim()} path:${queryValue(path)}`.trim();renderList();},
           close:()=>{emptyEditor();editedCardId=null;managerDirty=false;for(const button of rowButtons.values())button.setAttribute("aria-pressed","false");}});
       }
+      // The last query that parsed stays in force while the box holds a broken one.
+      let tree=null;
+      const fieldsById=new Map(entries.map(entry=>[entry.card.id,entry.fields])),studyCards=new Map();
+      const studyCard=card=>{if(!studyCards.has(card.id))studyCards.set(card.id,browserStudyCard(card));return studyCards.get(card.id);};
       function renderList() {
-        list.empty();rowButtons.clear();
         const today=dayNumber(Date.now(),manifest.timing);
-        const inDeck=card=>!managerDeck || deckMatches(card,managerDeck);
-        const matches=entries.filter(({card,fields})=>!card.retired&&metricMatches(card,managerMetric,report,audit)&&dueFilterMatches(dueDay(card),managerFilters,today,manifest.timing)&&
-          browserPickersMatch(card,states.get(card.id),managerFilters)&&browserFilterMatches(fields,managerFilters)&&inDeck(card));
+        let predicate;
+        try{
+          const parsed=parseQuery(managerQuery);
+          predicate=queryPredicate(parsed,{manifest,timing:manifest.timing,today,report,audit,studyCard,fields:card=>fieldsById.get(card.id),
+            value:card=>states.get(card.id),inDeck:deckMatches,resolveDeck:value=>resolveQueryDeck(configuration.decks,value),...queryDeckOptions()});
+          tree=parsed;
+        }catch(e){queryStatus.textContent=e.message;queryStatus.className="srs-query-status srs-error";return;}
+        const problem=tree&&queryDeckProblem(tree);
+        queryStatus.className="srs-query-status srs-muted";queryStatus.textContent="";
+        saveDeck.disabled=!tree||Boolean(problem);
+        saveDeck.title=!tree?"Type a search to save it as a deck":problem?`Can't save as a deck: ${problem}`:"Create a study deck that selects these cards";
+        for(const [term,button] of quickButtons)button.setAttribute("aria-pressed",String(new RegExp(`(^|\\s)${term}(?=\\s|$)`).test(managerQuery)));
+        list.empty();rowButtons.clear();
+        const matches=entries.filter(({card})=>!card.retired&&predicate(card));
         const sortBy={label,dueDay,lapses:card=>states.get(card.id)?.state?.lapses,stats:card=>report?.cards.get(card.id)};
         matches.sort((a,b)=>compareBrowserCards(managerSort,a.card,b.card,sortBy));
-        summary.textContent=!report&&managerMetric!=="all"?"Loading review statistics…":`${matches.length.toLocaleString()} matching cards`;
+        summary.textContent=!report&&queryNeedsReport(tree)?"Loading review statistics…":`${matches.length.toLocaleString()} matching cards`;
         updateReview(matches.map(m=>m.card));
-        if(!matches.length&&(report||managerMetric==="all"))list.createEl("p",{text:"No cards match these filters. Try a different search or deck.",cls:"srs-empty"});
+        if(!matches.length&&(report||!queryNeedsReport(tree)))list.createEl("p",{text:"No cards match this search.",cls:"srs-empty"});
         let offset=0, more;
         const page=()=>{
           if(more)more.remove();
@@ -182,17 +194,10 @@
           if(offset<matches.length){more=list.createEl("button",{text:"Show more cards"});more.onclick=page;}
         };page();
       }
-      metric.onchange=()=>{managerMetric=metric.value;renderList();};sort.onchange=()=>{managerSort=sort.value;renderList();};
-      status.onchange=()=>{managerFilters.status=status.value;renderList();};
-      deck.onchange=()=>{managerDeck=deck.value;renderList();};
-      group.onchange=()=>{managerFilters.group=group.value;fillTemplates();renderList();};
-      template.onchange=()=>{managerFilters.template=template.value;renderList();};
-      tagMode.onchange=()=>{managerFilters.tagMode=tagMode.value;renderList();};
-      due.onchange=()=>{managerFilters.due=due.value;dueRange.hidden=managerFilters.due!=="range";renderList();};
-      dueFrom.onchange=()=>{managerFilters.dueFrom=dueFrom.value;renderList();};
-      dueTo.onchange=()=>{managerFilters.dueTo=dueTo.value;renderList();};
-      // Clearing keeps the deck and sort; the review-history filter returns to all cards.
-      clear.onclick=()=>{managerFilters=blankBrowserFilters();managerMetric="all";editedCardId=null;guardedDraw();};
+      sort.onchange=()=>{managerSort=sort.value;renderList();};
+      saveDeck.onclick=()=>{if(saveDeck.disabled||!leaveEditor())return;pendingDeckQuery=managerQuery.trim();editingDeckId=null;managing=false;panel="deck";guardedDraw();};
+      // Clearing keeps the sort.
+      clear.onclick=()=>{managerQuery="";editedCardId=null;guardedDraw();};
       renderList();
       const selected=available.find(card=>card.id===editedCardId);if(selected)edit(selected);
       if(!report)loadAnalytics({quiet:true}).then(loaded=>{

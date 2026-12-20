@@ -3457,45 +3457,19 @@ function sourceBlocks(text) {
       front:m[1].trim(),tags:[...new Set([...m[2].matchAll(/(?<![\w/])#([\p{L}\p{N}_/-]+)/gu)].map(t=>t[1]))],back:m[2].split(/\r?\n/).map(l=>l.replace(/^[ \t]{0,3}>[ \t]?/,"")).filter(l=>!/^\s*(?:#[^\s#]+\s*)+$/.test(l)).join("\n").trim()}];
   });
 }
-// Card browser logic: which cards match the filters, how they sort, and which of them
+// Card browser logic: how cards sort, how rows describe them, and which of them
 // a "Review these cards" session takes. The view (view/40-card-browser.js) draws the
 // screen and passes card state in, so this file can be tested without a DOM.
 // `value` is a card's entry in the review state map (states.get(card.id)).
 
-function blankBrowserFilters(){
-  return {text:"",front:"",back:"",path:"",id:"",status:"all",group:"",template:"",tags:[],tagMode:"all",due:"all",dueFrom:"",dueTo:""};
-}
-
-// Tags. A picked tag also matches its children (#a picks #a/b and a::b), ignoring case.
-function normalizeTag(tag){return String(tag).replace(/^#/,"").replaceAll("::","/").toLocaleLowerCase();}
-function tagMatches(tags,pick){const p=normalizeTag(pick);return tags.some(tag=>{const t=normalizeTag(tag);return t===p||t.startsWith(p+"/");});}
 // A card's tags: its source's (see sourceTagList) plus any set on the card.
 function browserCardTags(sourceTags,card){return [...new Set([...sourceTags,...(card.card_settings?.tags||[])].map(tag=>String(tag).replace(/^#/,"")))];}
 
-// The values each text field searches. `text` (Any field) covers all of them and more.
+// The text a query searches: front:, back:, and free words (text, which covers more).
 function browserSearchFields(card,tags,deckName){
   const paths=[card.source?.path,...(card.source?.candidates||[])].filter(Boolean).join(" ");
   return {front:card.frontText,back:card.backText,path:paths,id:[card.id,card.note_uid].join(" "),tags,
     text:[card.id,card.note_uid,card.group,card.anki_notetype,card.template_key,paths,deckName,card.frontText,card.backText,card.content_error,...tags].join(" ")};
-}
-
-// Text fields and tags: every word of a text field must appear in its value, case-insensitively.
-function browserFilterMatches(fields,filter){
-  const words=(value,query)=>{const v=String(value||"").toLocaleLowerCase();return query.toLocaleLowerCase().split(/\s+/).filter(Boolean).every(w=>v.includes(w));};
-  for(const key of ["text","front","back","path","id"])if(filter[key]?.trim()&&!words(fields[key],filter[key]))return false;
-  const picks=filter.tags||[],include=picks.filter(p=>!p.exclude).map(p=>p.tag);
-  if(picks.some(p=>p.exclude&&tagMatches(fields.tags,p.tag)))return false;
-  if(include.length&&!(filter.tagMode==="any"?include.some(t=>tagMatches(fields.tags,t)):include.every(t=>tagMatches(fields.tags,t))))return false;
-  return true;
-}
-
-// Template group, template and status pickers.
-function browserPickersMatch(card,value,filter){
-  if(filter.group&&card.group!==filter.group)return false;
-  if(filter.template&&card.template_key!==filter.template)return false;
-  if(filter.status==="all")return true;
-  if(filter.status==="errors")return Boolean(card.content_error);
-  return cardSuspended(card,value)===(filter.status==="suspended");
 }
 
 // Study days and dates. Day 0 is timing.day_zero.
@@ -3511,33 +3485,6 @@ function cardDueDay(card,value,timing){
   if(day!==undefined&&q!==1&&q!==4)return day;
   const time=state?.due??card.due_ms;
   return Number.isFinite(time)?dayNumber(time,timing):null;
-}
-
-// The Due picker. `day` is cardDueDay's result.
-function dueFilterMatches(day,filter,today,timing){
-  const due=filter.due;
-  if(due==="all")return true;
-  if(due==="new")return day===null;
-  if(day===null)return false;
-  if(due==="overdue")return day<today;if(due==="today")return day<=today;if(due==="tomorrow")return day===today+1;
-  if(due==="week")return day<=today+7;if(due==="month")return day<=today+30;
-  const from=studyDayOfDate(filter.dueFrom,timing),to=studyDayOfDate(filter.dueTo,timing);
-  return (from===null||day>=from)&&(to===null||day<=to);
-}
-
-// The Review history picker, plus selections made from analytics charts
-// (source:, fail:min:max, week:n). `report` is reviewAnalytics output, `audit` reviewAudit's.
-function metricMatches(card,metric,report,audit){
-  if(metric==="all")return true;
-  // Lapse, stability and duplicate signals apply to cards not reviewed in the period.
-  if(metric==="attention")return audit?.has(card.id)||false;
-  if(metric.startsWith("attention:"))return audit?.get(card.id)?.includes(metric.slice(10))||false;
-  const m=report?.cards.get(card.id);if(!m)return false;
-  if(metric==="reviewed")return true;if(metric==="difficult")return m.again>=3;if(metric==="time")return m.duration>0;
-  if(metric.startsWith("source:"))return (card.source_id||card.group||card.anki_notetype||"Other")===metric.slice(7);
-  if(metric.startsWith("fail:")){const [,min,max]=metric.split(":");return m.again>=Number(min)&&m.again<=Number(max);}
-  if(metric.startsWith("week:"))return report.weekCards.get(Number(metric.slice(5)))?.has(card.id)||false;
-  return false;
 }
 
 // Sort order. Statistic sorts put the largest first; ties fall back to card ID.
@@ -3576,12 +3523,6 @@ function planBrowserSession(cards,{include,unavailable,valueOf,manifest,now}){
   return {ids,suspended:suspendedIds,skipped};
 }
 
-// Name for a session started from the browser, built from the filters in use.
-function browserSessionLabel(deckName,filters){
-  const path=filters.path.trim(),text=filters.text.trim();
-  return [deckName,path&&path.split("/").at(-1),...filters.tags.map(p=>`${p.exclude?"not ":""}#${p.tag}`),text&&`“${text}”`].filter(Boolean).join(" · ")||"Card browser results";
-}
-
 // The settings a card editor save changes, given what the form shows. Tags are typed
 // comma-separated; `profile` is the profile picker's value ("" for automatic), or
 // undefined without a study configuration.
@@ -3611,6 +3552,420 @@ function browserRowText(card,{suspended,day},manifest){
   const tags=card.card_settings?.tags?.length?" · "+card.card_settings.tags.join(", "):"";
   return `${suspended?"Suspended":"Active"} · ${day===null?"New":`Due ${dateOfStudyDay(day,manifest.timing)}`} · ${card.group?card.group+"/":""}${card.template_key||card.anki_ordinal} · ${manifest.scheduling?.decks[card.deck_id]?.name||""}${tags}`;
 }
+// Card queries: a small search language for the card browser and the deck editor.
+// QUERY.md lists the terms. Deck filters stay JSON in config/decks.json; queries are an
+// editing surface over them. Deck-legal terms compile to study filter fields, so
+// parseQuery → queryToFilter → filterToQuery round-trips every stored filter.
+// Browser-only terms read card text or review state and never appear in a deck.
+
+const QUERY_DECK_FIELDS=new Set(["path","group","template","tag","prop","id","ledger"]);
+const QUERY_BROWSER_FIELDS=new Set(["deck","front","back","is","due","again","attempts","time","lapses","attention","source","week"]);
+const QUERY_ALIASES={rule:"group"};
+const QUERY_IS=["due","overdue","new","suspended","error","reviewed","attention"];
+const QUERY_HISTORY=new Set(["again","attempts","time","source","week","attention"]);
+// The study filter that matches no card: decks that only gather their children.
+const QUERY_NOTHING=()=>({groups:[]});
+
+function queryError(message,at){const error=Error(at===undefined?message:`${message} (column ${at+1})`);error.column=at;return error;}
+
+// Words are runs of plain and "quoted" parts; parentheses and whitespace separate them.
+// A leading - negates. Inside quotes, \" and \\ escape.
+function tokenizeQuery(text){
+  const tokens=[];let i=0;
+  while(i<text.length){
+    const ch=text[i];
+    if(/\s/.test(ch)){i++;continue;}
+    if(ch==="("||ch===")"){tokens.push({type:ch,at:i++});continue;}
+    if(ch==="-"&&i+1<text.length&&!/[\s)]/.test(text[i+1])){tokens.push({type:"-",at:i++});continue;}
+    const start=i,parts=[];
+    while(i<text.length&&!/[\s()]/.test(text[i])){
+      if(text[i]==='"'){
+        const open=i++;let value="";
+        while(i<text.length&&text[i]!=='"'){if(text[i]==="\\"&&i+1<text.length){value+=text[i+1];i+=2;}else value+=text[i++];}
+        if(i>=text.length)throw queryError("Unclosed quote",open);
+        i++;parts.push({text:value,quoted:true});
+      }else{
+        let value="";while(i<text.length&&!/[\s()"]/.test(text[i]))value+=text[i++];
+        parts.push({text:value,quoted:false});
+      }
+    }
+    tokens.push({type:"word",parts,at:start,end:i});
+  }
+  return tokens;
+}
+
+const queryKeyword=(token,word)=>token?.type==="word"&&token.parts.length===1&&!token.parts[0].quoted&&token.parts[0].text.toUpperCase()===word;
+const QUERY_NUMBER=/^-?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+
+// Query text → syntax tree, or null for a blank query. Terms join with AND (implicit
+// or written); OR binds looser than AND; - negates; parentheses group.
+function parseQuery(text){
+  const tokens=tokenizeQuery(String(text??""));let p=0;
+  if(!tokens.length)return null;
+  const peek=()=>tokens[p];
+  function or(){
+    const items=[and()];
+    while(queryKeyword(peek(),"OR")){p++;items.push(and());}
+    return items.length===1?items[0]:{op:"or",items};
+  }
+  function and(){
+    const items=[],start=peek();
+    while(peek()&&peek().type!==")"&&!queryKeyword(peek(),"OR")){
+      if(queryKeyword(peek(),"AND")){p++;continue;}
+      items.push(unary());
+    }
+    if(!items.length)throw queryError(peek()?`Expected a search term before ${peek().type===")"?")":"OR"}`:"Expected a search term at the end",peek()?.at??start?.at);
+    return items.length===1?items[0]:{op:"and",items};
+  }
+  function unary(){
+    const token=tokens[p++];
+    if(token.type==="-")return {op:"not",item:unary()};
+    if(token.type==="("){
+      const inner=or();
+      if(peek()?.type!==")")throw queryError("Missing )",token.at);
+      p++;return inner;
+    }
+    if(token.type===")")throw queryError("Unexpected )",token.at);
+    return queryTerm(token);
+  }
+  const tree=or();
+  if(p<tokens.length)throw queryError("Unexpected )",tokens[p].at);
+  return tree;
+}
+
+function queryTerm(token){
+  const [first,...rest]=token.parts,at=token.at;
+  if(token.parts.length===1&&!first.quoted&&first.text==="*")return {op:"everything"};
+  const colon=first.quoted?-1:first.text.indexOf(":");
+  if(colon<=0)return {field:"text",value:token.parts.map(part=>part.text).join(""),at};
+  const typed=first.text.slice(0,colon).toLowerCase(),field=QUERY_ALIASES[typed]||typed;
+  if(!QUERY_DECK_FIELDS.has(field)&&!QUERY_BROWSER_FIELDS.has(field))
+    throw queryError(`Unknown field ${typed}: (put the word in quotes to search for it as text)`,at);
+  const parts=[{text:first.text.slice(colon+1),quoted:false},...rest].filter(part=>part.quoted||part.text);
+  const value=parts.map(part=>part.text).join("");
+  if(!parts.length)throw queryError(`${typed}: needs a value`,at);
+  // An unquoted leading = asks for an exact tag or ledger deck.
+  const exact=(field==="tag"||field==="ledger")&&!parts[0].quoted&&parts[0].text.startsWith("=");
+  if(field==="tag"||field==="ledger"){
+    const name=exact?value.slice(1):value;
+    if(!name)throw queryError(`${typed}:= needs a value`,at);
+    return {field,value:name,exact,at};
+  }
+  if(field==="prop")return queryProperty(parts,typed,at);
+  if(field==="is"){
+    const kind=value.toLowerCase();
+    if(!QUERY_IS.includes(kind))throw queryError(`Unknown is:${value}; use one of ${QUERY_IS.map(k=>`is:${k}`).join(", ")}`,at);
+    return {field,value:kind,at};
+  }
+  if(field==="attention"){
+    const key=Object.keys(AUDIT_REASONS).find(k=>k.toLowerCase()===value.toLowerCase());
+    if(!key)throw queryError(`Unknown attention:${value}; use one of ${Object.keys(AUDIT_REASONS).map(k=>`attention:${k}`).join(", ")}`,at);
+    return {field,value:key,at};
+  }
+  if(["due","again","attempts","time","lapses","week"].includes(field)){
+    const [,op="=",amount]=value.match(/^(<=|>=|<|>|=)?(.*)$/);
+    if(field==="due"&&/^\d{4}-\d{2}-\d{2}$/.test(amount)&&!Number.isNaN(Date.parse(amount)))return {field,op,date:amount,at};
+    const number=Number(amount);
+    if(!QUERY_NUMBER.test(amount)||(field!=="due"&&number<0)||(["due","week"].includes(field)&&!Number.isInteger(number)))
+      throw queryError(field==="due"?`due: takes days from today (due:<=7) or a date (due:>=2027-01-31)`:`${typed}: takes a number, like ${typed}:>=3`,at);
+    if(field==="week"&&op!=="=")throw queryError("week: takes a week number, like week:0 for the past 7 days",at);
+    return {field,op,value:number,at};
+  }
+  return {field,value,at};
+}
+
+// prop:name (exists), prop:name=value. Unquoted values that look like JSON numbers,
+// true, false or null are those values; quote to compare as text.
+function queryProperty(parts,typed,at){
+  const name=[],value=[];let seen=false;
+  for(const part of parts){
+    if(seen||part.quoted){(seen?value:name).push(part);continue;}
+    const split=part.text.indexOf("=");
+    if(split<0){name.push(part);continue;}
+    if(split>0)name.push({text:part.text.slice(0,split),quoted:false});
+    if(split+1<part.text.length)value.push({text:part.text.slice(split+1),quoted:false});
+    seen=true;
+  }
+  const key=name.map(part=>part.text).join("");
+  if(!key)throw queryError(`${typed}: needs a property name`,at);
+  if(!seen)return {field:"prop",name:key,exists:true,at};
+  if(!value.length)throw queryError(`prop:${key}= needs a value; write prop:${key}="" for empty text`,at);
+  const text=value.map(part=>part.text).join("");
+  if(value.some(part=>part.quoted))return {field:"prop",name:key,value:text,at};
+  const literal=text==="true"?true:text==="false"?false:text==="null"?null:QUERY_NUMBER.test(text)?Number(text):text;
+  return {field:"prop",name:key,value:literal,at};
+}
+
+function queryTermText(term){
+  if(term.field==="text")return `"${term.value}"`;
+  if(term.field==="prop")return `prop:${term.name}${term.exists?"":"="+JSON.stringify(term.value)}`;
+  if(term.date)return `due:${term.op==="="?"":term.op}${term.date}`;
+  if("op" in term)return `${term.field}:${term.op==="="?"":term.op}${term.value}`;
+  return `${term.field}:${term.exact?"=":""}${term.value}`;
+}
+
+function queryWalk(tree,fn){
+  if(!tree)return;
+  if(tree.op==="and"||tree.op==="or")tree.items.forEach(item=>queryWalk(item,fn));
+  else if(tree.op==="not")queryWalk(tree.item,fn);
+  else fn(tree);
+}
+
+// Why a term can't be in a deck, or null when every term is deck-legal.
+function queryDeckProblem(tree){
+  let problem=null;
+  queryWalk(tree,term=>{
+    if(problem||term.op==="everything"||QUERY_DECK_FIELDS.has(term.field))return;
+    const text=queryTermText(term);
+    problem=term.field==="text"||term.field==="front"||term.field==="back"?`${text} searches card text, which decks can't use`:
+      term.field==="deck"?`${text} depends on another deck's filter (a child deck's filter is not limited to its parent); use that deck's terms instead`:
+      `${text} changes as you review, so decks can't use it`;
+  });
+  return problem;
+}
+
+// True when any term needs review statistics for the analytics period.
+function queryNeedsReport(tree){
+  let needs=false;
+  queryWalk(tree,term=>{if(QUERY_HISTORY.has(term.field)||term.field==="is"&&(term.value==="reviewed"||term.value==="attention"))needs=true;});
+  return needs;
+}
+
+// The study deck a query is scoped to: a deck: term the whole query requires.
+function queryDeckScope(tree,resolveDeck){
+  const items=tree?.op==="and"?tree.items:[tree];
+  const term=items.find(item=>item?.field==="deck");
+  try{return term?resolveDeck(term.value):"";}catch{return "";}
+}
+
+const QUERY_ANY_OF=["paths","groups","templates","card_ids"];
+const queryUnique=values=>[...new Set(values)];
+const isNothingFilter=filter=>QUERY_ANY_OF.some(key=>Array.isArray(filter[key])&&!filter[key].length)||Array.isArray(filter.deck_ids)&&!filter.deck_ids.length;
+
+// AND of study filters: one object holds several constraints, so filters merge
+// unless they constrain the same field (all-of tag lists concatenate).
+function queryAllOf(filters){
+  const flat=filters.flatMap(filter=>Object.keys(filter).length===1&&filter.all?filter.all:[filter]).filter(filter=>Object.keys(filter).length);
+  const merged=[];
+  for(const filter of flat){
+    const target=merged.find(other=>Object.keys(filter).every(key=>!(key in other)||
+      (key==="tags"||key==="tag_prefixes")||key==="properties"&&Object.keys(filter.properties).every(name=>!(name in other.properties))));
+    if(!target){merged.push({...filter});continue;}
+    for(const [key,value] of Object.entries(filter)){
+      if(key==="tags"||key==="tag_prefixes")target[key]=queryUnique([...(target[key]||[]),...value]);
+      else if(key==="properties")target.properties={...target.properties,...value};
+      else target[key]=value;
+    }
+  }
+  return !merged.length?{}:merged.length===1?merged[0]:{all:merged};
+}
+
+// OR of study filters: single-field any-of lists with the same field union.
+function queryAnyOf(filters){
+  const flat=filters.flatMap(filter=>Object.keys(filter).length===1&&filter.any?filter.any:[filter]);
+  if(flat.some(filter=>!Object.keys(filter).length))return {};
+  const merged=[];
+  for(const filter of flat.filter(filter=>!isNothingFilter(filter))){
+    const keys=Object.keys(filter),key=keys.find(k=>QUERY_ANY_OF.includes(k)||k==="deck_ids");
+    const single=key&&keys.every(k=>k===key||key==="deck_ids"&&k==="include_children");
+    const target=single&&merged.find(other=>Object.keys(other).length===keys.length&&key in other&&(key!=="deck_ids"||Boolean(other.include_children)===Boolean(filter.include_children)));
+    if(target)target[key]=queryUnique([...target[key],...filter[key]]);
+    else merged.push({...filter});
+  }
+  return !merged.length?QUERY_NOTHING():merged.length===1?merged[0]:{any:merged};
+}
+
+// Syntax tree → study filter. `resolveLedger` maps a ledger: value to a native deck ID.
+function queryToFilter(tree,{resolveLedger=value=>value}={}){
+  if(!tree)return QUERY_NOTHING();
+  const problem=queryDeckProblem(tree);if(problem)throw Error(problem);
+  const compile=node=>{
+    if(node.op==="everything")return {};
+    if(node.op==="not"){const item=compile(node.item);return Object.keys(item).length?{not:item}:QUERY_NOTHING();}
+    if(node.op==="and")return queryAllOf(node.items.map(compile));
+    if(node.op==="or")return queryAnyOf(node.items.map(compile));
+    switch(node.field){
+      case "path":return {paths:[node.value]};
+      case "group":return {groups:[node.value]};
+      case "template":return {templates:[node.value]};
+      case "id":return {card_ids:[node.value]};
+      case "tag":return node.exact?{tags:[node.value]}:{tag_prefixes:[node.value]};
+      case "ledger":{const id=resolveLedger(node.value);return node.exact?{deck_ids:[id]}:{deck_ids:[id],include_children:true};}
+      case "prop":return {properties:{[node.name]:node.exists?{exists:true}:node.value}};
+    }
+  };
+  return compile(tree);
+}
+
+const queryBare=value=>typeof value==="string"&&value!==""&&!/[\s()"\\]/.test(value)&&!/^[=<>]/.test(value);
+const queryQuote=value=>`"${String(value).replace(/[\\"]/g,c=>"\\"+c)}"`;
+const queryValue=value=>queryBare(value)?value:queryQuote(value);
+function queryPropertyValue(name,value){
+  if(value===null||typeof value==="boolean")return String(value);
+  if(typeof value==="number"){if(!Number.isFinite(value))throw Error(`Property ${name} has a value queries can't write`);return String(value);}
+  if(typeof value!=="string")throw Error(`Property ${name} compares a list or object, which queries can't write; edit config/decks.json`);
+  return queryBare(value)&&!QUERY_NUMBER.test(value)&&!["true","false","null"].includes(value)?value:queryQuote(value);
+}
+
+// Study filter → query text. A blank result means the filter matches no card;
+// "*" means every card. `ledgerName` maps native deck IDs to the names queries show.
+function filterToQuery(filter,{ledgerName=id=>id}={}){
+  if(isNothingFilter(filter))return "";
+  const join=(items,separator)=>items.map(item=>item.text).join(separator);
+  // Each node prints as a list of AND-ed items; an item made of OR-ed parts is marked.
+  const conjuncts=node=>{
+    if(isNothingFilter(node))return [{text:"-*"}];
+    const items=[];
+    const anyOf=values=>items.push(values.length===1?{text:values[0]}:{text:values.join(" OR "),or:true});
+    for(const [key,field] of [["paths","path"],["groups","group"],["templates","template"],["card_ids","id"]])
+      if(node[key])anyOf(node[key].map(value=>`${field}:${queryValue(value)}`));
+    if(node.deck_ids)anyOf(node.deck_ids.map(id=>`ledger:${node.include_children?"":"="}${queryValue(ledgerName(id))}`));
+    for(const tag of node.tags||[])items.push({text:`tag:=${queryValue(tag)}`});
+    for(const tag of node.tag_prefixes||[])items.push({text:`tag:${queryValue(tag)}`});
+    for(const [name,value] of Object.entries(node.properties||{})){
+      const key=queryBare(name)&&!name.includes("=")?name:queryQuote(name);
+      items.push({text:value&&typeof value==="object"&&!Array.isArray(value)?`${value.exists?"":"-"}prop:${key}`:`prop:${key}=${queryPropertyValue(name,value)}`});
+    }
+    for(const child of node.all||[])items.push(...conjuncts(child));
+    if(node.any){
+      const parts=node.any.map(child=>{const inner=conjuncts(child);return inner.length===1?inner[0]:{text:`(${join(inner.map(wrapOr)," ")})`};});
+      items.push(parts.length===1?parts[0]:{text:join(parts.map(wrapOr)," OR "),or:true});
+    }
+    if(node.not){
+      const inner=conjuncts(node.not);
+      const single=inner.length===1&&!inner[0].or&&!inner[0].text.startsWith("-");
+      items.push({text:single?`-${inner[0].text}`:inner.length===1&&inner[0].or?`-(${inner[0].text})`:`-(${join(inner.map(wrapOr)," ")})`});
+    }
+    if(!items.length)items.push({text:"*"});
+    return items;
+  };
+  // Inside a larger AND or OR, an OR-ed item needs parentheses.
+  const wrapOr=item=>item.or?{text:`(${item.text})`}:item;
+  const items=conjuncts(filter);
+  return items.length===1?items[0].text:join(items.map(wrapOr)," ");
+}
+
+// A predicate over cards for the card browser. Deck-legal terms evaluate exactly as
+// a deck would (matchesStudyFilter), so Save as deck keeps the same cards.
+// env: manifest, studyCard(card) (card with source_tags and properties), fields(card)
+// ({text,front,back}), value(card) (review state entry), resolveDeck(name)→id,
+// inDeck(card,id), resolveLedger, today, timing, report, audit.
+function queryPredicate(tree,env){
+  if(!tree)return ()=>true;
+  const lower=value=>String(value||"").toLocaleLowerCase();
+  const compare=(actual,op,expected)=>op==="<"?actual<expected:op==="<="?actual<=expected:op===">"?actual>expected:op===">="?actual>=expected:actual===expected;
+  const build=node=>{
+    if(node.op==="everything")return ()=>true;
+    if(node.op==="not"){const item=build(node.item);return card=>!item(card);}
+    if(node.op==="and"||node.op==="or"){const items=node.items.map(build);return node.op==="and"?card=>items.every(f=>f(card)):card=>items.some(f=>f(card));}
+    if(QUERY_DECK_FIELDS.has(node.field)){
+      const filter=queryToFilter(node,{resolveLedger:env.resolveLedger});
+      return card=>matchesStudyFilter(env.studyCard(card),filter,env.manifest);
+    }
+    const stats=card=>env.report?.cards.get(card.id);
+    const dueDay=card=>cardDueDay(card,env.value(card),env.timing);
+    switch(node.field){
+      case "text":case "front":case "back":{const value=lower(node.value);const key=node.field;return card=>lower(env.fields(card)[key]).includes(value);}
+      case "deck":{const id=env.resolveDeck(node.value);return card=>env.inDeck(card,id);}
+      case "is":switch(node.value){
+        case "new":return card=>dueDay(card)===null;
+        case "due":return card=>{const day=dueDay(card);return day!==null&&day<=env.today;};
+        case "overdue":return card=>{const day=dueDay(card);return day!==null&&day<env.today;};
+        case "suspended":return card=>cardSuspended(card,env.value(card));
+        case "error":return card=>Boolean(card.content_error);
+        case "reviewed":return card=>Boolean(stats(card));
+        case "attention":return card=>env.audit?.has(card.id)||false;
+      }
+      case "due":{
+        const target=node.date?studyDayOfDate(node.date,env.timing):env.today+node.value;
+        return card=>{const day=dueDay(card);return day!==null&&compare(day,node.op,target);};
+      }
+      case "again":case "attempts":return card=>{const m=stats(card);return Boolean(m)&&compare(m[node.field]||0,node.op,node.value);};
+      case "time":return card=>{const m=stats(card);return Boolean(m)&&compare((m.duration||0)/60000,node.op,node.value);};
+      case "lapses":return card=>compare(env.value(card)?.state?.lapses||0,node.op,node.value);
+      case "attention":return card=>env.audit?.get(card.id)?.includes(node.value)||false;
+      case "source":return card=>Boolean(stats(card))&&(card.source_id||card.group||card.anki_notetype||"Other")===node.value;
+      case "week":return card=>env.report?.weekCards.get(node.value)?.has(card.id)||false;
+    }
+  };
+  return build(tree);
+}
+
+// The review-history choices the analytics screen links to, as queries.
+function metricQuery(metric){
+  if(!metric||metric==="all")return "";
+  if(metric==="reviewed")return "is:reviewed";
+  if(metric==="attention")return "is:attention";
+  if(metric==="difficult")return "again:>=3";
+  if(metric==="time")return "time:>0";
+  if(metric.startsWith("attention:"))return `attention:${metric.slice(10)}`;
+  if(metric.startsWith("week:"))return `week:${metric.slice(5)}`;
+  if(metric.startsWith("source:"))return `source:${queryValue(metric.slice(7))}`;
+  if(metric.startsWith("fail:")){const [,min,max]=metric.split(":");return [`again:>=${min}`,max==="Infinity"?"":`again:<=${max}`].filter(Boolean).join(" ");}
+  return "";
+}
+
+// Adds a term, or removes it when the query already has it as a word of its own.
+function toggleQueryTerm(text,term){
+  const pattern=new RegExp(`(^|\\s)${term.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")}(?=\\s|$)`);
+  return pattern.test(text)?text.replace(pattern,"$1").replace(/\s+/g," ").trim():`${text.trim()} ${term}`.trim();
+}
+
+// Completions for the word at the cursor. `vocab` maps a field to its known values,
+// as strings or [value, detail] pairs. Returns the span to replace and the choices.
+function querySuggestions(text,cursor,vocab,limit=12){
+  let start=cursor;while(start>0&&!/[\s(]/.test(text[start-1]))start--;
+  let end=cursor;while(end<text.length&&!/[\s)]/.test(text[end]))end++;
+  const word=text.slice(start,cursor),negated=word.startsWith("-"),body=negated?word.slice(1):word;
+  const sign=negated?"-":"",colon=body.indexOf(":");
+  if(colon<0){
+    if(!body)return {start,end,items:[]};
+    const fields=[...[...QUERY_DECK_FIELDS].sort(),...[...QUERY_BROWSER_FIELDS].sort()].filter(field=>field.startsWith(body.toLowerCase())&&field!==body.toLowerCase());
+    return {start,end,items:fields.slice(0,limit).map(field=>({label:`${field}:`,insert:`${sign}${field}:`,detail:QUERY_DECK_FIELDS.has(field)?"deck-legal":"browser only"}))};
+  }
+  const typed=body.slice(0,colon).toLowerCase(),field=QUERY_ALIASES[typed]||typed;
+  let partial=body.slice(colon+1);const exact=(field==="tag"||field==="ledger")&&partial.startsWith("=")?"=":"";
+  partial=partial.slice(exact.length).replace(/^"/,"").toLocaleLowerCase();
+  const values=(field==="is"?QUERY_IS:field==="attention"?Object.keys(AUDIT_REASONS):vocab[field]||[]).map(v=>Array.isArray(v)?v:[v,""]);
+  const starts=values.filter(([v])=>String(v).toLocaleLowerCase().startsWith(partial));
+  const contains=values.filter(([v])=>!String(v).toLocaleLowerCase().startsWith(partial)&&String(v).toLocaleLowerCase().includes(partial));
+  return {start,end,items:[...starts,...contains].slice(0,limit).map(([value,detail])=>({label:String(value),insert:`${sign}${typed}:${exact}${queryValue(String(value))}`,detail}))};
+}
+
+// Decks in queries go by name when the name is unique, otherwise by ID.
+function queryDeckRef(decks,id){
+  const name=decks[id]?.name;
+  return name&&Object.values(decks).filter(deck=>deck.name===name).length===1?name:id;
+}
+function resolveQueryDeck(decks,value,kind="study"){
+  if(decks[value])return value;
+  const ids=Object.entries(decks).filter(([,deck])=>deck.name===value).map(([id])=>id);
+  if(ids.length===1)return ids[0];
+  throw Error(ids.length?`Several ${kind} decks are named ${value}; use its ID`:`No ${kind} deck named ${value}`);
+}
+
+// The term reference shown in the card browser and deck editor (QUERY.md has the full table).
+const QUERY_HELP=[
+  ["path:wiki/bio","Cards from this source file, or any file under this folder",true],
+  ["group:chinese-vocab","Cards from this source rule (rule: works too)",true],
+  ["template:recognition","Cards made by this template key",true],
+  ["tag:oa/math","Cards with this tag or a child tag (oa/math/…, oa::math::…)",true],
+  ["tag:=proof","Cards with exactly this tag",true],
+  ["prop:year=2020","Source property equals a value; quote to compare text (prop:year=\"2020\")",true],
+  ["prop:url","Source property is present (-prop:url: absent)",true],
+  ["id:<card id>","This card",true],
+  ["ledger:<name>","Cards in this native scheduling deck or its children (ledger:=<name> for that deck only)",true],
+  ["word, \"two words\"","Card text, path, tags or IDs contain this, ignoring case",false],
+  ["front:word, back:word","Question or answer text contains this",false],
+  ["deck:<name>","Cards in this study deck, including its children",false],
+  ["is:due, is:overdue, is:new","Due today or earlier; due before today; never studied",false],
+  ["is:suspended, is:error","Suspended; content error",false],
+  ["due:<=7, due:1, due:>=2027-01-31","Due day relative to today, or a date (= < <= > >=)",false],
+  ["lapses:>=4","Lifetime lapses",false],
+  ["again:>=3, attempts:>5, time:>2","Again answers, attempts, minutes spent: cards reviewed in the analytics period",false],
+  ["is:reviewed, is:attention, attention:leech","Reviewed in the period; flagged by review analytics",false],
+  ["source:<name>, week:0","Analytics chart selections",false],
+];
 // Review screen logic: the events an answer or a settings change appends, removing an
 // answer from its log on Undo, and which vault changes the reviewer must react to.
 // The view (view/60-review.js, 75-undo.js, 80-changes.js) does the I/O around these.
@@ -4362,7 +4717,7 @@ function maintenanceFileChoices(rules,io){
 }
 
   if (globalThis.__SRS_TEST__) {
-    globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, splitProfiles, joinProfiles, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserFilterMatches, blankBrowserFilters, browserCardTags, browserSearchFields, browserPickersMatch, cardDueDay, dueFilterMatches, metricMatches, compareBrowserCards, browserRowStatus, planBrowserSession, browserSessionLabel, cardSettingsChanges, cardStatsText, reviewHistoryLine, browserRowText, State, RATING_LABELS, reviewCardName, catalogProjection, emptyQueueMessage, cardSettingsEvent, answerEvent, withoutLastLogEvent, changedPathEffects, cardDependsOnPath, noteBody, sourceNoteUid, sourceTagList, blockMetadata, templateFields, metadataFilters, contentScanSignature, isTodaysAnswer, activeCountKind, maintenanceSummary, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
+    globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, splitProfiles, joinProfiles, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserCardTags, browserSearchFields, cardDueDay, compareBrowserCards, browserRowStatus, planBrowserSession, tokenizeQuery, parseQuery, queryToFilter, filterToQuery, queryPredicate, queryDeckProblem, queryNeedsReport, queryDeckScope, metricQuery, toggleQueryTerm, querySuggestions, queryDeckRef, resolveQueryDeck, QUERY_HELP, cardSettingsChanges, cardStatsText, reviewHistoryLine, browserRowText, State, RATING_LABELS, reviewCardName, catalogProjection, emptyQueueMessage, cardSettingsEvent, answerEvent, withoutLastLogEvent, changedPathEffects, cardDependsOnPath, noteBody, sourceNoteUid, sourceTagList, blockMetadata, templateFields, metadataFilters, contentScanSignature, isTodaysAnswer, activeCountKind, maintenanceSummary, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
       deckTree, queueKind, reviewQueueV2, reviewIntervalLabel, nextStateV2, studyDay, studyDayStart, dayNumber, cardSuspended,
       ReviewIndex, appendReview, validateEvent, saveSchedulerConfig, verifySchedulerConfig, parseCSV, indexRows, configuredCards, initialState};
     return;
@@ -4576,7 +4931,7 @@ function maintenanceFileChoices(rules,io){
     }
     let deckQuery="", expandedDecks=new Set(), editingDeckId=null;
     // Card browser filters; the deck, review filter and sort are set separately by callers.
-    let managing=false, managerFilters=blankBrowserFilters(), managerDeck="", editedCardId=null, managerDirty=false;
+    let managing=false, managerQuery="", pendingDeckQuery=null, editedCardId=null, managerDirty=false;
     // An on-demand session reviews a fixed list of cards chosen in the card browser,
     // whether or not they are due. Cards leave it once answered, unless still learning.
     let onDemand=null;const ON_DEMAND_CONFIRM=100;
@@ -4651,7 +5006,7 @@ function maintenanceFileChoices(rules,io){
         if(token===operation){checking=false;pending=false;await guardedDraw();}
       }
     }
-    checkButton.onclick=()=>checkContent(managing?managerDeck:selectedDeck);
+    checkButton.onclick=()=>checkContent(managing?managerScope():selectedDeck);
 
     const maintenanceVersions=globalThis.__srsMaintenanceVersions||(globalThis.__srsMaintenanceVersions=new WeakMap());
     if(!maintenanceVersions.has(api.vault)){
@@ -5005,7 +5360,7 @@ function maintenanceFileChoices(rules,io){
     }
     function openCardSettings(card) {
       if(!leaveEditor())return;
-      panel="";managing=true;managerMetric="all";editedCardId=card.id;managerDirty=false;guardedDraw();
+      panel="";managing=true;editedCardId=card.id;managerDirty=false;guardedDraw();
     }
     function leaveEditor() {
       if(managerDirty){notice.textContent="You have unsaved changes. Save them or use the discard/close action before navigating.";return false;}
@@ -5033,7 +5388,7 @@ function maintenanceFileChoices(rules,io){
           const buttons=summary.createDiv({cls:"srs-deck-actions"});
           buttons.createEl("button",{text:"Review",attr:{"aria-label":`Review ${n.name}`}}).onclick=e=>{e.preventDefault();selectedDeck=n.id;onDemand=null;reviewing=true;guardedDraw();};
           buttons.createEl("button",{text:"Browse cards",attr:{"aria-label":`Browse cards in ${n.name}`}}).onclick=e=>{
-            e.preventDefault();managerDeck=n.id;managerMetric="all";managerFilters=blankBrowserFilters();editedCardId=null;managing=true;guardedDraw();
+            e.preventDefault();managerQuery=deckTerm(n.id);editedCardId=null;managing=true;guardedDraw();
           };
           buttons.createEl("button",{text:"Edit",attr:{"aria-label":`Edit deck ${n.name}`}}).onclick=e=>{e.preventDefault();editingDeckId=n.id;panel="deck";guardedDraw();};
           const children=details.createDiv({cls:"srs-subdecks"});build(n.children,children);
@@ -5048,7 +5403,7 @@ function maintenanceFileChoices(rules,io){
     }
     // One full scan per period and study day. Answers and undos saved by this view update
     // the report in place (see syncIndex and forgetAnswer); only a rebuilt index rescans.
-    let analytics=null, analyticsLoad=null, analyticsGeneration=0, analyticsDays=30, managerMetric="all", managerSort="again";
+    let analytics=null, analyticsLoad=null, analyticsGeneration=0, analyticsDays=30, managerSort="again";
     const analyticsCurrent=()=>analytics&&analytics.days===analyticsDays&&analytics.day===dayNumber(Date.now(),manifest.timing)?analytics:null;
     function invalidateAnalytics(){analytics=null;analyticsLoad=null;analyticsGeneration++;}
     function recordAnalytics(events){for(const event of events){analytics?.add(event);analyticsLoad?.result.add(event);}}
@@ -5073,8 +5428,8 @@ function maintenanceFileChoices(rules,io){
     const attentionLabel=metric=>metric==="attention"?"Needs attention":`Needs attention: ${AUDIT_REASONS[metric.slice(10)]?.label||metric.slice(10)}`;
     function openAnalyzedCards(metric="all"){
       // Attention lists put the cards costing the most review time first.
-      panel="";managing=true;managerMetric=metric;managerSort=metric==="time"||metric.startsWith("attention")?"duration":"again";
-      managerFilters=blankBrowserFilters();managerDeck="";editedCardId=null;guardedDraw();
+      panel="";managing=true;managerQuery=metricQuery(metric);managerSort=metric==="time"||metric.startsWith("attention")?"duration":"again";
+      editedCardId=null;guardedDraw();
     }
     function showAnalytics(available){
       homepage.createEl("h2",{text:"Review analytics"});
@@ -5108,8 +5463,65 @@ function maintenanceFileChoices(rules,io){
       if(unchecked)homepage.createEl("p",{text:`Duplicate questions are found only among cards with checked content (${unchecked.toLocaleString()} unchecked). Use Search card content in Cards to check them.`,cls:"srs-muted"});
       homepage.createEl("button",{text:`Browse ${audit.size.toLocaleString()} cards that need attention`}).onclick=()=>openAnalyzedCards("attention");
     }
+    // Deck matching in the browser and the deck editor sees source tags and properties
+    // even before content is checked: Markdown frontmatter stands in for them.
+    const frontmatterCache=new Map();
+    function sourceFrontmatter(card){
+      const path=card.source?.path;if(!path?.endsWith(".md")||card.source?.kind==="block")return null;
+      if(!frontmatterCache.has(path)){const file=api.vault.getAbstractFileByPath(path);frontmatterCache.set(path,(file&&api.metadataCache.getFileCache(file)?.frontmatter)||null);}
+      return frontmatterCache.get(path);
+    }
+    function browserStudyCard(card){
+      if(card.source_tags&&card.properties)return card;
+      const metadata=sourceFrontmatter(card);
+      return {...card,source_tags:card.source_tags??sourceTagList(metadata?.tags),properties:card.properties??metadata??{}};
+    }
+    // Query terms that name decks: study decks for deck:, native scheduling decks for ledger:.
+    const queryDeckOptions=()=>({resolveLedger:value=>resolveQueryDeck(manifest.scheduling?.decks||{},value,"ledger")});
+    function deckTerm(id){return id?`deck:${queryValue(queryDeckRef(configuration.decks,id))}`:"";}
+    function managerScope(){try{return queryDeckScope(parseQuery(managerQuery),value=>resolveQueryDeck(configuration.decks,value));}catch{return "";}}
+    function queryHelp(parent,deckOnly){
+      const help=parent.createEl("details",{cls:"srs-query-help"});
+      help.createEl("summary",{text:deckOnly?"Search terms for decks":"Search terms"});
+      help.createEl("p",{text:"Terms combine with AND. Write OR between alternatives, - before a term to exclude it, and parentheses to group. Quote values with spaces.",cls:"srs-muted"});
+      const table=help.createEl("table");const head=table.createEl("tr");
+      for(const text of deckOnly?["Term","Selects"]:["Term","Selects","In decks"])head.createEl("th",{text});
+      for(const [term,meaning,deck] of QUERY_HELP){
+        if(deckOnly&&!deck)continue;
+        const row=table.createEl("tr");row.createEl("td").createEl("code",{text:term});row.createEl("td",{text:meaning});
+        if(!deckOnly)row.createEl("td",{text:deck?"Yes":"No"});
+      }
+    }
+    // A query box with suggestions for the word at the cursor. `vocab` is called lazily.
+    function queryInput(parent,{value,label,placeholder,vocab,onInput}){
+      const box=parent.createDiv({cls:"srs-query-box"});
+      const input=box.createEl("input",{type:"search",value,attr:{placeholder,"aria-label":label,spellcheck:"false",autocomplete:"off"}});
+      const list=box.createDiv({cls:"srs-query-suggestions",attr:{role:"listbox","aria-label":`${label} suggestions`}});list.hidden=true;
+      let current=null,known=null;
+      const accept=item=>{
+        input.value=input.value.slice(0,current.start)+item.insert+input.value.slice(current.end);
+        const at=current.start+item.insert.length;list.hidden=true;onInput(input.value);
+        input.focus?.();input.setSelectionRange?.(at,at);
+      };
+      const suggest=()=>{
+        list.empty();current=querySuggestions(input.value,input.selectionStart??input.value.length,known??=vocab());
+        list.hidden=!current.items.length;
+        for(const item of current.items){
+          const option=list.createEl("button",{cls:"srs-query-suggestion",attr:{role:"option",type:"button"}});
+          option.createSpan({text:item.label});if(item.detail)option.createSpan({text:item.detail,cls:"srs-muted"});
+          option.onmousedown=e=>e.preventDefault?.();option.onclick=()=>accept(item);
+        }
+      };
+      input.oninput=()=>{onInput(input.value);suggest();};
+      input.onkeydown=e=>{
+        if(e.key==="Escape"&&!list.hidden){list.hidden=true;e.preventDefault();}
+        else if(e.key==="Tab"&&!list.hidden&&current?.items.length){e.preventDefault();accept(current.items[0]);}
+      };
+      input.onblur=()=>{list.hidden=true;};
+      return input;
+    }
     async function showCardManager(available) {
-      homepage.createEl("h3",{text:"Cards"});
+      homepage.createEl("h3",{text:"Cards"});frontmatterCache.clear();
       // Sessions take only due cards unless these toggles add others.
       const sessionBar=homepage.createDiv({cls:"srs-on-demand"});
       const reviewMatches=sessionBar.createEl("button",{text:"Review these cards"});
@@ -5122,98 +5534,39 @@ function maintenanceFileChoices(rules,io){
       includeToggle("new","New cards");includeToggle("notDue","Not yet due");includeToggle("suspended","Suspended");
       const sessionInfo=sessionBar.createEl("span",{cls:"srs-muted"});
       let sessionCards=[],sessionSuspended=[],confirmLarge=false;
-      // Filters are laid out as labelled fields: text fields search one value each,
-      // and fields with known values (decks, templates, tags…) are pickers.
+      // One query selects cards (QUERY.md lists the terms). Deck-legal queries save as decks.
       const filters=homepage.createDiv({cls:"srs-browser-filters"});
-      const field=(parent,text)=>{const label=parent.createEl("label",{cls:"srs-filter-field"});label.createSpan({text,cls:"srs-filter-label"});return label;};
-      const select=(parent,text,options,value,aria=text)=>{const el=field(parent,text).createEl("select",{attr:{"aria-label":aria}});for(const [v,t] of options)el.createEl("option",{value:v,text:t});el.value=value;return el;};
-      const textFields=filters.createDiv({cls:"srs-filter-row"});
-      const textInputs={};
-      for(const [key,text,placeholder,aria] of [["text","Any field","Search everything","Search cards"],["front","Question","Question text"],["back","Answer","Answer text"],["path","Source note","Path or folder"],["id","Card or note ID","ID"]]){
-        const input=textInputs[key]=field(textFields,text).createEl("input",{type:"search",value:managerFilters[key],attr:{placeholder,"aria-label":aria||text}});
-        input.oninput=()=>{managerFilters[key]=input.value;renderList();};
-      }
-      // Notes that produce cards: a resolved source file, or a candidate path that is a file.
       const notePaths=new Set(),candidatePaths=new Set();
       for(const c of available){if(c.source?.path)notePaths.add(c.source.path);else for(const p of c.source?.candidates||[])candidatePaths.add(p);}
       for(const p of candidatePaths)if(api.vault.getAbstractFileByPath(p)?.stat)notePaths.add(p);
-      const noteListId=`srs-note-paths-${Math.random().toString(36).slice(2)}`;
-      textInputs.path.setAttribute("list",noteListId);
-      const noteList=textFields.createEl("datalist",{attr:{id:noteListId}});
-      for(const path of [...notePaths].sort())noteList.createEl("option",{value:path});
-      const pickers=filters.createDiv({cls:"srs-filter-row"});
-      const deck=select(pickers,"Deck",[["","All decks"],...Object.entries(configuration.decks).sort(([,a],[,b])=>a.name.localeCompare(b.name)).map(([id,d])=>[id,d.name])],managerDeck,"Card deck");
-      const group=select(pickers,"Template group",[["","All groups"],...[...new Set(available.map(c=>c.group).filter(Boolean))].sort().map(g=>[g,g])],managerFilters.group);
-      const template=field(pickers,"Template").createEl("select",{attr:{"aria-label":"Template"}});
-      // Template keys repeat across groups, so the list follows the chosen group.
-      const fillTemplates=()=>{
-        template.empty();template.createEl("option",{value:"",text:"All templates"});
-        const keys=[...new Set(available.filter(c=>!managerFilters.group||c.group===managerFilters.group).map(c=>c.template_key).filter(Boolean))].sort();
-        for(const key of keys)template.createEl("option",{value:key,text:key});
-        if(!keys.includes(managerFilters.template))managerFilters.template="";
-        template.value=managerFilters.template;
-      };fillTemplates();
-      const status=select(pickers,"Status",[["all","All cards"],["active","Active"],["suspended","Suspended"],["errors","Content errors"]],managerFilters.status,"Card status");
-      const dueField=field(pickers,"Due");
-      const due=dueField.createEl("select",{attr:{"aria-label":"Due date"}});
-      for(const [value,text] of [["all","Any due date"],["overdue","Overdue"],["today","Due today or earlier"],["tomorrow","Due tomorrow"],["week","Due within 7 days"],["month","Due within 30 days"],["new","New (not yet scheduled)"],["range","Due between dates…"]])due.createEl("option",{value,text});
-      due.value=managerFilters.due;
-      const dueRange=dueField.createSpan({cls:"srs-due-range"});
-      const dueFrom=dueRange.createEl("input",{type:"date",value:managerFilters.dueFrom,attr:{"aria-label":"Due on or after"}});
-      dueRange.createSpan({text:"–"});
-      const dueTo=dueRange.createEl("input",{type:"date",value:managerFilters.dueTo,attr:{"aria-label":"Due on or before"}});
-      dueRange.hidden=managerFilters.due!=="range";
-      const metrics=[["all","All cards"],["reviewed","Reviewed in period"],["difficult","3+ Again answers"],["time","Has recorded review time"],["attention","Needs attention"],
-        ...Object.keys(AUDIT_REASONS).map(key=>[`attention:${key}`,attentionLabel(`attention:${key}`)])];
-      if(!metrics.some(([value])=>value===managerMetric))metrics.push([managerMetric,"Chart selection"]);
-      const metric=select(pickers,"Review history",metrics,managerMetric,"Review filter");
-      const sort=select(pickers,"Sort by",[["again","Most Again answers"],["due","Due date (soonest first)"],["duration","Most time spent"],["attempts","Most attempts"],["lapses","Most lifetime lapses"],["name","Card name"]],managerSort,"Sort cards");
-      // Tags: source-note tags (frontmatter until content is checked, which adds block and
-      // row tags) plus card-specific tags. Picked tags show as chips; clicking one excludes it.
-      const frontmatterTags=new Map();
-      const sourceTags=card=>{
-        if(card.source_tags)return card.source_tags;
-        const path=card.source?.path;if(!path?.endsWith(".md"))return [];
-        if(!frontmatterTags.has(path)){
-          const file=api.vault.getAbstractFileByPath(path);
-          frontmatterTags.set(path,sourceTagList(file&&api.metadataCache.getFileCache(file)?.frontmatter?.tags));
-        }
-        return frontmatterTags.get(path);
+      const cardTags=card=>browserCardTags(browserStudyCard(card).source_tags,card);
+      const vocab=()=>{
+        const tagCounts=new Map(),count=(map,key)=>key&&map.set(key,(map.get(key)||0)+1),groups=new Map(),templates=new Map();
+        for(const card of available)if(!card.retired){for(const tag of cardTags(card))count(tagCounts,tag);count(groups,card.group);count(templates,card.template_key);}
+        const counted=map=>[...map].sort(([a],[b])=>a.localeCompare(b)).map(([v,n])=>[v,`${n.toLocaleString()} card${n===1?"":"s"}`]);
+        return {tag:counted(tagCounts),group:counted(groups),rule:counted(groups),template:counted(templates),path:[...notePaths].sort(),
+          deck:Object.keys(configuration.decks).map(id=>queryDeckRef(configuration.decks,id)).sort(),
+          ledger:Object.keys(manifest.scheduling?.decks||{}).map(id=>queryDeckRef(manifest.scheduling.decks,id)).sort()};
       };
-      const cardTags=card=>browserCardTags(sourceTags(card),card);
-      const tagCounts=new Map();
-      for(const card of available)if(!card.retired)for(const tag of cardTags(card))tagCounts.set(tag,(tagCounts.get(tag)||0)+1);
-      const tagRow=filters.createDiv({cls:"srs-filter-row srs-tag-filter"});
-      const tagField=field(tagRow,"Tags");
-      const tagListId=`srs-tags-${Math.random().toString(36).slice(2)}`;
-      const tagInput=tagField.createEl("input",{type:"search",attr:{"aria-label":"Add tag filter",placeholder:tagCounts.size?`Pick from ${tagCounts.size.toLocaleString()} tags`:"No tags found",list:tagListId}});
-      const tagList=tagField.createEl("datalist",{attr:{id:tagListId}});
-      for(const [tag,n] of [...tagCounts].sort(([a],[b])=>a.localeCompare(b)))tagList.createEl("option",{value:tag,attr:{label:`${n.toLocaleString()} card${n===1?"":"s"}`}});
-      const tagMode=select(tagRow,"Match",[["all","All picked tags"],["any","Any picked tag"]],managerFilters.tagMode,"Tag match");
-      const chips=tagRow.createDiv({cls:"srs-tag-chips"});
-      const renderChips=()=>{
-        chips.empty();
-        for(const pick of managerFilters.tags){
-          const chip=chips.createSpan({cls:`srs-tag-chip${pick.exclude?" srs-tag-excluded":""}`});
-          const toggle=chip.createEl("button",{text:`${pick.exclude?"not ":""}#${pick.tag}`,attr:{title:pick.exclude?"Click to require this tag":"Click to exclude this tag","aria-pressed":String(pick.exclude)}});
-          toggle.onclick=()=>{pick.exclude=!pick.exclude;renderChips();renderList();};
-          chip.createEl("button",{text:"×",attr:{"aria-label":`Remove tag ${pick.tag}`}}).onclick=()=>{managerFilters.tags=managerFilters.tags.filter(p=>p!==pick);renderChips();renderList();};
-        }
-        tagMode.disabled=managerFilters.tags.filter(p=>!p.exclude).length<2;
-      };
-      const addTag=()=>{
-        const tag=tagInput.value.trim().replace(/^#/,"");if(!tag)return;
-        if(!managerFilters.tags.some(p=>p.tag===tag))managerFilters.tags.push({tag,exclude:false});
-        tagInput.value="";renderChips();renderList();
-      };
-      // Picking from the list fills the input in one step; typed tags are added with Enter.
-      tagInput.oninput=e=>{if(e.inputType!=="insertText"&&tagCounts.has(tagInput.value.trim().replace(/^#/,"")))addTag();};
-      tagInput.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();addTag();}};
-      renderChips();
-      const clear=tagRow.createEl("button",{text:"Clear filters",cls:"srs-clear-filters"});
+      const searchRow=filters.createDiv({cls:"srs-query-row"});
+      const search=queryInput(searchRow,{value:managerQuery,label:"Search cards",placeholder:'Search: tag:bio -is:suspended due:<=7 "cell"',vocab,
+        onInput:value=>{managerQuery=value;renderList();}});
+      const sort=searchRow.createEl("select",{attr:{"aria-label":"Sort cards"}});
+      for(const [value,text] of [["again","Most Again answers"],["due","Due date (soonest first)"],["duration","Most time spent"],["attempts","Most attempts"],["lapses","Most lifetime lapses"],["name","Card name"]])sort.createEl("option",{value,text:`Sort: ${text}`});
+      sort.value=managerSort;
+      const quick=filters.createDiv({cls:"srs-quick-filters"});
+      const quickButtons=[];
+      for(const [term,text] of [["is:due","Due"],["is:new","New"],["is:suspended","Suspended"],["is:attention","Needs attention"],["is:error","Content errors"]]){
+        const button=quick.createEl("button",{text,attr:{title:term,"aria-pressed":"false"}});quickButtons.push([term,button]);
+        button.onclick=()=>{managerQuery=search.value=toggleQueryTerm(search.value,term);renderList();};
+      }
+      const saveDeck=quick.createEl("button",{text:"Save as deck"});
+      const clear=quick.createEl("button",{text:"Clear search",cls:"srs-clear-filters"});
+      const queryStatus=filters.createEl("p",{cls:"srs-query-status",attr:{role:"status"}});
+      queryHelp(filters,false);
       // Statistics load in the background so the editor opens at once (e.g. from Card settings).
       let report=analyticsCurrent(),audit=auditCards(available,report),reportError=null,editorStats=null;
-      const statsStatus=tagRow.createEl("span",{cls:"srs-muted srs-stats-status"});
+      const statsStatus=filters.createEl("span",{cls:"srs-muted srs-stats-status"});
       const showStatsStatus=()=>{statsStatus.textContent=reportError?`Review statistics unavailable: ${reportError.message}`:
         report?`Review statistics: last ${analyticsDays} study days`:`Loading review statistics for the last ${analyticsDays} study days…`;};
       showStatsStatus();
@@ -5224,8 +5577,9 @@ function maintenanceFileChoices(rules,io){
       emptyEditor();
       const entries=available.map(card=>({card,fields:browserSearchFields(card,cardTags(card),manifest.scheduling?.decks[card.deck_id]?.name)}));
       const searchContent=homepage.createEl("button",{text:"Search card content"});
-      searchContent.onclick=()=>checkContent(managerDeck,true);
-      const unchecked=available.filter(c=>inScope(c,managerDeck)&&!contentCache.has(c.id)).length;
+      const scope=managerScope();
+      searchContent.onclick=()=>checkContent(managerScope(),true);
+      const unchecked=available.filter(c=>inScope(c,scope)&&!contentCache.has(c.id)).length;
       if(unchecked)homepage.createEl("p",{text:`${unchecked} unchecked cards; content search and error results are incomplete until you check content.`,cls:"srs-muted"});
       const rowButtons=new Map();
       const dueDay=card=>cardDueDay(card,states.get(card.id),manifest.timing);
@@ -5237,7 +5591,7 @@ function maintenanceFileChoices(rules,io){
         confirmLarge=false;
         const plan=planBrowserSession(shown,{include:reviewInclude,unavailable,valueOf:card=>states.get(card.id),manifest,now:Date.now()});
         sessionCards=plan.ids;sessionSuspended=plan.suspended;
-        const waiting=!report&&managerMetric!=="all";
+        const waiting=!report&&queryNeedsReport(tree);
         reviewMatches.disabled=waiting||!sessionCards.length;
         reviewMatches.textContent=`Review these ${sessionCards.length.toLocaleString()} cards`;
         sessionInfo.textContent=waiting?"Waiting for review statistics…":
@@ -5249,8 +5603,7 @@ function maintenanceFileChoices(rules,io){
           confirmLarge=true;reviewMatches.textContent=`Confirm: review ${sessionCards.length.toLocaleString()} cards`;
           sessionInfo.textContent="Answers reschedule these cards. Cards answered early gain less memory stability than on-time reviews.";return;
         }
-        const deckName=configuration.decks[managerDeck]?.name;
-        startOnDemand([...sessionCards],browserSessionLabel(deckName,managerFilters),sessionSuspended);
+        startOnDemand([...sessionCards],managerQuery.trim()||"Card browser results",sessionSuspended);
       };
       async function edit(card) {
         const token=operation;editedCardId=card.id;card=await rendered(card);if(disposed||token!==operation||editedCardId!==card.id)return;
@@ -5258,20 +5611,34 @@ function maintenanceFileChoices(rules,io){
         for(const [id,button] of rowButtons)button.setAttribute("aria-pressed",String(id===card.id));
         editedCardId=card.id;managerDirty=false;
         editorStats=showCardEditor(editor,card,{title:label(card),reviewable:reviewable(card),stats:()=>({report,audit}),
-          browseNote:path=>{managerFilters.path=textInputs.path.value=path;renderList();},
+          browseNote:path=>{managerQuery=search.value=`${managerQuery.replace(/(^|\s)-?path:("(?:[^"\\]|\\.)*"|\S+)/g,"$1").trim()} path:${queryValue(path)}`.trim();renderList();},
           close:()=>{emptyEditor();editedCardId=null;managerDirty=false;for(const button of rowButtons.values())button.setAttribute("aria-pressed","false");}});
       }
+      // The last query that parsed stays in force while the box holds a broken one.
+      let tree=null;
+      const fieldsById=new Map(entries.map(entry=>[entry.card.id,entry.fields])),studyCards=new Map();
+      const studyCard=card=>{if(!studyCards.has(card.id))studyCards.set(card.id,browserStudyCard(card));return studyCards.get(card.id);};
       function renderList() {
-        list.empty();rowButtons.clear();
         const today=dayNumber(Date.now(),manifest.timing);
-        const inDeck=card=>!managerDeck || deckMatches(card,managerDeck);
-        const matches=entries.filter(({card,fields})=>!card.retired&&metricMatches(card,managerMetric,report,audit)&&dueFilterMatches(dueDay(card),managerFilters,today,manifest.timing)&&
-          browserPickersMatch(card,states.get(card.id),managerFilters)&&browserFilterMatches(fields,managerFilters)&&inDeck(card));
+        let predicate;
+        try{
+          const parsed=parseQuery(managerQuery);
+          predicate=queryPredicate(parsed,{manifest,timing:manifest.timing,today,report,audit,studyCard,fields:card=>fieldsById.get(card.id),
+            value:card=>states.get(card.id),inDeck:deckMatches,resolveDeck:value=>resolveQueryDeck(configuration.decks,value),...queryDeckOptions()});
+          tree=parsed;
+        }catch(e){queryStatus.textContent=e.message;queryStatus.className="srs-query-status srs-error";return;}
+        const problem=tree&&queryDeckProblem(tree);
+        queryStatus.className="srs-query-status srs-muted";queryStatus.textContent="";
+        saveDeck.disabled=!tree||Boolean(problem);
+        saveDeck.title=!tree?"Type a search to save it as a deck":problem?`Can't save as a deck: ${problem}`:"Create a study deck that selects these cards";
+        for(const [term,button] of quickButtons)button.setAttribute("aria-pressed",String(new RegExp(`(^|\\s)${term}(?=\\s|$)`).test(managerQuery)));
+        list.empty();rowButtons.clear();
+        const matches=entries.filter(({card})=>!card.retired&&predicate(card));
         const sortBy={label,dueDay,lapses:card=>states.get(card.id)?.state?.lapses,stats:card=>report?.cards.get(card.id)};
         matches.sort((a,b)=>compareBrowserCards(managerSort,a.card,b.card,sortBy));
-        summary.textContent=!report&&managerMetric!=="all"?"Loading review statistics…":`${matches.length.toLocaleString()} matching cards`;
+        summary.textContent=!report&&queryNeedsReport(tree)?"Loading review statistics…":`${matches.length.toLocaleString()} matching cards`;
         updateReview(matches.map(m=>m.card));
-        if(!matches.length&&(report||managerMetric==="all"))list.createEl("p",{text:"No cards match these filters. Try a different search or deck.",cls:"srs-empty"});
+        if(!matches.length&&(report||!queryNeedsReport(tree)))list.createEl("p",{text:"No cards match this search.",cls:"srs-empty"});
         let offset=0, more;
         const page=()=>{
           if(more)more.remove();
@@ -5292,17 +5659,10 @@ function maintenanceFileChoices(rules,io){
           if(offset<matches.length){more=list.createEl("button",{text:"Show more cards"});more.onclick=page;}
         };page();
       }
-      metric.onchange=()=>{managerMetric=metric.value;renderList();};sort.onchange=()=>{managerSort=sort.value;renderList();};
-      status.onchange=()=>{managerFilters.status=status.value;renderList();};
-      deck.onchange=()=>{managerDeck=deck.value;renderList();};
-      group.onchange=()=>{managerFilters.group=group.value;fillTemplates();renderList();};
-      template.onchange=()=>{managerFilters.template=template.value;renderList();};
-      tagMode.onchange=()=>{managerFilters.tagMode=tagMode.value;renderList();};
-      due.onchange=()=>{managerFilters.due=due.value;dueRange.hidden=managerFilters.due!=="range";renderList();};
-      dueFrom.onchange=()=>{managerFilters.dueFrom=dueFrom.value;renderList();};
-      dueTo.onchange=()=>{managerFilters.dueTo=dueTo.value;renderList();};
-      // Clearing keeps the deck and sort; the review-history filter returns to all cards.
-      clear.onclick=()=>{managerFilters=blankBrowserFilters();managerMetric="all";editedCardId=null;guardedDraw();};
+      sort.onchange=()=>{managerSort=sort.value;renderList();};
+      saveDeck.onclick=()=>{if(saveDeck.disabled||!leaveEditor())return;pendingDeckQuery=managerQuery.trim();editingDeckId=null;managing=false;panel="deck";guardedDraw();};
+      // Clearing keeps the sort.
+      clear.onclick=()=>{managerQuery="";editedCardId=null;guardedDraw();};
       renderList();
       const selected=available.find(card=>card.id===editedCardId);if(selected)edit(selected);
       if(!report)loadAnalytics({quiet:true}).then(loaded=>{
@@ -5366,8 +5726,8 @@ function maintenanceFileChoices(rules,io){
       return refreshStats;
     }
     let sourceSearchQuery="";const expandedSources=new Set();
-    function showConfiguration(section){
-      if(section==="deck"){showDeckEditor();return;}
+    function showConfiguration(section,available){
+      if(section==="deck"){showDeckEditor(available);return;}
       homepage.createEl("h2",{text:section==="profiles"?"Scheduling profiles":"Sources"});
       homepage.createEl("button",{text:panel==="profiles"?"Open scheduling profiles":"Open source rules"}).onclick=()=>api.workspace.openLinkText(`${root}/${panel==="profiles"?"config/profiles.json":"config/sources.json"}`,"","tab");
       if(section==="sources"){
@@ -5477,8 +5837,8 @@ function maintenanceFileChoices(rules,io){
         runtimeDirty=true;resetQueues();
       });
     }
-    function showDeckEditor(){
-      const previous=editingDeckId && configuration.decks[editingDeckId];
+    function showDeckEditor(available=[]){
+      const previous=editingDeckId && configuration.decks[editingDeckId];frontmatterCache.clear();
       homepage.createEl("h2",{text:previous?"Edit study deck":"New study deck"});
       homepage.createEl("p",{text:"A study deck selects existing cards. It does not create cards or change their schedules. Parent decks also include their children's selections."});
       const form=homepage.createDiv({cls:"srs-card-editor"});
@@ -5490,17 +5850,44 @@ function maintenanceFileChoices(rules,io){
       for(const [key,title] of [["review_limit","Daily review limit"],["new_limit","Daily new card limit"]])
         limits[key]=form.createEl("label",{text:title}).createEl("input",{type:"number",value:previous?.[key]??"",attr:{min:"0",step:"1",placeholder:"No limit","aria-label":title}});
       form.createEl("p",{text:"Limits cover this deck and its children. A card counts against every limited deck that holds it, so the strictest limit wins; 0 parks the deck. Blank means no limit.",cls:"srs-muted"});
-      const mode=form.createEl("label",{text:"Select cards using"}).createEl("select",{attr:{"aria-label":"Deck filter mode"}});
-      if(previous)mode.createEl("option",{value:"existing",text:"Keep existing filter"});mode.createEl("option",{value:"sources",text:"Source paths, templates and tags"});mode.value=previous?"existing":"sources";
-      const inputs={};
-      for(const [key,title,placeholder] of [["paths","Source paths","wiki/biology, data/words.csv"],["groups","Source rule names","example-notes"],["templates","Template keys","recognition"],["tags","Required tags","extra-practice"]]){
-        const label=form.createEl("label",{text:title});inputs[key]=label.createEl("input",{type:"text",value:(previous?.filter[key]||[]).join(", "),attr:{placeholder,"aria-label":`Deck ${title.toLowerCase()}`}});
-        inputs[key].disabled=mode.value==="existing";
+      // The deck's filter as a query. A filter queries can't write stays as stored.
+      let initial="",unwritable=null;
+      if(pendingDeckQuery!==null){initial=pendingDeckQuery;pendingDeckQuery=null;}
+      else if(previous){try{initial=filterToQuery(previous.filter,{ledgerName:id=>queryDeckRef(manifest.scheduling?.decks||{},id)});}catch(e){unwritable=e.message;}}
+      const queryLabel=form.createEl("label",{text:"Cards"});
+      const query=queryInput(queryLabel,{value:initial,label:"Deck query",placeholder:"group:chinese-vocab tag:hsk/1",onInput:()=>{change();preview();},
+        vocab:()=>{
+          const tags=new Set(),groups=new Set(),templates=new Set(),paths=new Set();
+          for(const card of available)if(!card.retired){const c=browserStudyCard(card);for(const t of [...c.source_tags,...(card.card_settings?.tags||[])])tags.add(String(t));groups.add(card.group);templates.add(card.template_key);if(card.source?.path)paths.add(card.source.path);}
+          const sorted=set=>[...set].filter(Boolean).sort();
+          return {tag:sorted(tags),group:sorted(groups),rule:sorted(groups),template:sorted(templates),path:sorted(paths),
+            ledger:Object.keys(manifest.scheduling?.decks||{}).map(id=>queryDeckRef(manifest.scheduling.decks,id)).sort()};
+        }});
+      query.disabled=Boolean(unwritable);
+      const queryInfo=form.createEl("p",{cls:"srs-muted",attr:{role:"status"}});
+      form.createEl("p",{text:"Blank selects no cards of its own, so the deck shows only its children's cards. * selects every card. Decks can't use terms that read card text or change as you review.",cls:"srs-muted"});
+      queryHelp(form,true);
+      // The filter the box describes, or an error message.
+      const compiled=()=>{
+        // An untouched query keeps the stored filter exactly as written.
+        if(unwritable||previous&&query.value===initial)return {filter:previous.filter};
+        try{
+          const tree=parseQuery(query.value);
+          return {filter:tree?queryToFilter(tree,queryDeckOptions()):{groups:[]}};
+        }catch(e){return {error:e.message};}
+      };
+      function preview(){
+        if(unwritable){queryInfo.textContent=`${unwritable}. Saving keeps the stored filter.`;return;}
+        const {filter,error}=compiled();
+        if(error){queryInfo.textContent=error;queryInfo.className="srs-error";return;}
+        queryInfo.className="srs-muted";
+        const n=available.filter(card=>!card.retired&&matchesStudyFilter(browserStudyCard(card),filter,manifest)).length;
+        queryInfo.textContent=`Selects ${n.toLocaleString()} card${n===1?"":"s"} of its own${n===available.filter(card=>!card.retired).length&&n?" (every card)":""}.`;
       }
-      form.createEl("p",{text:"Separate alternatives with commas. All listed tags are required. Blank fields match all cards. Choose source filters to replace the existing filter.",cls:"srs-muted"});
-      for(const control of [name,parent,mode,...Object.values(limits),...Object.values(inputs)]){
-        const change=()=>{managerDirty=true;notice.textContent="Unsaved deck changes.";for(const field of Object.values(inputs))field.disabled=mode.value==="existing";};
-        if(control===parent||control===mode)control.onchange=change;else control.oninput=change;
+      preview();
+      const change=()=>{managerDirty=true;notice.textContent="Unsaved deck changes.";};
+      for(const control of [name,parent,...Object.values(limits)]){
+        if(control===parent)control.onchange=change;else control.oninput=change;
       }
       form.createEl("button",{text:"Save deck",cls:"mod-cta"}).onclick=async()=>{
         if(busy)return;busy=true;
@@ -5508,7 +5895,7 @@ function maintenanceFileChoices(rules,io){
           if(!name.value.trim())throw Error("Give the deck a name");
           const replacement=JSON.parse(JSON.stringify(configuration)),id=editingDeckId||name.value.trim().toLocaleLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")||crypto.randomUUID();
           if(!editingDeckId && replacement.decks[id])throw Error("A deck with that ID already exists; choose another name");
-          const filter=mode.value==="existing"?previous.filter:Object.fromEntries(Object.entries(inputs).map(([key,field])=>[key,field.value.split(",").map(x=>x.trim()).filter(Boolean)]).filter(([,values])=>values.length));
+          const {filter,error}=compiled();if(error)throw Error(error);
           const deck={name:name.value.trim(),parent_id:parent.value||null,filter};
           for(const [key,field] of Object.entries(limits)){
             const raw=field.value.trim();if(!raw)continue;
@@ -5600,7 +5987,7 @@ function maintenanceFileChoices(rules,io){
       const {snapshot,available}=await prepareRuntime();
       if(panel==="analytics")await loadAnalytics();
       if(panel==="analytics"){showAnalytics(available);return;}
-      if(panel){showConfiguration(panel);return;}
+      if(panel){showConfiguration(panel,available);return;}
       if(managing){await showCardManager(available);return;}
       if(!reviewing && manifest.scheduling) {
         const queue={tree:await measure("Deck screen",()=>schedulingIndex.tree(activeGroup))};
@@ -5618,7 +6005,7 @@ function maintenanceFileChoices(rules,io){
         context.createEl("button",{text:"End session"}).onclick=()=>{onDemand=null;reviewing=false;selectedDeck=null;guardedDraw();};
       }else{
       context.createEl("h2",{text:configuration.decks[selectedDeck]?.name||activeGroup||"All decks"});
-      context.createEl("button",{text:"Browse cards"}).onclick=()=>{managerDeck=selectedDeck||"";managerMetric="all";managerFilters=blankBrowserFilters();editedCardId=null;managing=true;guardedDraw();};
+      context.createEl("button",{text:"Browse cards"}).onclick=()=>{managerQuery=deckTerm(selectedDeck);editedCardId=null;managing=true;guardedDraw();};
       }
 
       // Session skips do not change states, event logs, or the displayed counts.
@@ -5876,7 +6263,7 @@ function maintenanceFileChoices(rules,io){
         return true;
     }
     home.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;onDemand=null;panel="";managing=false;managerDirty=false;reviewing=false;selectedDeck=null;guardedDraw();};
-    manage.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;onDemand=null;panel="";managing=true;managerMetric="all";managerDirty=false;guardedDraw();};
+    manage.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;onDemand=null;panel="";managing=true;managerDirty=false;guardedDraw();};
     refresh.onclick=()=>{if(managerDirty){notice.textContent="Save or discard changes before refreshing.";return;}reviewFiles=null;cache.clear();contentCache.clear();metadataCache.clear();candidateSources.clear();taxonomy=null;presidents=null;runtimeDirty=true;catalogDirty=true;indexDirty=true;invalidateScanProgress();sourceGeneration++;operation++;checking=false;resetQueues();guardedDraw();};
     rebuild.onclick=async()=>{if(busy)return;busy=true;try{await withStoreLock(identity,async()=>{sessionCache.invalidate();await index.clear();await catalogCache?.clear();const maintenanceCache=await MaintenanceCache.open(identity);try{await maintenanceCache.cache.clear();}finally{maintenanceCache.close();}});}catch(e){message(e);}finally{busy=false;await guardedDraw();}};
     analyticsButton.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;onDemand=null;managing=false;panel="analytics";guardedDraw();};

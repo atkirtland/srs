@@ -358,8 +358,8 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   button('Collapse all').onclick();
   const browse=root.querySelectorAll('button').find(e=>e.attr['aria-label']==='Browse cards in Parent');
   browse.onclick({preventDefault(){}});
-  for(let i=0;i<100&&!root.querySelectorAll('select').some(e=>e.attr['aria-label']==='Card deck');i++)await tick();
-  assert.equal(root.querySelectorAll('select').find(e=>e.attr['aria-label']==='Card deck').value,'parent');
+  for(let i=0;i<100&&!root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Search cards');i++)await tick();
+  assert.equal(root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Search cards').value,'deck:Parent','browsing a deck starts from a deck: query');
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='2 matching cards'));
   button('Decks').onclick();
   for(let i=0;i<100&&!button('Review');i++)await tick();
@@ -448,9 +448,10 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.ok(root.querySelectorAll('div').some(e=>/matching cards/.test(e.textContent)));
   button('Cards').onclick();
   for(let i=0;i<100&&!root.querySelectorAll('input').length;i++)await tick();
-  const search=root.querySelectorAll('input').find(e=>e.type==='search');
-  assert.ok(search,JSON.stringify(root.querySelectorAll("div").map(e=>e.textContent).filter(Boolean)));
-  search.value='ready';search.oninput();
+  const searchBox=root.querySelectorAll('input').find(e=>e.type==='search');
+  assert.ok(searchBox,JSON.stringify(root.querySelectorAll("div").map(e=>e.textContent).filter(Boolean)));
+  assert.equal(searchBox.value,'is:reviewed','analytics links open as queries');
+  searchBox.value='ready';searchBox.oninput();
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='1 matching cards'));
   await button('Edited ready').onclick();
   assert.ok(root.querySelectorAll('h5').some(e=>e.textContent==='Question'));
@@ -468,10 +469,11 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.equal(events.length,3);assert.equal(events[2].kind,'card_settings');
   assert.equal(events[2].card_id,'card-1');assert.deepEqual(events[2].changes,{suspended:true,tags:['focused','hard']});
   assert.ok(!('state' in events[2]));assert.ok(!('import_id' in events[2]));
-  const status=root.querySelectorAll('select').find(e=>e.attr['aria-label']==='Card status');
-  status.value='suspended';status.onchange();
+  const query=()=>root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Search cards');
+  const search=text=>{const input=query();input.value=text;input.oninput();};
+  search('is:suspended');
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='1 matching cards'));
-  const tagSearch=root.querySelectorAll('input').find(e=>e.type==='search');tagSearch.value='focused';tagSearch.oninput();
+  search('is:suspended focused');
   assert.ok(button('Edited ready'),'card-specific tags are searchable');
   checkbox=suspendedBox();checkbox.checked=false;checkbox.onchange();
   await button('Save card settings').onclick();
@@ -479,17 +481,16 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.deepEqual(events[3].changes,{suspended:false});
   assert.equal(events.filter(e=>e.kind==='answer').length,2,'settings do not create answers');
   assert.deepEqual(JSON.parse(files.get(cardPath).text).map(c=>c.id),priorIds);
-  const finalStatus=root.querySelectorAll('select').find(e=>e.attr['aria-label']==='Card status');
-  finalStatus.value='errors';finalStatus.onchange();
-  const finalDeck=root.querySelectorAll('select').find(e=>e.attr['aria-label']==='Card deck');finalDeck.value='';finalDeck.onchange();
-  const finalSearch=root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Search cards');
-  finalSearch.value='';finalSearch.oninput();
+  search('is:error');
   const cancelledCheck=button('Check content').onclick();
   await tick();button('Cancel content check').onclick();await cancelledCheck;
   await button('Check content').onclick();
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='2 matching cards'));
-  const checkedSearch=root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Search cards');checkedSearch.value='not present';checkedSearch.oninput();
-  assert.ok(root.querySelectorAll('p').some(e=>e.textContent==='No cards match these filters. Try a different search or deck.'));
+  search('is:error "not present"');
+  assert.ok(root.querySelectorAll('p').some(e=>e.textContent==='No cards match this search.'));
+  search('is:error (tag:x');
+  assert.ok(root.querySelectorAll('p').some(e=>e.textContent==='Missing ) (column 10)'),'a broken query explains itself');
+  assert.ok(root.querySelectorAll('p').some(e=>e.textContent==='No cards match this search.'),'and the last good results stay');
   liveStudy.decks.all={name:'All cards',parent_id:null,filter:{}};
   // Upgrade the open reviewer to separate note bindings, adding a deck.
   putConfig();
@@ -516,8 +517,12 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   button('New deck').onclick();
   for(let i=0;i<100&&!button('Save deck');i++)await tick();
   const deckName=root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Deck name');
-  const deckPath=root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Deck source paths');
-  deckName.value='Vocabulary practice';deckName.oninput();deckPath.value='vocab.csv';deckPath.oninput();
+  const deckQuery=root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Deck query');
+  assert.ok(root.querySelectorAll('p').some(e=>e.textContent==='Selects 0 cards of its own.'),'a blank query selects nothing');
+  deckName.value='Vocabulary practice';deckName.oninput();deckQuery.value='is:due';deckQuery.oninput();
+  assert.ok(root.querySelectorAll('p').some(e=>e.textContent==="is:due changes as you review, so decks can't use it"));
+  deckQuery.value='path:vocab.csv';deckQuery.oninput();
+  assert.ok(root.querySelectorAll('p').some(e=>/^Selects \d+ cards of its own \(every card\)\.$/.test(e.textContent)));
   await button('Save deck').onclick();
   assert.deepEqual(JSON.parse(files.get('srs/config/decks.json').text).decks['vocabulary-practice'].filter,{paths:['vocab.csv']});
   assert.equal(files.has('srs/study.json'),false,'UI saves never recreate the legacy combined configuration');
@@ -560,21 +565,20 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.equal(performanceCounts().schedulingBuilds,countsBeforeSuspend.schedulingBuilds,'undoing a suspension updates the index in place');
   const openCards=async()=>{
     button('Cards').onclick();for(let i=0;i<100&&!root.querySelectorAll('input').some(e=>e.type==='search');i++)await tick();
-    for(const [label,value] of [['Card status','all'],['Card deck',''],['Review filter','all']]){const select=root.querySelectorAll('select').find(e=>e.attr['aria-label']===label);select.value=value;select.onchange();}
-    const search=root.querySelectorAll('input').find(e=>e.type==='search');search.value='';search.oninput();
+    search('');
   };
   await openCards();
-  const statusFilter=root.querySelectorAll('select').find(e=>e.attr['aria-label']==='Card status');statusFilter.value='suspended';statusFilter.onchange();
+  search('is:suspended');
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='0 matching cards'),'every suspension in this test was undone, whatever the event ids');
   // Tag edits stay incremental unless they move a card into or out of a deck.
   button('Decks').onclick();for(let i=0;i<100&&!button('New deck');i++)await tick();
   button('New deck').onclick();for(let i=0;i<100&&!button('Save deck');i++)await tick();
   const focusName=root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Deck name');focusName.value='Focus';focusName.oninput();
-  const focusTags=root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Deck required tags');focusTags.value='focus';focusTags.oninput();
+  const focusTags=root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Deck query');focusTags.value='tag:focus';focusTags.oninput();
   await button('Save deck').onclick();
   await openCards();
   const tagCard=async tags=>{
-    const search=root.querySelectorAll('input').find(e=>e.type==='search');search.value='card-1';search.oninput();
+    search('card-1');
     const rows=root.querySelectorAll('button').filter(b=>b.attr['aria-label']?.startsWith('Edit '));
     assert.equal(rows.length,1);await rows[0].onclick();
     for(let i=0;i<100&&!button('Save card settings');i++)await tick();
@@ -598,13 +602,15 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   const select=label=>root.querySelectorAll('select').find(e=>e.attr['aria-label']===label);
   const matching=()=>Number(root.querySelectorAll('div').find(e=>/^\d+ matching cards$/.test(e.textContent)).textContent.split(' ')[0]);
   const allCards=matching();
-  const noteFilter=root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Source note');
-  assert.ok(root.querySelectorAll('option').some(e=>e.value==='vocab.csv'),'notes that produce cards are suggested');
-  noteFilter.value='missing.md';noteFilter.oninput();
+  search('path:vo');
+  const suggestion=root.querySelectorAll('button').find(b=>b.attr.role==='option'&&b.querySelectorAll('span')[0]?.textContent==='vocab.csv');
+  assert.ok(suggestion,'notes that produce cards are suggested');
+  search('path:missing.md');
   assert.equal(matching(),0);
   const sessionButton=()=>root.querySelectorAll('button').find(b=>/^(Review these|Confirm: review) /.test(b.textContent));
   assert.equal(sessionButton().textContent,'Review these 0 cards');assert.equal(sessionButton().disabled,true);
-  noteFilter.value='vocab.csv';noteFilter.oninput();
+  search('path:vo');root.querySelectorAll('button').find(b=>b.attr.role==='option'&&b.querySelectorAll('span')[0]?.textContent==='vocab.csv').onclick();
+  assert.equal(query().value,'path:vocab.csv','choosing a suggestion completes the word');
   assert.equal(matching(),allCards,'every card in this test comes from vocab.csv');
   const sessionSize=()=>Number(sessionButton().textContent.match(/\d+/)[0]);
   const toggle=text=>root.querySelectorAll('label').find(l=>l.querySelectorAll('span').some(s=>s.textContent===text)).querySelectorAll('input')[0];
@@ -616,7 +622,7 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   const logBefore=reviewLog().length;
   sessionButton().onclick();
   for(let i=0;i<100&&!root.querySelectorAll('h2').some(e=>e.textContent.startsWith('On demand: '));i++)await tick();
-  assert.ok(root.querySelectorAll('h2').some(e=>e.textContent==='On demand: vocab.csv'));
+  assert.ok(root.querySelectorAll('h2').some(e=>e.textContent==='On demand: path:vocab.csv'));
   for(let i=0;i<100&&!button('Show answer')&&!button('Rating unavailable');i++)await tick();
   if(button('Show answer')){
     button('Show answer').onclick();
@@ -624,11 +630,29 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
     const event=reviewLog().at(-1);
     assert.equal(reviewLog().length,logBefore+1);assert.equal(event.kind,'answer');
     assert.ok(event.early===undefined||event.early===true);
-    assert.ok(root.querySelectorAll('h2').some(e=>e.textContent==='On demand: vocab.csv'),'the session continues after an answer');
+    assert.ok(root.querySelectorAll('h2').some(e=>e.textContent==='On demand: path:vocab.csv'),'the session continues after an answer');
   }
   button('End session').onclick();
   for(let i=0;i<100&&!button('New deck');i++)await tick();
   assert.ok(button('New deck'),'ending the session returns to the decks');
+  // Save as deck: only deck-legal queries, prefilled into a new deck.
+  await openCards();
+  search('path:vocab.csv is:due');
+  assert.equal(button('Save as deck').disabled,true);
+  assert.match(button('Save as deck').title,/is:due changes as you review/);
+  search('path:vocab.csv -tag:focus');
+  assert.equal(button('Save as deck').disabled,false);
+  button('Save as deck').onclick();
+  for(let i=0;i<100&&!button('Save deck');i++)await tick();
+  assert.equal(root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Deck query').value,'path:vocab.csv -tag:focus');
+  const savedName=root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Deck name');savedName.value='Unfocused';savedName.oninput();
+  await button('Save deck').onclick();
+  assert.deepEqual(JSON.parse(files.get('srs/config/decks.json').text).decks.unfocused.filter,{paths:['vocab.csv'],not:{tag_prefixes:['focus']}});
+  // Editing a deck shows its stored filter as a query and keeps it untouched unless the query changes.
+  for(let i=0;i<100&&!root.querySelectorAll('button').some(b=>b.attr['aria-label']==='Edit deck Unfocused');i++)await tick();
+  root.querySelectorAll('button').find(b=>b.attr['aria-label']==='Edit deck Unfocused').onclick({preventDefault(){}});
+  for(let i=0;i<100&&!button('Save deck');i++)await tick();
+  assert.equal(root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Deck query').value,'path:vocab.csv -tag:focus');
   cleanups.forEach(f=>f());
 });
 
@@ -1618,61 +1642,168 @@ test('adapter archives preserve exact pre-extraction configuration bytes and has
 });
 
 
-test('card browser filters match each field separately and pick tags hierarchically',()=>{
-  const fields={text:'x1 bio cell mitochondria powerhouse',front:'What is the mitochondria?',back:'The powerhouse of the cell',path:'wiki/bio/cell.md',id:'x1 local:n1',tags:['bio/cell','Exam::Final']};
-  const match=filter=>SRS.browserFilterMatches(fields,{text:'',front:'',back:'',path:'',id:'',tags:[],tagMode:'all',...filter});
-  assert.equal(match({}),true);
-  assert.equal(match({front:'MITOCHONDRIA what'}),true,'words match in any order, ignoring case');
-  assert.equal(match({front:'powerhouse'}),false,'question search ignores the answer');
-  assert.equal(match({back:'powerhouse'}),true);
-  assert.equal(match({path:'wiki/bio/'}),true);
-  assert.equal(match({id:'local:n1'}),true);
-  assert.equal(match({tags:[{tag:'bio'}]}),true,'parent tag picks child tags');
-  assert.equal(match({tags:[{tag:'#exam/final'}]}),true,':: and / nest the same way, ignoring case');
-  assert.equal(match({tags:[{tag:'bi'}]}),false,'tags match whole segments');
-  assert.equal(match({tags:[{tag:'bio'},{tag:'chem'}]}),false);
-  assert.equal(match({tags:[{tag:'bio'},{tag:'chem'}],tagMode:'any'}),true);
-  assert.equal(match({tags:[{tag:'exam',exclude:true}]}),false,'excluded tags remove cards');
-  assert.equal(match({tags:[{tag:'chem',exclude:true}],tagMode:'any'}),true);
-});
-
-test('card browser due, metric and picker filters select the intended cards',()=>{
-  const manifest={timing,scheduling:{collection:{}}},blank=SRS.blankBrowserFilters();
+test('card browser due days and row status follow the review state',()=>{
+  const manifest={timing,scheduling:{collection:{}}};
   const review={id:'r',queue:2,card_type:2,anki_due:day+3},fresh={id:'n',queue:0,card_type:0},learning={id:'l',queue:1,card_type:1,due_ms:now+86400000};
   assert.equal(SRS.cardDueDay(review,undefined,timing),day+3);
   assert.equal(SRS.cardDueDay(fresh,undefined,timing),null);
   assert.equal(SRS.cardDueDay(learning,undefined,timing),day+1);
   assert.equal(SRS.cardDueDay(review,{state:{queue:2,anki_due:day-1}},timing),day-1,'review state overrides the imported card');
-  const due=(d,filter)=>SRS.dueFilterMatches(d,{...blank,...filter},day,timing);
-  assert.equal(due(null,{due:'new'}),true);assert.equal(due(day,{due:'new'}),false);
-  assert.equal(due(day-1,{due:'overdue'}),true);assert.equal(due(day,{due:'overdue'}),false);
-  assert.equal(due(day+1,{due:'tomorrow'}),true);assert.equal(due(day+8,{due:'week'}),false);
   const date=SRS.dateOfStudyDay(day+3,timing);
   assert.equal(SRS.studyDayOfDate(date,timing),day+3);
-  assert.equal(due(day+3,{due:'range',dueFrom:date,dueTo:date}),true);
-  assert.equal(due(day+4,{due:'range',dueFrom:date,dueTo:''}),true);
-  assert.equal(due(day+2,{due:'range',dueFrom:date}),false);
-
-  const report={cards:new Map([['r',{again:4,duration:0}],['l',{again:1,duration:5}]]),weekCards:new Map([[2,new Set(['l'])]])};
-  const audit=new Map([['n',['leech']]]);
-  const metric=(card,m)=>SRS.metricMatches(card,m,report,audit);
-  assert.deepEqual([review,fresh,learning].filter(c=>metric(c,'difficult')).map(c=>c.id),['r']);
-  assert.deepEqual([review,fresh,learning].filter(c=>metric(c,'time')).map(c=>c.id),['l']);
-  assert.deepEqual([review,fresh,learning].filter(c=>metric(c,'attention:leech')).map(c=>c.id),['n']);
-  assert.deepEqual([review,fresh,learning].filter(c=>metric(c,'fail:1:3')).map(c=>c.id),['l']);
-  assert.deepEqual([review,fresh,learning].filter(c=>metric(c,'week:2')).map(c=>c.id),['l']);
-
-  const suspended={...review,id:'s',card_settings:{suspended:true}},broken={...review,id:'e',content_error:'bad'};
-  const pick=filter=>[review,suspended,broken].filter(c=>SRS.browserPickersMatch(c,undefined,{...blank,...filter})).map(c=>c.id);
-  assert.deepEqual(pick({status:'suspended'}),['s']);
-  assert.deepEqual(pick({status:'active'}),['r','e']);
-  assert.deepEqual(pick({status:'errors'}),['e']);
   assert.deepEqual(SRS.browserRowStatus(review,undefined,manifest,now),{kind:'waiting',suspended:false,day:day+3});
   assert.equal(SRS.browserRowStatus({...review,anki_due:day},undefined,manifest,now).kind,'review');
   assert.equal(SRS.browserRowStatus(fresh,undefined,manifest,now).kind,'new');
 });
 
-test('card browser sessions take due cards unless toggles add others, and name themselves from the filters',()=>{
+test('queries parse into deck filters with AND, OR, negation and exact terms',()=>{
+  const filter=text=>SRS.queryToFilter(SRS.parseQuery(text));
+  assert.equal(SRS.parseQuery('  '),null);
+  assert.deepEqual(filter(''),{groups:[]},'a blank deck query selects nothing of its own');
+  assert.deepEqual(filter('*'),{});
+  assert.deepEqual(filter('group:a template:t'),{groups:['a'],templates:['t']},'AND merges into one filter object');
+  assert.deepEqual(filter('rule:a OR group:b'),{groups:['a','b']},'OR of one field unions its list');
+  assert.deepEqual(filter('tag:oa/math tag:=proof tag:x'),{tag_prefixes:['oa/math','x'],tags:['proof']});
+  assert.deepEqual(filter('group:markdown-blocks (tag:oa/math OR tag:oa/cs) -tag:proof'),
+    {groups:['markdown-blocks'],any:[{tag_prefixes:['oa/math']},{tag_prefixes:['oa/cs']}],not:{tag_prefixes:['proof']}});
+  assert.deepEqual(filter('group:a group:b'),{all:[{groups:['a']},{groups:['b']}]},'two lists of one field stay separate under AND');
+  assert.deepEqual(filter('path:"wiki/My notes" id:x'),{paths:['wiki/My notes'],card_ids:['x']});
+  assert.deepEqual(filter('prop:year=2020 prop:title="2020" prop:done=true prop:none=null prop:url -prop:draft'),
+    {properties:{year:2020,title:'2020',done:true,none:null,url:{exists:true}},not:{properties:{draft:{exists:true}}}});
+  assert.deepEqual(filter('prop:"a=b"=c'),{properties:{'a=b':'c'}},'quoted names keep their = signs');
+  assert.deepEqual(filter('ledger:p ledger:=c'),{all:[{deck_ids:['p'],include_children:true},{deck_ids:['c']}]});
+  assert.deepEqual(filter('-*'),{groups:[]});
+  assert.deepEqual(SRS.queryToFilter(SRS.parseQuery('ledger:Parent'),{resolveLedger:v=>({Parent:'p'})[v]}),{deck_ids:['p'],include_children:true});
+  assert.deepEqual(filter('group:a OR -*'),{groups:['a']},'OR drops branches that match nothing');
+  assert.deepEqual(filter('-(group:a OR group:b) AND template:t'),{not:{groups:['a','b']},templates:['t']});
+  assert.deepEqual(filter('group:a group:b OR template:t'),{any:[{all:[{groups:['a']},{groups:['b']}]},{templates:['t']}]},'AND binds tighter than OR');
+  for(const [text,message] of [['tag:"x',/Unclosed quote \(column 5\)/],['(group:a',/Missing \)/],['group:a)',/Unexpected \)/],['OR group:a',/Expected a search term before OR/],
+    ['group:',/group: needs a value/],['colour:red',/Unknown field colour:/],['is:big',/Unknown is:big/],['due:soon',/due: takes days/],['again:-1',/again: takes a number/],
+    ['prop:x=',/prop:x= needs a value/],['attention:nope',/Unknown attention:nope/],['tag:=',/tag:= needs a value/]])
+    assert.throws(()=>SRS.queryToFilter(SRS.parseQuery(text)),message,text);
+  for(const [text,reason] of [['cell',/searches card text/],['front:x',/searches card text/],['deck:x',/another deck's filter/],['is:due',/changes as you review/],
+    ['group:a (due:<=7 OR tag:b)',/due:<=7 changes as you review/],['lapses:>3',/changes as you review/]]){
+    assert.match(SRS.queryDeckProblem(SRS.parseQuery(text)),reason,text);
+    assert.throws(()=>SRS.queryToFilter(SRS.parseQuery(text)),reason);
+  }
+  assert.equal(SRS.queryDeckProblem(SRS.parseQuery('group:a -tag:b prop:c')),null);
+  assert.equal(SRS.queryNeedsReport(SRS.parseQuery('group:a -is:due')),false);
+  assert.equal(SRS.queryNeedsReport(SRS.parseQuery('group:a OR again:>=3')),true);
+  assert.equal(SRS.queryDeckScope(SRS.parseQuery('deck:"A B" tag:x'),v=>({'A B':'ab'})[v]),'ab');
+  assert.equal(SRS.queryDeckScope(SRS.parseQuery('deck:a OR tag:x'),v=>v),'','a deck inside OR does not scope the query');
+});
+
+test('every stored deck filter prints as a query that parses back to the same cards',()=>{
+  // Synthetic filters shaped like real deck filters: excluded tag sets, OR of a group and a
+  // group+template pair. Never read config/decks.json, which is private.
+  const decks={
+    plain:{filter:{groups:['notes'],all:[{not:{any:[{tag_prefixes:['topic/a']},{tag_prefixes:['topic/b']}]}}],not:{tag_prefixes:['draft']}}},
+    focused:{filter:{groups:['notes'],any:[{tag_prefixes:['topic/a']},{tag_prefixes:['topic/b']}],not:{tag_prefixes:['draft']}}},
+    mixed:{filter:{any:[{groups:['words']},{groups:['sentences'],templates:['sentence-to-meaning']}]}},
+  };
+  const stored=Object.values(decks).map(deck=>deck.filter);
+  // Random filters over a small vocabulary, including empty lists, nesting and properties.
+  let seed=7;const rand=n=>{seed=(seed*1103515245+12345)%2147483648;return seed%n;};
+  const pick=values=>values[rand(values.length)];
+  const leaf=()=>{
+    const f={};
+    for(const [key,values] of [['paths',['a','a/b.md','c d']],['groups',['g1','g2']],['templates',['t1','t2']],['card_ids',['c1','c2']]])
+      if(!rand(4))f[key]=rand(8)?[...new Set([pick(values),pick(values)])]:[];
+    if(!rand(5))f.tags=[pick(['x','x/y','Z'])];
+    if(!rand(5))f.tag_prefixes=[pick(['x','x::y','q'])];
+    if(!rand(6)){f.deck_ids=[pick(['p','c'])];if(rand(2))f.include_children=true;}
+    if(!rand(5))f.properties={[pick(['year','title','odd name','a=b'])]:pick([2020,'2020','x y',true,null,{exists:true},{exists:false},'-1.5e3',''])};
+    return f;
+  };
+  const tree=depth=>{
+    const f=leaf();
+    if(depth&&!rand(3))f.all=[tree(depth-1),tree(depth-1)];
+    if(depth&&!rand(3))f.any=[tree(depth-1),tree(depth-1),...(rand(2)?[tree(depth-1)]:[])];
+    if(depth&&!rand(4))f.not=tree(depth-1);
+    return f;
+  };
+  const random=Array.from({length:400},()=>tree(3));
+  const manifest={scheduling:{decks:{p:{id:'p',name:'Parent',parent_id:null},c:{id:'c',name:'Parent::Child',parent_id:'p'}}}};
+  const cards=[];
+  for(let i=0;i<300;i++)cards.push({id:pick(['c1','c2','c3']),group:pick(['g1','g2','g3']),template_key:pick(['t1','t2']),deck_id:pick(['p','c']),
+    source:{path:pick(['a','a/b.md','c d/e.md','z.md'])},source_tags:[...new Set([pick(['x','x/y','x::y::z','Z','q']),pick(['','q/r','w'])])].filter(Boolean),
+    card_settings:rand(4)?{}:{tags:['q']},properties:rand(3)?{year:pick([2020,'2020']),title:pick(['x y','2020']),'odd name':pick([true,null,-1500]),'a=b':''}:{}});
+  const options={ledgerName:id=>manifest.scheduling.decks[id].name,resolveLedger:name=>Object.values(manifest.scheduling.decks).find(d=>d.name===name).id};
+  for(const filter of [...stored,...random]){
+    SRS.validateStudyFilter(filter);
+    const text=SRS.filterToQuery(filter,options),parsed=SRS.queryToFilter(SRS.parseQuery(text),options);
+    SRS.validateStudyFilter(parsed);
+    for(const card of cards)assert.equal(SRS.matchesStudyFilter(card,parsed,manifest),SRS.matchesStudyFilter(card,filter,manifest),`${JSON.stringify(filter)} → ${text}`);
+    assert.equal(SRS.filterToQuery(parsed,options),text,`printing is stable for ${text}`);
+  }
+  assert.equal(SRS.filterToQuery({groups:[]}),'');
+  assert.equal(SRS.filterToQuery({}),'*');
+  assert.equal(SRS.filterToQuery(decks.plain.filter),'group:notes -(tag:topic/a OR tag:topic/b) -tag:draft');
+  assert.equal(SRS.filterToQuery(decks.focused.filter),'group:notes (tag:topic/a OR tag:topic/b) -tag:draft');
+  assert.equal(SRS.filterToQuery(decks.mixed.filter),'group:words OR (group:sentences template:sentence-to-meaning)');
+  assert.throws(()=>SRS.filterToQuery({properties:{list:[1,2]}}),/list or object/);
+});
+
+test('browser queries match card state, review history and text',()=>{
+  const manifest={timing,scheduling:{collection:{},decks:{}}};
+  const review={id:'r',queue:2,card_type:2,anki_due:day+3,group:'g',frontText:'What is the mitochondria?',backText:'The powerhouse of the cell'};
+  const fresh={id:'n',queue:0,card_type:0,group:'g',frontText:'Cell wall',backText:'cellulose'};
+  const learning={id:'l',queue:1,card_type:1,due_ms:now+86400000,group:'h',content_error:'bad'};
+  const overdue={id:'o',queue:2,card_type:2,anki_due:day-2,group:'h',card_settings:{suspended:true}};
+  const cards=[review,fresh,learning,overdue];
+  const states=new Map([['r',{state:{lapses:5}}]]);
+  const report={cards:new Map([['r',{again:4,attempts:6,duration:180000}],['l',{again:1,attempts:1,duration:0}]]),weekCards:new Map([[2,new Set(['l'])]])};
+  const audit=new Map([['n',['leech']]]);
+  const env={manifest,timing,today:day,report,audit,studyCard:c=>c,value:c=>states.get(c.id),fields:c=>({text:[c.id,c.frontText,c.backText].join(' '),front:c.frontText,back:c.backText}),
+    resolveDeck:v=>{if(v!=='Mine')throw Error(`No study deck named ${v}`);return 'mine';},inDeck:(c,id)=>id==='mine'&&c.group==='g'};
+  const ids=text=>cards.filter(SRS.queryPredicate(SRS.parseQuery(text),env)).map(c=>c.id);
+  assert.deepEqual(ids(''),['r','n','l','o']);
+  assert.deepEqual(ids('cell'),['r','n'],'words search text, ignoring case');
+  assert.deepEqual(ids('front:cell'),['n'],'front: ignores the answer');
+  assert.deepEqual(ids('"the cell"'),['r'],'quoted words match as a phrase');
+  assert.deepEqual(ids('deck:Mine -is:new'),['r']);
+  assert.throws(()=>ids('deck:Other'),/No study deck named Other/);
+  assert.deepEqual(ids('is:new'),['n']);assert.deepEqual(ids('is:due'),['o']);assert.deepEqual(ids('is:overdue'),['o']);
+  assert.deepEqual(ids('is:suspended'),['o']);assert.deepEqual(ids('is:error'),['l']);
+  assert.deepEqual(ids('due:1'),['l'],'due: counts days from today');assert.deepEqual(ids('due:<=3'),['r','l','o']);assert.deepEqual(ids('due:>0'),['r','l']);
+  assert.deepEqual(ids(`due:>=${SRS.dateOfStudyDay(day+2,timing)}`),['r']);
+  assert.deepEqual(ids('lapses:>=4'),['r']);
+  assert.deepEqual(ids('again:>=3'),['r']);assert.deepEqual(ids('again:<3'),['l'],'history terms cover cards reviewed in the period');
+  assert.deepEqual(ids('attempts:>5'),['r']);assert.deepEqual(ids('time:>2'),['r']);assert.deepEqual(ids('time:>0'),['r']);
+  assert.deepEqual(ids('is:reviewed'),['r','l']);assert.deepEqual(ids('is:attention'),['n']);assert.deepEqual(ids('attention:LEECH'),['n']);
+  assert.deepEqual(ids('source:h'),['l']);assert.deepEqual(ids('week:2'),['l']);
+  assert.deepEqual(ids('group:g OR is:error'),['r','n','l']);
+  assert.deepEqual(ids('-group:g -is:suspended'),['l']);
+  assert.equal(SRS.metricQuery('difficult'),'again:>=3');
+  assert.equal(SRS.metricQuery('fail:5:Infinity'),'again:>=5');
+  assert.equal(SRS.metricQuery('fail:1:2'),'again:>=1 again:<=2');
+  assert.equal(SRS.metricQuery('source:My notes'),'source:"My notes"');
+  assert.equal(SRS.metricQuery('all'),'');
+  for(const metric of ['reviewed','attention','difficult','time','attention:leech','week:2','source:h','fail:1:2'])assert.doesNotThrow(()=>ids(SRS.metricQuery(metric)));
+});
+
+test('query suggestions complete fields and known values, and quick filters toggle terms',()=>{
+  const vocab={tag:[['bio/cell','3 cards'],['chem','1 card']],deck:['Parent::A','My deck'],group:['words']};
+  let s=SRS.querySuggestions('t',1,vocab);
+  assert.deepEqual(s.items.map(i=>i.insert),['tag:','template:','time:']);
+  assert.equal(s.items[0].detail,'deck-legal');assert.equal(s.items[2].detail,'browser only');
+  s=SRS.querySuggestions('group:a -tag:bi',15,vocab);
+  assert.equal(s.start,8);assert.deepEqual(s.items.map(i=>i.insert),['-tag:bio/cell']);assert.equal(s.items[0].detail,'3 cards');
+  s=SRS.querySuggestions('deck:my',7,vocab);assert.deepEqual(s.items.map(i=>i.insert),['deck:"My deck"'],'values with spaces are quoted');
+  s=SRS.querySuggestions('tag:=c',6,vocab);assert.deepEqual(s.items.map(i=>i.insert),['tag:=chem','tag:=bio/cell'],'prefix matches come before substring matches');
+  s=SRS.querySuggestions('is:su',5,vocab);assert.deepEqual(s.items.map(i=>i.insert),['is:suspended']);
+  s=SRS.querySuggestions('(tag:ch) x',7,vocab);assert.equal(s.start,1);assert.equal(s.end,7);
+  assert.equal(SRS.toggleQueryTerm('tag:a',"is:due"),'tag:a is:due');
+  assert.equal(SRS.toggleQueryTerm('tag:a is:due -x',"is:due"),'tag:a -x');
+  assert.equal(SRS.toggleQueryTerm('-is:due',"is:due"),'-is:due is:due','a negated term is a different term');
+  assert.equal(SRS.queryDeckRef({a:{name:'Same'},b:{name:'Same'},c:{name:'Only'}},'a'),'a','duplicate names fall back to IDs');
+  assert.equal(SRS.queryDeckRef({c:{name:'Only'}},'c'),'Only');
+  assert.equal(SRS.resolveQueryDeck({c:{name:'Only'}},'Only'),'c');
+  assert.throws(()=>SRS.resolveQueryDeck({a:{name:'Same'},b:{name:'Same'}},'Same'),/Several study decks/);
+  for(const [term] of SRS.QUERY_HELP)assert.ok(term.length);
+});
+
+test('card browser sessions take due cards unless toggles add others',()=>{
   const manifest={timing,scheduling:{collection:{}}};
   const dueCard={id:'d',queue:2,card_type:2,anki_due:day},later={id:'w',queue:2,card_type:2,anki_due:day+5},fresh={id:'n',queue:0,card_type:0};
   const pausedDue={id:'p',queue:2,card_type:2,anki_due:day-1,card_settings:{suspended:true}},retired={id:'x',queue:2,anki_due:day,retired:true};
@@ -1692,9 +1823,6 @@ test('card browser sessions take due cards unless toggles add others, and name t
   assert.deepEqual(order('due'),['c','a','b'],'new cards sort last');
   assert.deepEqual(order('again'),['b','c','a'],'largest first, ties by ID');
 
-  const filters={...SRS.blankBrowserFilters(),path:'Bio/Cells.md',text:' mitosis ',tags:[{tag:'bio',exclude:false},{tag:'old',exclude:true}]};
-  assert.equal(SRS.browserSessionLabel('Science',filters),'Science · Cells.md · #bio · not #old · “mitosis”');
-  assert.equal(SRS.browserSessionLabel(undefined,SRS.blankBrowserFilters()),'Card browser results');
   assert.deepEqual(SRS.sourceTagList('a, b  c'),['a','b','c']);
   assert.deepEqual(SRS.sourceTagList(undefined),[]);
   assert.deepEqual(SRS.browserCardTags(['#a','b'],{card_settings:{tags:['a','c']}}),['a','b','c']);

@@ -77,7 +77,7 @@
       const {snapshot,available}=await prepareRuntime();
       if(panel==="analytics")await loadAnalytics();
       if(panel==="analytics"){showAnalytics(available);return;}
-      if(panel){showConfiguration(panel);return;}
+      if(panel){showConfiguration(panel,available);return;}
       if(managing){await showCardManager(available);return;}
       if(!reviewing && manifest.scheduling) {
         const queue={tree:await measure("Deck screen",()=>schedulingIndex.tree(activeGroup))};
@@ -95,7 +95,7 @@
         context.createEl("button",{text:"End session"}).onclick=()=>{onDemand=null;reviewing=false;selectedDeck=null;guardedDraw();};
       }else{
       context.createEl("h2",{text:configuration.decks[selectedDeck]?.name||activeGroup||"All decks"});
-      context.createEl("button",{text:"Browse cards"}).onclick=()=>{managerDeck=selectedDeck||"";managerMetric="all";managerFilters=blankBrowserFilters();editedCardId=null;managing=true;guardedDraw();};
+      context.createEl("button",{text:"Browse cards"}).onclick=()=>{managerQuery=deckTerm(selectedDeck);editedCardId=null;managing=true;guardedDraw();};
       }
 
       // Session skips do not change states, event logs, or the displayed counts.

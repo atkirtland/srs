@@ -1,0 +1,87 @@
+# Card queries
+
+The card browser and the deck editor select cards with one search box. A query is a
+list of terms:
+
+```
+group:markdown-blocks (tag:oa/math OR tag:oa/cs) -tag:proof
+```
+
+- Terms separated by spaces must all match (AND). Writing `AND` is optional.
+- `OR` between terms matches either one. AND binds tighter than OR:
+  `a b OR c` means `(a b) OR c`.
+- `-` before a term or a parenthesized group excludes it: `-tag:proof`, `-(group:a OR group:b)`.
+- Parentheses group terms.
+- Quote values that contain spaces or parentheses: `path:"wiki/My notes"`. Inside
+  quotes, `\"` and `\\` escape.
+- `*` matches every card.
+- Field names ignore case. Values match exactly, except where the table says otherwise.
+
+## Deck-legal terms
+
+These terms read only a card's catalog metadata and its source note's tags and
+properties. They are the only terms a study deck can use, and the card browser
+evaluates them exactly as a deck would. So **Save as deck** keeps the cards you see.
+
+| Term | Selects | Stored in `decks.json` as |
+|---|---|---|
+| `path:wiki/bio` | Cards from this source file, or from any file under this folder | `paths` |
+| `group:chinese-vocab` (or `rule:`) | Cards from this source rule | `groups` |
+| `template:recognition` | Cards made by this template key | `templates` |
+| `tag:oa/math` | Cards with this tag or a child tag (`oa/math/…`; `::` and `/` nest the same way). Case-sensitive | `tag_prefixes` |
+| `tag:=proof` | Cards with exactly this tag. Case-sensitive | `tags` |
+| `prop:year=2020` | The source property equals this value. Unquoted numbers, `true`, `false` and `null` are those JSON values; quote to compare text (`prop:year="2020"`) | `properties` |
+| `prop:url` | The source property is present; `-prop:url` means absent | `properties` with `{"exists": true}` |
+| `id:<card id>` | This card | `card_ids` |
+| `ledger:<name>` | Cards in this native scheduling deck or its children; `ledger:=<name>` for that deck only. Name or ID | `deck_ids` (with `include_children`) |
+| `*` | Every card | `{}` |
+
+Tags come from the source note and from the card's own settings. Properties are the
+source note's frontmatter (or CSV row, or block metadata).
+
+## Browser-only terms
+
+These terms read card text or review state. Decks can't use them:
+
+- **Card text.** The catalog stores where text lives, not the text. Matching a deck on
+  it would mean rendering every note whenever membership is computed, and editing a
+  note's wording would silently move cards between decks.
+- **Review state.** A deck's membership would change as you study it: a "due today"
+  deck empties as you review, and an Again answer could move a card between decks
+  mid-session and change which daily limits it counts against.
+- **`deck:`.** It depends on another deck's filter, and a child deck's filter is not
+  limited to its parent, so it can't be saved as one.
+
+| Term | Selects | Why decks can't use it |
+|---|---|---|
+| `word`, `"two words"` | Card text, paths, tags, deck name or IDs contain this, ignoring case | Card text |
+| `front:word`, `back:word` | The question or the answer contains this, ignoring case | Card text |
+| `deck:<name>` | Cards in this study deck, including its children. Name or ID | Depends on another deck |
+| `is:due` | Due today or earlier | Review state |
+| `is:overdue` | Due before today | Review state |
+| `is:new` | Never studied | Review state |
+| `is:suspended` | Suspended | Review state |
+| `is:error` | Has a content error | Changes with content checks |
+| `due:1`, `due:<=7`, `due:>0` | Due day relative to today (`=`, `<`, `<=`, `>`, `>=`); new cards never match | Review state |
+| `due:>=2027-01-31` | Due on or after a date (same operators) | Review state |
+| `lapses:>=4` | Lifetime lapses | Review state |
+| `again:>=3` | Again answers in the analytics period | Review history |
+| `attempts:>5` | Attempts in the analytics period | Review history |
+| `time:>2` | Minutes spent in the analytics period | Review history |
+| `is:reviewed` | Reviewed in the analytics period | Review history |
+| `is:attention` | Flagged by review analytics | Review history |
+| `attention:leech` | Flagged for this reason: `forgotten`, `leech`, `stuck`, `underRecall`, `slow`, `oftenHard` | Review history |
+| `source:<name>` | Reviewed in the period, from this source (analytics chart) | Review history |
+| `week:0` | Reviewed in this week of the period, 0 being the past 7 days (analytics chart) | Review history |
+
+`again:`, `attempts:`, `time:`, `source:` and `week:` match only cards reviewed in the
+analytics period. So `again:<3` doesn't select cards you haven't reviewed.
+
+## In the deck editor
+
+The **Cards** box shows the deck's stored filter as a query and counts the cards it
+selects. Leaving the query unchanged keeps the stored JSON exactly as written. A blank
+query selects no cards of its own, so the deck shows only its children's cards; it is
+stored as `{"groups": []}`. Property values that are lists or objects can't be written
+as queries. Such a filter is shown read-only and kept; edit `config/decks.json` to
+change it.
