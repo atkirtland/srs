@@ -470,8 +470,12 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.equal(events[2].card_id,'card-1');assert.deepEqual(events[2].changes,{suspended:true,tags:['focused','hard']});
   assert.ok(!('state' in events[2]));assert.ok(!('import_id' in events[2]));
   const query=()=>root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Search cards');
-  const search=text=>{const input=query();input.value=text;input.oninput();};
-  search('is:suspended');
+  const search=text=>{const input=query();input.value=text;input.oninput();input.onkeydown({key:'Enter',preventDefault(){}});};
+  const before=root.querySelectorAll('div').find(e=>/matching cards$/.test(e.textContent)).textContent;
+  query().value='is:suspended';query().oninput();
+  assert.equal(root.querySelectorAll('div').find(e=>/matching cards$/.test(e.textContent)).textContent,before,'typing alone does not search');
+  assert.ok(root.querySelectorAll('p').some(e=>e.textContent==='Press Enter or Search to update the results.'));
+  button('Search').onclick();
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent==='1 matching cards'));
   search('is:suspended focused');
   assert.ok(button('Edited ready'),'card-specific tags are searchable');
@@ -611,6 +615,7 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.equal(sessionButton().textContent,'Review these 0 cards');assert.equal(sessionButton().disabled,true);
   search('path:vo');root.querySelectorAll('button').find(b=>b.attr.role==='option'&&b.querySelectorAll('span')[0]?.textContent==='vocab.csv').onclick();
   assert.equal(query().value,'path:vocab.csv','choosing a suggestion completes the word');
+  button('Search').onclick();
   assert.equal(matching(),allCards,'every card in this test comes from vocab.csv');
   const sessionSize=()=>Number(sessionButton().textContent.match(/\d+/)[0]);
   const toggle=text=>root.querySelectorAll('label').find(l=>l.querySelectorAll('span').some(s=>s.textContent===text)).querySelectorAll('input')[0];

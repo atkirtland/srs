@@ -5493,7 +5493,8 @@ function maintenanceFileChoices(rules,io){
       }
     }
     // A query box with suggestions for the word at the cursor. `vocab` is called lazily.
-    function queryInput(parent,{value,label,placeholder,vocab,onInput}){
+    // Enter calls `onSubmit` (Tab accepts a suggestion).
+    function queryInput(parent,{value,label,placeholder,vocab,onInput,onSubmit}){
       const box=parent.createDiv({cls:"srs-query-box"});
       const input=box.createEl("input",{type:"search",value,attr:{placeholder,"aria-label":label,spellcheck:"false",autocomplete:"off"}});
       const list=box.createDiv({cls:"srs-query-suggestions",attr:{role:"listbox","aria-label":`${label} suggestions`}});list.hidden=true;
@@ -5516,6 +5517,7 @@ function maintenanceFileChoices(rules,io){
       input.onkeydown=e=>{
         if(e.key==="Escape"&&!list.hidden){list.hidden=true;e.preventDefault();}
         else if(e.key==="Tab"&&!list.hidden&&current?.items.length){e.preventDefault();accept(current.items[0]);}
+        else if(e.key==="Enter"&&onSubmit){e.preventDefault?.();list.hidden=true;onSubmit(input.value);}
       };
       input.onblur=()=>{list.hidden=true;};
       return input;
@@ -5549,8 +5551,11 @@ function maintenanceFileChoices(rules,io){
           ledger:Object.keys(manifest.scheduling?.decks||{}).map(id=>queryDeckRef(manifest.scheduling.decks,id)).sort()};
       };
       const searchRow=filters.createDiv({cls:"srs-query-row"});
+      // Searching every card is slow, so typing only marks the search pending; Enter or Search runs it.
+      const runSearch=()=>{managerQuery=search.value;renderList();};
       const search=queryInput(searchRow,{value:managerQuery,label:"Search cards",placeholder:'Search: tag:bio -is:suspended due:<=7 "cell"',vocab,
-        onInput:value=>{managerQuery=value;renderList();}});
+        onInput:value=>showQueryStatus(value!==managerQuery),onSubmit:runSearch});
+      searchRow.createEl("button",{text:"Search",cls:"mod-cta"}).onclick=runSearch;
       const sort=searchRow.createEl("select",{attr:{"aria-label":"Sort cards"}});
       for(const [value,text] of [["again","Most Again answers"],["due","Due date (soonest first)"],["duration","Most time spent"],["attempts","Most attempts"],["lapses","Most lifetime lapses"],["name","Card name"]])sort.createEl("option",{value,text:`Sort: ${text}`});
       sort.value=managerSort;
@@ -5558,11 +5563,17 @@ function maintenanceFileChoices(rules,io){
       const quickButtons=[];
       for(const [term,text] of [["is:due","Due"],["is:new","New"],["is:suspended","Suspended"],["is:attention","Needs attention"],["is:error","Content errors"]]){
         const button=quick.createEl("button",{text,attr:{title:term,"aria-pressed":"false"}});quickButtons.push([term,button]);
-        button.onclick=()=>{managerQuery=search.value=toggleQueryTerm(search.value,term);renderList();};
+        button.onclick=()=>{search.value=toggleQueryTerm(search.value,term);runSearch();};
       }
       const saveDeck=quick.createEl("button",{text:"Save as deck"});
       const clear=quick.createEl("button",{text:"Clear search",cls:"srs-clear-filters"});
       const queryStatus=filters.createEl("p",{cls:"srs-query-status",attr:{role:"status"}});
+      // The last search's error stays visible until the box is edited; then it says the results are stale.
+      let queryError="";
+      const showQueryStatus=pending=>{
+        queryStatus.className=`srs-query-status ${!pending&&queryError?"srs-error":"srs-muted"}`;
+        queryStatus.textContent=pending?"Press Enter or Search to update the results.":queryError;
+      };
       queryHelp(filters,false);
       // Statistics load in the background so the editor opens at once (e.g. from Card settings).
       let report=analyticsCurrent(),audit=auditCards(available,report),reportError=null,editorStats=null;
@@ -5611,7 +5622,7 @@ function maintenanceFileChoices(rules,io){
         for(const [id,button] of rowButtons)button.setAttribute("aria-pressed",String(id===card.id));
         editedCardId=card.id;managerDirty=false;
         editorStats=showCardEditor(editor,card,{title:label(card),reviewable:reviewable(card),stats:()=>({report,audit}),
-          browseNote:path=>{managerQuery=search.value=`${managerQuery.replace(/(^|\s)-?path:("(?:[^"\\]|\\.)*"|\S+)/g,"$1").trim()} path:${queryValue(path)}`.trim();renderList();},
+          browseNote:path=>{search.value=`${search.value.replace(/(^|\s)-?path:("(?:[^"\\]|\\.)*"|\S+)/g,"$1").trim()} path:${queryValue(path)}`.trim();runSearch();},
           close:()=>{emptyEditor();editedCardId=null;managerDirty=false;for(const button of rowButtons.values())button.setAttribute("aria-pressed","false");}});
       }
       // The last query that parsed stays in force while the box holds a broken one.
@@ -5626,9 +5637,9 @@ function maintenanceFileChoices(rules,io){
           predicate=queryPredicate(parsed,{manifest,timing:manifest.timing,today,report,audit,studyCard,fields:card=>fieldsById.get(card.id),
             value:card=>states.get(card.id),inDeck:deckMatches,resolveDeck:value=>resolveQueryDeck(configuration.decks,value),...queryDeckOptions()});
           tree=parsed;
-        }catch(e){queryStatus.textContent=e.message;queryStatus.className="srs-query-status srs-error";return;}
+        }catch(e){queryError=e.message;showQueryStatus(false);return;}
         const problem=tree&&queryDeckProblem(tree);
-        queryStatus.className="srs-query-status srs-muted";queryStatus.textContent="";
+        queryError="";showQueryStatus(false);
         saveDeck.disabled=!tree||Boolean(problem);
         saveDeck.title=!tree?"Type a search to save it as a deck":problem?`Can't save as a deck: ${problem}`:"Create a study deck that selects these cards";
         for(const [term,button] of quickButtons)button.setAttribute("aria-pressed",String(new RegExp(`(^|\\s)${term}(?=\\s|$)`).test(managerQuery)));
@@ -5660,7 +5671,7 @@ function maintenanceFileChoices(rules,io){
         };page();
       }
       sort.onchange=()=>{managerSort=sort.value;renderList();};
-      saveDeck.onclick=()=>{if(saveDeck.disabled||!leaveEditor())return;pendingDeckQuery=managerQuery.trim();editingDeckId=null;managing=false;panel="deck";guardedDraw();};
+      saveDeck.onclick=()=>{if(search.value!==managerQuery)runSearch();if(saveDeck.disabled||!leaveEditor())return;pendingDeckQuery=managerQuery.trim();editingDeckId=null;managing=false;panel="deck";guardedDraw();};
       // Clearing keeps the sort.
       clear.onclick=()=>{managerQuery="";editedCardId=null;guardedDraw();};
       renderList();

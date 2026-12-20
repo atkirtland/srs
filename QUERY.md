@@ -1,6 +1,7 @@
 # Card queries
 
-The card browser and the deck editor select cards with one search box. A query is a
+The card browser and the deck editor select cards with one search box. In the card
+browser, press Enter or **Search** to run a query; Tab accepts a suggestion. A query is a
 list of terms:
 
 ```
