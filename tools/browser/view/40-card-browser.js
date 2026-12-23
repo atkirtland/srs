@@ -57,6 +57,9 @@
     }
     async function showCardManager(available) {
       homepage.createEl("h3",{text:"Cards"});frontmatterCache.clear();
+      // Draws run one at a time, so the screen can wait here for note text (see 16-search-text.js).
+      const loading=homepage.createEl("p",{text:"Loading note fields…",cls:"srs-muted",attr:{role:"status"}});
+      await noteTextSource.prepare(available);loading.hidden=true;
       // Sessions take only due cards unless these toggles add others.
       const sessionBar=homepage.createDiv({cls:"srs-on-demand"});
       const reviewMatches=sessionBar.createEl("button",{text:"Review these cards"});
@@ -118,12 +121,14 @@
       const list=browser.createDiv({cls:"srs-card-list"}), editor=browser.createDiv({cls:"srs-card-editor"});
       const emptyEditor=()=>{editor.empty();editor.createEl("p",{text:"Select a card to preview its question and answer, suspend it, or edit its tags.",cls:"srs-empty"});};
       emptyEditor();
-      const entries=available.map(card=>({card,fields:browserSearchFields(card,cardTags(card))}));
+      const entries=available.map(card=>({card,fields:browserSearchFields(card,cardTags(card),noteTextSource.text(card))}));
       const searchContent=homepage.createEl("button",{text:"Search card content"});
       const scope=managerScope();
       searchContent.onclick=()=>checkContent(managerScope(),true);
-      const unchecked=available.filter(c=>inScope(c,scope)&&!contentCache.has(c.id)).length;
-      if(unchecked)homepage.createEl("p",{text:`${unchecked} unchecked cards; content search and error results are incomplete until you check content.`,cls:"srs-muted"});
+      // Free words always search note fields where the note text source has them; other cards
+      // need their rendered text, which Search card content produces.
+      const unchecked=available.filter(c=>inScope(c,scope)&&!contentCache.has(c.id)&&!noteTextSource.covers(c)).length;
+      if(unchecked)homepage.createEl("p",{text:`${unchecked.toLocaleString()} cards are searched by their properties only. Search card content to search their full text; front:, back: and content errors always need it.`,cls:"srs-muted"});
       const rowButtons=new Map();
       const dueDay=card=>cardDueDay(card,states.get(card.id),manifest.timing);
       const label=cardTitle;

@@ -3370,10 +3370,27 @@ function sourceBlocks(text) {
 function browserCardTags(sourceTags,card){return [...new Set([...sourceTags,...(card.card_settings?.tags||[])].map(tag=>String(tag).replace(/^#/,"")))];}
 
 // The text a query searches: front:, back:, and free words (text, which covers more).
-function browserSearchFields(card,tags){
+// `noteText` is the note's own field values as search text (see noteSearchText), so free
+// words find a card before its template has been rendered.
+function browserSearchFields(card,tags,noteText=""){
   const paths=[card.source?.path,...(card.source?.candidates||[])].filter(Boolean).join(" ");
   return {front:card.frontText,back:card.backText,path:paths,id:[card.id,card.note_uid].join(" "),tags,
-    text:[card.id,card.note_uid,card.group,card.anki_notetype,card.template_key,paths,card.frontText,card.backText,card.content_error,...tags].join(" ")};
+    text:[card.id,card.note_uid,card.group,card.anki_notetype,card.template_key,paths,card.frontText,card.backText,card.content_error,noteText,...tags].join(" ")};
+}
+
+// A field value as plain text to search: tags dropped, entities decoded, cloze markup
+// ({{c1::answer::hint}}) reduced to its answer and hint.
+function searchableText(value){
+  const text=Array.isArray(value)?value.join(" "):value&&typeof value==="object"?Object.values(value).join(" "):String(value??"");
+  return text.replace(/\{\{c\d+::([\s\S]*?)(?:::([\s\S]*?))?\}\}/g,"$1 $2").replace(/<[^>]*>/g," ")
+    .replace(/&nbsp;/g," ").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,"&")
+    .replace(/\s+/g," ").trim();
+}
+// A note's field values (CSV columns or frontmatter properties) as one search string.
+// Identity columns are left out; tags are searched separately.
+function noteSearchText(values){
+  return Object.entries(values||{}).filter(([key])=>!["anki_note_id","srs_note_id","srs_uid","tags"].includes(key))
+    .map(([,value])=>searchableText(value)).filter(Boolean).join(" ");
 }
 
 // Study days and dates. Day 0 is timing.day_zero.
@@ -4729,7 +4746,7 @@ function maintenanceFileChoices(rules,io){
   if (globalThis.__SRS_TEST__) {
     globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, splitProfiles, joinProfiles, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserCardTags, browserSearchFields, cardDueDay, compareBrowserCards, browserRowStatus, planBrowserSession, tokenizeQuery, parseQuery, queryToFilter, filterToQuery, queryPredicate, queryDeckProblem, queryNeedsReport, queryDeckScope, metricQuery, toggleQueryTerm, querySuggestions, queryDeckRef, resolveQueryDeck, QUERY_HELP, cardSettingsChanges, cardStatsText, reviewHistoryLine, browserRowText, cardSnippet, cardTitle, answerIsEmpty, skippedByTemplate, templatesSkippedByFilter, State, RATING_LABELS, reviewCardName, catalogProjection, emptyQueueMessage, cardSettingsEvent, answerEvent, withoutLastLogEvent, changedPathEffects, cardDependsOnPath, noteBody, sourceNoteUid, sourceTagList, blockMetadata, templateFields, metadataFilters, contentScanSignature, isTodaysAnswer, activeCountKind, maintenanceSummary, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
       queueKind, reviewQueueV2, reviewIntervalLabel, nextStateV2, studyDay, studyDayStart, dayNumber, cardSuspended,
-      ReviewIndex, appendReview, validateEvent, saveSchedulerConfig, verifySchedulerConfig, parseCSV, indexRows, csvRowUid, csvField, csvLine, csvLayout, csvAddRow, csvReplaceRow, csvFormFields, csvMissingFields, csvDuplicateColumns, csvKeyText, csvDuplicates, csvRowSummary, configuredCards, initialState, prepareTaxonomy, US_STATES};
+      ReviewIndex, appendReview, validateEvent, saveSchedulerConfig, verifySchedulerConfig, parseCSV, indexRows, csvRowUid, searchableText, noteSearchText, csvField, csvLine, csvLayout, csvAddRow, csvReplaceRow, csvFormFields, csvMissingFields, csvDuplicateColumns, csvKeyText, csvDuplicates, csvRowSummary, configuredCards, initialState, prepareTaxonomy, US_STATES};
     return;
   }
   (async () => {
@@ -5075,7 +5092,11 @@ function maintenanceFileChoices(rules,io){
             dialog.createEl('button',{text:'Close'}).onclick=()=>finish(false);
           });if(!confirmed)return;}
           const result=await engine.apply(plan);notice.textContent=JSON.stringify(result);
-          sessionCache.invalidate();reviewFiles=null;cache.clear();contentCache.clear();metadataCache.clear();candidateSources.clear();taxonomy=null;presidents=null;runtimeDirty=true;catalogDirty=true;indexDirty=true;invalidateScanProgress();sourceGeneration++;resetQueues();
+          sessionCache.invalidate();reviewFiles=null;cache.clear();
+          // Syncing one file keeps other cards' rendered content, so content search still covers them.
+          if(sourcePath){for(const [id,card] of contentCache)if(cardDependsOnPath(card,sourcePath)){contentCache.delete(id);metadataCache.delete(id);}}
+          else{contentCache.clear();metadataCache.clear();}
+          candidateSources.clear();taxonomy=null;presidents=null;runtimeDirty=true;catalogDirty=true;indexDirty=true;invalidateScanProgress();sourceGeneration++;resetQueues();
           maintenanceResult=maintenanceSummary(result,{sourcePath,prune});
           maintenanceIssues=result.issues||[];maintenanceSkipped=skippedByTemplate(result.skipped);
         });
@@ -5358,6 +5379,48 @@ function maintenanceFileChoices(rules,io){
       };
     }
 
+    // Note text for plain-text search in Cards. Rendered card text (contentCache) is only
+    // there for cards reviewed, previewed or content-checked this session, so search also
+    // reads each note's own field values from a "note text" source.
+    //
+    // A source is {prepare(cards), text(card), covers(card)}:
+    //   prepare(cards): async; loads what text() needs for these cards. Called each time
+    //     Cards opens, so it must be cheap when nothing changed.
+    //   text(card): the note's search text, or "" when the source has none for it.
+    //   covers(card): whether text() holds all of the note's own text (false: search
+    //     needs rendered content to see it all, e.g. a Markdown note's body).
+    // To change how notes are searched (e.g. a cache kept across restarts), write another
+    // source with these three functions and assign it to noteTextSource.
+
+    // Raw fields: CSV rows (read through noteAt, so each file is read once and again only
+    // after it changes) and Markdown frontmatter (from Obsidian's metadata cache, no read).
+    // Note bodies and [!srs] blocks need the file text, so they aren't covered.
+    function rawFieldTextSource(){
+      const rows=new Map();
+      const sourcePath=(card,extension)=>card.source?.kind!=="block"&&card.source?.path?.toLowerCase().endsWith(extension)?card.source.path:null;
+      const csvPath=card=>sourcePath(card,".csv");
+      return {
+        async prepare(cards){
+          rows.clear();
+          for(const path of new Set(cards.map(csvPath).filter(Boolean))){
+            const file=api.vault.getAbstractFileByPath(path);if(!file)continue;
+            try{rows.set(path,(await noteAt(file)).rows);}catch{}
+          }
+        },
+        text(card){
+          const path=csvPath(card);
+          if(path)return noteSearchText(rows.get(path)?.get(card.note_uid));
+          const markdown=sourcePath(card,".md");
+          if(markdown){
+            const file=api.vault.getAbstractFileByPath(markdown);
+            return noteSearchText(file&&api.metadataCache.getFileCache(file)?.frontmatter);
+          }
+          return "";
+        },
+        covers(card){const path=csvPath(card);return Boolean(path&&rows.get(path)?.has(card.note_uid));}
+      };
+    }
+    const noteTextSource=rawFieldTextSource();
     // `suspended` lists cards that were suspended when chosen; only those may be
     // reviewed while suspended, so suspending a card mid-session still removes it.
     function startOnDemand(ids,label,suspended=[]){
@@ -5558,6 +5621,9 @@ function maintenanceFileChoices(rules,io){
     }
     async function showCardManager(available) {
       homepage.createEl("h3",{text:"Cards"});frontmatterCache.clear();
+      // Draws run one at a time, so the screen can wait here for note text (see 16-search-text.js).
+      const loading=homepage.createEl("p",{text:"Loading note fields…",cls:"srs-muted",attr:{role:"status"}});
+      await noteTextSource.prepare(available);loading.hidden=true;
       // Sessions take only due cards unless these toggles add others.
       const sessionBar=homepage.createDiv({cls:"srs-on-demand"});
       const reviewMatches=sessionBar.createEl("button",{text:"Review these cards"});
@@ -5619,12 +5685,14 @@ function maintenanceFileChoices(rules,io){
       const list=browser.createDiv({cls:"srs-card-list"}), editor=browser.createDiv({cls:"srs-card-editor"});
       const emptyEditor=()=>{editor.empty();editor.createEl("p",{text:"Select a card to preview its question and answer, suspend it, or edit its tags.",cls:"srs-empty"});};
       emptyEditor();
-      const entries=available.map(card=>({card,fields:browserSearchFields(card,cardTags(card))}));
+      const entries=available.map(card=>({card,fields:browserSearchFields(card,cardTags(card),noteTextSource.text(card))}));
       const searchContent=homepage.createEl("button",{text:"Search card content"});
       const scope=managerScope();
       searchContent.onclick=()=>checkContent(managerScope(),true);
-      const unchecked=available.filter(c=>inScope(c,scope)&&!contentCache.has(c.id)).length;
-      if(unchecked)homepage.createEl("p",{text:`${unchecked} unchecked cards; content search and error results are incomplete until you check content.`,cls:"srs-muted"});
+      // Free words always search note fields where the note text source has them; other cards
+      // need their rendered text, which Search card content produces.
+      const unchecked=available.filter(c=>inScope(c,scope)&&!contentCache.has(c.id)&&!noteTextSource.covers(c)).length;
+      if(unchecked)homepage.createEl("p",{text:`${unchecked.toLocaleString()} cards are searched by their properties only. Search card content to search their full text; front:, back: and content errors always need it.`,cls:"srs-muted"});
       const rowButtons=new Map();
       const dueDay=card=>cardDueDay(card,states.get(card.id),manifest.timing);
       const label=cardTitle;

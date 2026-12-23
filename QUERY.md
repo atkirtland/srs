@@ -54,7 +54,7 @@ These terms read card text or review state. Decks can't use them:
 
 | Term | Selects | Why decks can't use it |
 |---|---|---|
-| `word`, `"two words"` | Card text, paths, tags, deck name or IDs contain this, ignoring case | Card text |
+| `word`, `"two words"` | Card text, note fields, paths, tags, deck name or IDs contain this, ignoring case | Card text |
 | `front:word`, `back:word` | The question or the answer contains this, ignoring case | Card text |
 | `deck:<name>` | Cards in this study deck, including its children. Name or ID | Depends on another deck |
 | `is:due` | Due today or earlier | Review state |
@@ -73,6 +73,12 @@ These terms read card text or review state. Decks can't use them:
 | `attention:leech` | Flagged for this reason: `forgotten`, `leech`, `stuck`, `underRecall`, `slow`, `oftenHard` | Review history |
 | `source:<name>` | Reviewed in the period, from this source (analytics chart) | Review history |
 | `week:0` | Reviewed in this week of the period, 0 being the past 7 days (analytics chart) | Review history |
+
+Plain words always search each note's own fields: CSV columns and Markdown frontmatter,
+without HTML tags or cloze markup. Rendered card text, including Markdown note bodies
+and `[!srs]` blocks, is searched only for cards rendered this session (reviewed,
+previewed, or covered by **Search card content**). `front:` and `back:` always need
+rendered text. The Cards screen says how many cards are searched by properties only.
 
 `again:`, `attempts:`, `time:`, `source:` and `week:` match only cards reviewed in the
 analytics period. So `again:<3` doesn't select cards you haven't reviewed.

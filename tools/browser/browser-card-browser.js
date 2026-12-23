@@ -7,10 +7,27 @@
 function browserCardTags(sourceTags,card){return [...new Set([...sourceTags,...(card.card_settings?.tags||[])].map(tag=>String(tag).replace(/^#/,"")))];}
 
 // The text a query searches: front:, back:, and free words (text, which covers more).
-function browserSearchFields(card,tags){
+// `noteText` is the note's own field values as search text (see noteSearchText), so free
+// words find a card before its template has been rendered.
+function browserSearchFields(card,tags,noteText=""){
   const paths=[card.source?.path,...(card.source?.candidates||[])].filter(Boolean).join(" ");
   return {front:card.frontText,back:card.backText,path:paths,id:[card.id,card.note_uid].join(" "),tags,
-    text:[card.id,card.note_uid,card.group,card.anki_notetype,card.template_key,paths,card.frontText,card.backText,card.content_error,...tags].join(" ")};
+    text:[card.id,card.note_uid,card.group,card.anki_notetype,card.template_key,paths,card.frontText,card.backText,card.content_error,noteText,...tags].join(" ")};
+}
+
+// A field value as plain text to search: tags dropped, entities decoded, cloze markup
+// ({{c1::answer::hint}}) reduced to its answer and hint.
+function searchableText(value){
+  const text=Array.isArray(value)?value.join(" "):value&&typeof value==="object"?Object.values(value).join(" "):String(value??"");
+  return text.replace(/\{\{c\d+::([\s\S]*?)(?:::([\s\S]*?))?\}\}/g,"$1 $2").replace(/<[^>]*>/g," ")
+    .replace(/&nbsp;/g," ").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,"&")
+    .replace(/\s+/g," ").trim();
+}
+// A note's field values (CSV columns or frontmatter properties) as one search string.
+// Identity columns are left out; tags are searched separately.
+function noteSearchText(values){
+  return Object.entries(values||{}).filter(([key])=>!["anki_note_id","srs_note_id","srs_uid","tags"].includes(key))
+    .map(([,value])=>searchableText(value)).filter(Boolean).join(" ");
 }
 
 // Study days and dates. Day 0 is timing.day_zero.

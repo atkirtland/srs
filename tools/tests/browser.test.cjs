@@ -2155,3 +2155,13 @@ test('CSV note forms label columns by field, require required fields, and find d
   assert.equal(SRS.csvKeyText('Hello&nbsp; <i>World</i>'),'hello world');
   assert.equal(SRS.csvRowSummary({srs_note_id:'x',tags:'t',name_zh:'你好',definition:'<b>hi</b>',pronunciation:'nǐ hǎo',more:'z'}),'你好 · hi · nǐ hǎo');
 });
+test('plain search reads note fields as text, without markup or identity columns',()=>{
+  assert.equal(SRS.searchableText('<b>所向披靡</b>&nbsp;and {{c1::Paris::capital}} &amp; co'),'所向披靡 and Paris capital & co');
+  assert.equal(SRS.searchableText(['a','<i>b</i>']),'a b');
+  assert.equal(SRS.noteSearchText({srs_note_id:'b6dd',anki_note_id:'1',tags:'hsk',name_zh:'所向披靡',example:'大嬸的威力真是~',pronunciation:''}),'所向披靡 大嬸的威力真是~');
+  assert.equal(SRS.noteSearchText(null),'');
+  const card={id:'c1',note_uid:'local:b6dd',group:'chinese-vocab',source:{path:'data/chinese/vocab.csv'}};
+  const fields=SRS.browserSearchFields(card,['hsk'],'所向披靡');
+  assert.ok(fields.text.includes('所向披靡'),'free words find an unrendered card by its note fields');
+  assert.equal(fields.front,undefined,'front: still needs rendered text');
+});

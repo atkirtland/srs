@@ -54,7 +54,11 @@
             dialog.createEl('button',{text:'Close'}).onclick=()=>finish(false);
           });if(!confirmed)return;}
           const result=await engine.apply(plan);notice.textContent=JSON.stringify(result);
-          sessionCache.invalidate();reviewFiles=null;cache.clear();contentCache.clear();metadataCache.clear();candidateSources.clear();taxonomy=null;presidents=null;runtimeDirty=true;catalogDirty=true;indexDirty=true;invalidateScanProgress();sourceGeneration++;resetQueues();
+          sessionCache.invalidate();reviewFiles=null;cache.clear();
+          // Syncing one file keeps other cards' rendered content, so content search still covers them.
+          if(sourcePath){for(const [id,card] of contentCache)if(cardDependsOnPath(card,sourcePath)){contentCache.delete(id);metadataCache.delete(id);}}
+          else{contentCache.clear();metadataCache.clear();}
+          candidateSources.clear();taxonomy=null;presidents=null;runtimeDirty=true;catalogDirty=true;indexDirty=true;invalidateScanProgress();sourceGeneration++;resetQueues();
           maintenanceResult=maintenanceSummary(result,{sourcePath,prune});
           maintenanceIssues=result.issues||[];maintenanceSkipped=skippedByTemplate(result.skipped);
         });
