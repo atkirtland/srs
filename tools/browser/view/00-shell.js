@@ -18,6 +18,7 @@
     // newest log line, so they come off strictly in reverse order.
     const undoStack=[],UNDO_LIMIT=50;
     const undoReview=()=>undoStack[undoStack.length-1];
+    const addNoteButton=controls.createEl("button",{text:"Add note",attr:{title:"Add a note to a CSV source file"}});
     const manage = controls.createEl("button",{text:"Cards"});
     const analyticsButton=controls.createEl("button",{text:"Analytics"});
     const profilesButton=controls.createEl("button",{text:"Profiles"});

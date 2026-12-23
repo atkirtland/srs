@@ -122,8 +122,7 @@ class CardMaintenance {
       const rows=parseCSV(text);let changed=false;if(rows.some(row=>!maintenanceIdentity(row)))this.needsSeed.add(path);
       if(seed)for(const row of rows)if(!maintenanceIdentity(row)){row.srs_note_id=crypto.randomUUID();changed=true;}
       if(changed){const columns=[...Object.keys(rows[0])];if(!columns.includes('srs_note_id'))columns.push('srs_note_id');
-        const quote=v=>/[",\r\n]/.test(String(v??''))?'"'+String(v??'').replaceAll('"','""')+'"':String(v??'');
-        text=[columns,...rows.map(row=>columns.map(c=>row[c]??''))].map(row=>row.map(quote).join(',')).join('\r\n')+'\r\n';
+        text=[columns.map(csvField).join(','),...rows.map(row=>csvLine(columns,row))].join('\r\n')+'\r\n';
       }
       if(changed)await this.replaceSource(path,original,text);
       return this.finishSource(path,text,rows.map(metadata=>({path,filename,metadata,body:'',identity:maintenanceIdentity(metadata)})));

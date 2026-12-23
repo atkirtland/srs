@@ -2114,3 +2114,44 @@ test('card snippets reduce simple Markdown to its text',()=>{
   assert.equal(SRS.cardSnippet('[Louvre](https://louvre.fr) and [[wiki/art/caravaggio|Caravaggio]] and [[notes]]'),'Louvre and Caravaggio and notes');
   assert.equal(SRS.cardSnippet('a * b * c, snake_case_name, 2*3'),'a * b * c, snake_case_name, 2*3','arithmetic and identifiers stay');
 });
+test('CSV note edits change only their row and keep the file\'s quoting and line endings',()=>{
+  const text='\uFEFFanki_note_id,srs_note_id,word,definition\r\n1,,"pomme","an ""apple"", red"\r\n,0b1e7a3c-1111-4222-8333-444455556666,cat,"a pet\r\nthat purrs"\r\n';
+  const layout=SRS.csvLayout(text);
+  assert.deepEqual(layout.columns,['anki_note_id','srs_note_id','word','definition']);
+  assert.equal(layout.eol,'\r\n');assert.equal(layout.bom,'\uFEFF');
+  assert.deepEqual(layout.rows.map(r=>r.row.definition),['an "apple", red','a pet\r\nthat purrs']);
+  assert.equal(text.slice(layout.rows[0].start,layout.rows[0].end),'1,,"pomme","an ""apple"", red"','spans cover the raw row');
+  assert.deepEqual(layout.rows.map(r=>SRS.csvRowUid(r.row)),['anki:1','local:0b1e7a3c-1111-4222-8333-444455556666']);
+  const edited=SRS.csvReplaceRow(text,'local:0b1e7a3c-1111-4222-8333-444455556666',{definition:'a small, furry pet'});
+  assert.equal(edited,text.replace('"a pet\r\nthat purrs"','"a small, furry pet"'),'other rows keep their unneeded quotes');
+  assert.deepEqual(SRS.indexRows(SRS.parseCSV(edited)).get('anki:1'),SRS.indexRows(SRS.parseCSV(text)).get('anki:1'));
+  assert.throws(()=>SRS.csvReplaceRow(text,'anki:1',{anki_note_id:'2'}),/can't be edited/);
+  assert.throws(()=>SRS.csvReplaceRow(text,'anki:9',{word:'x'}),/no longer in this file/);
+  assert.throws(()=>SRS.csvReplaceRow(text,'anki:1',{nope:'x'}),/Unknown CSV column/);
+  const added=SRS.csvAddRow(text,{word:'dog',definition:'says "woof"',srs_note_id:'aaaaaaaa-1111-4222-8333-444455556666'});
+  assert.equal(added,text+',aaaaaaaa-1111-4222-8333-444455556666,dog,"says ""woof"""\r\n','new rows append with the file\'s line ending');
+  assert.equal(SRS.csvAddRow('word,definition\na,b',{word:'c',definition:'d',srs_note_id:'x'}).split('\n').length,4);
+});
+test('adding to a CSV without srs_note_id adds the column; blank lines and LF files survive',()=>{
+  const text='anki_note_id,word\n1,a\n\n2,b\n';
+  const layout=SRS.csvLayout(text);assert.equal(layout.eol,'\n');assert.equal(layout.rows.length,2);
+  assert.equal(SRS.csvReplaceRow(text,'anki:2',{word:'c'}),'anki_note_id,word\n1,a\n\n2,c\n');
+  assert.equal(SRS.csvAddRow(text,{word:'c',srs_note_id:'id'}),'anki_note_id,word,srs_note_id\n1,a,\n2,b,\n,c,id\n');
+  assert.throws(()=>SRS.csvAddRow(text,{other:'x'}),/Unknown CSV columns/);
+  assert.throws(()=>SRS.csvLayout('a,b\n1,"x\n'),/Unterminated/);
+});
+test('CSV note forms label columns by field, require required fields, and find duplicates',()=>{
+  const rule={fields:[{anki:'word',source:'name_zh',required:true},{anki:'definition',source:'definition',required:false},{anki:'Title',source:'$filename',required:true}]};
+  const fields=SRS.csvFormFields(['srs_note_id','name_zh','definition','tags'],rule);
+  assert.deepEqual(fields.map(f=>[f.label,f.required,f.identity]),[['srs_note_id',false,true],['name_zh (word)',true,false],['definition',false,false],['tags',false,false]]);
+  assert.deepEqual(SRS.csvMissingFields(fields,{name_zh:'  ',definition:''}),['name_zh (word)']);
+  assert.deepEqual(SRS.csvDuplicateColumns(rule),['name_zh'],'the first required column identifies the note');
+  assert.deepEqual(SRS.csvDuplicateColumns({...rule,duplicate_fields:['name_zh','definition']}),['name_zh','definition']);
+  const files=[{path:'a.csv',rows:new Map([['local:1',{name_zh:'<b>你好</b>',definition:'hi'}],['local:2',{name_zh:'谢谢',definition:'thanks'}]])},
+    {path:'b.csv',rows:new Map([['anki:3',{name_zh:' 你好 ',definition:'hello'}]])},{path:'c.csv',rows:new Map([['anki:4',{word:'你好'}]])}];
+  assert.deepEqual(SRS.csvDuplicates({name_zh:'你好'},['name_zh'],files).map(d=>`${d.path} ${d.uid}`),['a.csv local:1','b.csv anki:3'],'markup and spacing are ignored; files without the column are skipped');
+  assert.deepEqual(SRS.csvDuplicates({name_zh:'你好'},['name_zh'],files,{path:'a.csv',uid:'local:1'}).map(d=>d.uid),['anki:3'],'the edited row is not its own duplicate');
+  assert.deepEqual(SRS.csvDuplicates({name_zh:'  '},['name_zh'],files),[],'blank keys never match');
+  assert.equal(SRS.csvKeyText('Hello&nbsp; <i>World</i>'),'hello world');
+  assert.equal(SRS.csvRowSummary({srs_note_id:'x',tags:'t',name_zh:'你好',definition:'<b>hi</b>',pronunciation:'nǐ hǎo',more:'z'}),'你好 · hi · nǐ hǎo');
+});

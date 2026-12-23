@@ -65,6 +65,23 @@ use one search language; [QUERY.md](QUERY.md) lists its terms.
   or settings are protected.
 - **Reload reviewer:** reload existing data without discovering new cards.
 
+### CSV notes
+
+You don't need to edit CSV files by hand:
+
+- **Add note** (in the top bar, or beside a CSV file in **Sources**) opens a form
+  with a box per column. Columns that a required field reads are marked `*`.
+  Saving appends the row with a new `srs_note_id` and syncs that file, so the new
+  cards are in the catalog and decks at once (as new cards, under the usual
+  new-card limits). The form stays open for the next note. Choosing another file
+  clears the form; if you've typed anything, it asks first.
+- **Note fields** in the card editor edits a CSV card's row in place, then syncs the
+  file. Only that row changes; the rest of the file keeps its quoting and line endings.
+- Both forms warn about possible duplicates: rows in any configured CSV file with
+  the same text in the rule's key column (by default, the column its first required
+  field reads), ignoring case, spacing and HTML tags. Set `duplicate_fields` on a
+  source rule to choose other columns. The warning doesn't block saving.
+
 To enroll a Markdown note, add a blank `srs_note_id:` frontmatter field.
 CSV rows and `[!srs]` / `[!anki]` blocks enroll automatically under matching source
 rules. Refresh fills missing IDs. Keep IDs, source-rule keys, and template keys

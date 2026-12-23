@@ -73,10 +73,12 @@
       profilesButton.setAttribute("aria-pressed",String(panel==="profiles"));
       sourcesButton.setAttribute("aria-pressed",String(panel==="sources"));
       analyticsButton.setAttribute("aria-pressed",String(panel==="analytics"));
+      addNoteButton.setAttribute("aria-pressed",String(panel==="add"));
       manage.setAttribute("aria-pressed",String(managing));
       const {snapshot,available}=await prepareRuntime();
       if(panel==="analytics")await loadAnalytics();
       if(panel==="analytics"){showAnalytics(available);return;}
+      if(panel==="add"){await showAddNotePanel();return;}
       if(panel){showConfiguration(panel,available);return;}
       if(managing){await showCardManager(available);return;}
       if(!reviewing && manifest.scheduling) {

@@ -4038,6 +4038,119 @@ function skippedByTemplate(skipped=[]){
   for(const item of skipped){const key=`${item.group}/${item.template_key}`;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(item.path);}
   return [...groups].sort(([a],[b])=>a.localeCompare(b)).map(([template,paths])=>({template,paths:[...new Set(paths)].sort()}));
 }
+// Notes kept as CSV rows: where each row sits in its file, writing one row back, adding
+// one, and finding rows a new note may duplicate. Edits touch only the row they change,
+// so the rest of the file (quoting, line endings, row order) stays byte-for-byte the same.
+// The view (view/47-note-form.js) does the vault I/O around these.
+
+// Columns that hold a row's identity. Forms show them but never edit them.
+const CSV_IDENTITY_COLUMNS=["anki_note_id","srs_note_id","srs_uid"];
+
+// A row's note_uid, as indexRows computes it, or null for a row without an identity.
+function csvRowUid(row){
+  const nid=String(row.anki_note_id||"").trim();
+  if(nid)return `anki:${/^[0-9]+$/.test(nid)?BigInt(nid):nid}`;
+  const local=String(row.srs_note_id||row.srs_uid||"").trim().toLowerCase();
+  return local?`local:${local}`:null;
+}
+
+// One field or row as CSV text. Fields are quoted only when they must be.
+function csvField(value){const text=String(value??"");return /[",\r\n]/.test(text)?'"'+text.replaceAll('"','""')+'"':text;}
+function csvLine(columns,row){return columns.map(column=>csvField(row[column])).join(",");}
+
+// The file's header and rows, each row with its [start,end) span in `text` (line ending
+// excluded). Blank lines are skipped, as parseCSV skips them; malformed files throw.
+function csvLayout(text){
+  parseCSV(text);
+  const bom=text.startsWith("\uFEFF")?"\uFEFF":"",eol=/\r\n/.test(text)||!/\n/.test(text)?"\r\n":"\n";
+  const records=[];let start=bom.length,values=[],field="",quoted=false;
+  for(let i=start;i<=text.length;i++){
+    const ch=text[i];
+    if(quoted){if(ch==='"'){if(text[i+1]==='"'){field+='"';i++;}else quoted=false;}else field+=ch;continue;}
+    if(ch==='"')quoted=true;
+    else if(ch===",")values.push(field),field="";
+    else if(ch==="\n"||ch==="\r"||i===text.length){
+      values.push(field);field="";const end=i;
+      if(ch==="\r"&&text[i+1]==="\n")i++;
+      if(!(values.length===1&&values[0]===""))records.push({values,start,end});
+      values=[];start=i+1;
+    }
+    else field+=ch;
+  }
+  const columns=records.shift().values;
+  return {bom,eol,columns,rows:records.map(({values,start,end})=>({start,end,row:Object.fromEntries(columns.map((column,j)=>[column,values[j]]))}))};
+}
+
+// The file with `values` (column → text) added as a new last row. A file without an
+// srs_note_id column gains one, which rewrites every row once (as refresh would).
+function csvAddRow(text,values){
+  const layout=csvLayout(text);
+  const extra=Object.keys(values).filter(column=>!layout.columns.includes(column));
+  if(extra.some(column=>column!=="srs_note_id"))throw Error(`Unknown CSV columns: ${extra.join(", ")}`);
+  if(extra.length){
+    const columns=[...layout.columns,"srs_note_id"];
+    return layout.bom+[columns.map(csvField).join(","),...layout.rows.map(r=>csvLine(columns,r.row)),csvLine(columns,values)].join(layout.eol)+layout.eol;
+  }
+  const body=text.length>layout.bom.length&&!/[\r\n]$/.test(text)?text+layout.eol:text;
+  return body+csvLine(layout.columns,values)+layout.eol;
+}
+
+// The file with the row whose identity is `uid` changed to `values` (column → text;
+// columns left out keep their text). Identity columns can't change.
+function csvReplaceRow(text,uid,values){
+  const layout=csvLayout(text),matches=layout.rows.filter(r=>csvRowUid(r.row)===uid);
+  if(matches.length!==1)throw Error(matches.length?`Duplicate source identity ${uid}`:`Row ${uid} is no longer in this file`);
+  const [{row,start,end}]=matches;
+  for(const [column,value] of Object.entries(values)){
+    if(!layout.columns.includes(column))throw Error(`Unknown CSV column: ${column}`);
+    if(CSV_IDENTITY_COLUMNS.includes(column)&&String(value)!==String(row[column]??""))throw Error(`${column} can't be edited`);
+  }
+  return text.slice(0,start)+csvLine(layout.columns,{...row,...values})+text.slice(end);
+}
+
+// The form for a CSV source: one entry per column, labelled with the note fields it
+// feeds. A column is required when a required field reads it.
+function csvFormFields(columns,rule){
+  return columns.map(column=>{
+    const fields=(rule?.fields||[]).filter(field=>field.source===column);
+    const names=[...new Set(fields.map(field=>field.anki??field.name).filter(name=>name&&name!==column))];
+    return {column,label:names.length?`${column} (${names.join(", ")})`:column,
+      required:fields.some(field=>field.required),identity:CSV_IDENTITY_COLUMNS.includes(column)};
+  });
+}
+// The labels of required columns left blank.
+function csvMissingFields(fields,values){return fields.filter(f=>f.required&&!f.identity&&!String(values[f.column]??"").trim()).map(f=>f.label);}
+
+// The columns that identify a note for duplicate checks: the rule's `duplicate_fields`,
+// else the column its first required field reads (e.g. the word in a vocabulary list).
+function csvDuplicateColumns(rule){
+  if(Array.isArray(rule?.duplicate_fields)&&rule.duplicate_fields.length)return rule.duplicate_fields;
+  const fields=(rule?.fields||[]).filter(field=>typeof field.source==="string"&&!field.source.startsWith("$"));
+  const field=fields.find(f=>f.required)||fields[0];
+  return field?[field.source]:[];
+}
+// Text compared for duplicates: tags and entities dropped, spacing collapsed, case folded.
+function csvKeyText(value){
+  return String(value??"").replace(/<[^>]*>/g," ").replace(/&nbsp;/g," ").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,"&")
+    .normalize("NFC").replace(/\s+/g," ").trim().toLocaleLowerCase();
+}
+// Rows in `files` ([{path,rows}], rows as [uid,row] pairs) whose `columns` all match
+// `values`. Files without every column are skipped; `exclude` ({path,uid}) is the row
+// being edited. Returns [{path,uid,row}].
+function csvDuplicates(values,columns,files,exclude=null){
+  const key=columns.map(column=>csvKeyText(values[column]));
+  if(!columns.length||key.some(part=>!part))return [];
+  const found=[];
+  for(const {path,rows} of files)for(const [uid,row] of rows){
+    if(exclude&&exclude.path===path&&exclude.uid===uid)continue;
+    if(columns.every((column,i)=>Object.hasOwn(row,column)&&csvKeyText(row[column])===key[i]))found.push({path,uid,row});
+  }
+  return found;
+}
+// One line describing a row: its first few non-empty, non-identity columns.
+function csvRowSummary(row,max=3){
+  return Object.entries(row).filter(([column,value])=>!CSV_IDENTITY_COLUMNS.includes(column)&&column!=="tags"&&csvKeyText(value)).slice(0,max).map(([,value])=>cardSnippet(value,"",60)).join(" · ");
+}
 // In-memory scheduling index. Catalog scans belong to construction, not navigation.
 const INDEX_KINDS = ["new", "review", "intraday", "interday"];
 const indexZeros = () => ({new:0,review:0,intraday:0,interday:0,total:0,errors:0});
@@ -4367,8 +4480,7 @@ class CardMaintenance {
       const rows=parseCSV(text);let changed=false;if(rows.some(row=>!maintenanceIdentity(row)))this.needsSeed.add(path);
       if(seed)for(const row of rows)if(!maintenanceIdentity(row)){row.srs_note_id=crypto.randomUUID();changed=true;}
       if(changed){const columns=[...Object.keys(rows[0])];if(!columns.includes('srs_note_id'))columns.push('srs_note_id');
-        const quote=v=>/[",\r\n]/.test(String(v??''))?'"'+String(v??'').replaceAll('"','""')+'"':String(v??'');
-        text=[columns,...rows.map(row=>columns.map(c=>row[c]??''))].map(row=>row.map(quote).join(',')).join('\r\n')+'\r\n';
+        text=[columns.map(csvField).join(','),...rows.map(row=>csvLine(columns,row))].join('\r\n')+'\r\n';
       }
       if(changed)await this.replaceSource(path,original,text);
       return this.finishSource(path,text,rows.map(metadata=>({path,filename,metadata,body:'',identity:maintenanceIdentity(metadata)})));
@@ -4617,7 +4729,7 @@ function maintenanceFileChoices(rules,io){
   if (globalThis.__SRS_TEST__) {
     globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, splitProfiles, joinProfiles, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserCardTags, browserSearchFields, cardDueDay, compareBrowserCards, browserRowStatus, planBrowserSession, tokenizeQuery, parseQuery, queryToFilter, filterToQuery, queryPredicate, queryDeckProblem, queryNeedsReport, queryDeckScope, metricQuery, toggleQueryTerm, querySuggestions, queryDeckRef, resolveQueryDeck, QUERY_HELP, cardSettingsChanges, cardStatsText, reviewHistoryLine, browserRowText, cardSnippet, cardTitle, answerIsEmpty, skippedByTemplate, templatesSkippedByFilter, State, RATING_LABELS, reviewCardName, catalogProjection, emptyQueueMessage, cardSettingsEvent, answerEvent, withoutLastLogEvent, changedPathEffects, cardDependsOnPath, noteBody, sourceNoteUid, sourceTagList, blockMetadata, templateFields, metadataFilters, contentScanSignature, isTodaysAnswer, activeCountKind, maintenanceSummary, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
       queueKind, reviewQueueV2, reviewIntervalLabel, nextStateV2, studyDay, studyDayStart, dayNumber, cardSuspended,
-      ReviewIndex, appendReview, validateEvent, saveSchedulerConfig, verifySchedulerConfig, parseCSV, indexRows, configuredCards, initialState, prepareTaxonomy, US_STATES};
+      ReviewIndex, appendReview, validateEvent, saveSchedulerConfig, verifySchedulerConfig, parseCSV, indexRows, csvRowUid, csvField, csvLine, csvLayout, csvAddRow, csvReplaceRow, csvFormFields, csvMissingFields, csvDuplicateColumns, csvKeyText, csvDuplicates, csvRowSummary, configuredCards, initialState, prepareTaxonomy, US_STATES};
     return;
   }
   (async () => {
@@ -4640,6 +4752,7 @@ function maintenanceFileChoices(rules,io){
     // newest log line, so they come off strictly in reverse order.
     const undoStack=[],UNDO_LIMIT=50;
     const undoReview=()=>undoStack[undoStack.length-1];
+    const addNoteButton=controls.createEl("button",{text:"Add note",attr:{title:"Add a note to a CSV source file"}});
     const manage = controls.createEl("button",{text:"Cards"});
     const analyticsButton=controls.createEl("button",{text:"Analytics"});
     const profilesButton=controls.createEl("button",{text:"Profiles"});
@@ -5662,6 +5775,7 @@ function maintenanceFileChoices(rules,io){
       // Choosing one card is explicit, so it can be reviewed even if suspended or not due.
       if(reviewable)cardActions.createEl("button",{text:"Review now"}).onclick=()=>{if(leaveEditor())startOnDemand([card.id],title,[card.id]);};
       if(card.source?.path)cardActions.createEl("button",{text:"Browse cards from this note"}).onclick=()=>browseNote(card.source.path);
+      noteFieldsSection(editor,card);
       if(card.content_error)editor.createEl("p",{text:card.content_error,cls:"srs-errors"});
       const statsLine=editor.createEl("p"),attention=editor.createDiv({cls:"srs-attention"});
       const refreshStats=()=>{const {report,audit}=stats();
@@ -5696,6 +5810,144 @@ function maintenanceFileChoices(rules,io){
       buttons.createEl("button",{text:"Close settings"}).onclick=close;
       return refreshStats;
     }
+    // Adding and editing notes kept as CSV rows (the row logic is in browser-csv-notes.js).
+    // Saving writes the row, then syncs that one file so its cards appear or update at once.
+    // noteFormPath: the CSV file the Add note screen adds to (the last one used). It survives
+    // the redraw after each save, so several notes can be added in a row.
+    let noteFormPath=null,noteFormStatus="",noteFieldsOpen=false;
+    // Configured CSV source files: [{path,rules}].
+    function csvSourceFiles(){
+      const files=api.vault.getFiles().map(f=>({path:f.path,file:true,mtime:f.stat?.mtime,size:f.stat?.size}));
+      const byPath=new Map(files.map(f=>[f.path,f]));
+      return maintenanceFileChoices(configuration.source_rules,{files:()=>files,
+        stat:path=>byPath.get(path)||(api.vault.getAbstractFileByPath(path)?{path,file:false}:null)}).filter(f=>f.path.toLowerCase().endsWith(".csv"));
+    }
+    // Rows anywhere in the CSV sources that match `values` on `columns`.
+    async function csvDuplicateMatches(values,columns,paths,exclude){
+      const files=[];
+      for(const path of paths){
+        const file=api.vault.getAbstractFileByPath(path);if(!file)continue;
+        try{files.push({path,rows:(await noteAt(file)).rows});}catch{}
+      }
+      return csvDuplicates(values,columns,files,exclude);
+    }
+    // Writes the file through Obsidian (refusing to save over a concurrent change), then
+    // syncs it. Returns false, writing nothing, while another operation is running.
+    async function saveCsvNote(path,edit,status){
+      if(busy||checking||maintenanceActive)return false;
+      const file=api.vault.getAbstractFileByPath(path);if(!file)throw Error(`Missing vault source: ${path}`);
+      if(!api.vault.process)throw Error("This Obsidian version does not support safe source updates");
+      await api.vault.process(file,edit);dirty.add(path);
+      managerDirty=false;noteFormStatus=status;
+      await runMaintenance(false,path);
+      return true;
+    }
+    // The form for one CSV file: a box per column. With `uid` it edits that row; without,
+    // it adds a row. Discard (edit) or Clear (add) redraws it empty of changes.
+    // Returns {changed()}: whether any box differs from the row (for a new note: isn't blank),
+    // or null when the form couldn't open.
+    async function renderNoteForm(container,{path,ruleIds,uid=null}){
+      container.empty();
+      const file=api.vault.getAbstractFileByPath(path);
+      let layout;
+      try{if(!file)throw Error(`Missing vault source: ${path}`);layout=csvLayout(await api.vault.read(file));}
+      catch(e){container.createEl("p",{text:e.message,cls:"srs-errors"});return null;}
+      const original=uid?layout.rows.find(r=>csvRowUid(r.row)===uid)?.row:{};
+      if(!original){container.createEl("p",{text:`This note's row (${uid}) is no longer in ${path}. Refresh cards to update the catalog.`,cls:"srs-errors"});return null;}
+      const rule=configuration.source_rules[ruleIds[0]];
+      const fields=csvFormFields(layout.columns,rule).filter(f=>!f.identity);
+      const keyColumns=[...new Set(ruleIds.flatMap(id=>csvDuplicateColumns(configuration.source_rules[id])))].filter(c=>layout.columns.includes(c));
+      if(noteFormStatus){container.createEl("p",{text:noteFormStatus,cls:"srs-muted",attr:{role:"status"}});noteFormStatus="";}
+      const form=container.createDiv({cls:"srs-note-form"}),inputs=new Map();
+      for(const field of fields){
+        const label=form.createEl("label",{text:field.label+(field.required?" *":"")});
+        const input=label.createEl("textarea",{attr:{rows:"1","aria-label":field.label,spellcheck:"false"}});
+        input.value=original[field.column]??"";inputs.set(field.column,input);
+      }
+      const values=()=>Object.fromEntries([...inputs].map(([column,input])=>[column,input.value]));
+      const changed=()=>[...inputs].some(([column,input])=>input.value!==(original[column]??""));
+      const duplicates=container.createDiv({cls:"srs-attention",attr:{"aria-live":"polite"}});
+      const status=container.createEl("p",{cls:"srs-muted",attr:{role:"status"}});
+      const buttons=container.createDiv();
+      const save=buttons.createEl("button",{text:uid?"Save note":"Add note",cls:"mod-cta"});
+      buttons.createEl("button",{text:uid?"Discard note changes":"Clear fields"}).onclick=()=>{
+        managerDirty=false;renderNoteForm(container,{path,ruleIds,uid});};
+      // Duplicates are checked against every CSV source, so a word kept in another list shows too.
+      let sourcePaths=null,checkTimer=null,checkToken=0,confirmed=false;
+      const check=async()=>{
+        const token=++checkToken;
+        const found=await csvDuplicateMatches(values(),keyColumns,sourcePaths??=csvSourceFiles().map(f=>f.path),uid?{path,uid}:null);
+        if(token!==checkToken)return found;
+        duplicates.empty();
+        if(found.length){
+          duplicates.createEl("h5",{text:`Possible duplicate${found.length===1?"":"s"} (same ${keyColumns.join(", ")})`});
+          for(const match of found.slice(0,10))duplicates.createEl("p",{text:`${match.path} · ${csvRowSummary(match.row)}`});
+          if(found.length>10)duplicates.createEl("p",{text:`…and ${found.length-10} more`,cls:"srs-muted"});
+        }
+        return found;
+      };
+      for(const [column,input] of inputs)input.oninput=()=>{
+        // Erasing everything typed leaves nothing unsaved, so navigation is free again.
+        managerDirty=changed();confirmed=false;save.textContent=uid?"Save note":"Add note";status.textContent=managerDirty?"Unsaved changes":"";
+        if(keyColumns.includes(column)){clearTimeout(checkTimer);checkTimer=setTimeout(check,250);}
+      };
+      save.onclick=async()=>{
+        const current=values(),missing=csvMissingFields(fields,current);
+        if(missing.length){status.textContent=`Fill in: ${missing.join(", ")}`;return;}
+        if(uid&&fields.every(f=>current[f.column]===(original[f.column]??""))){managerDirty=false;status.textContent="No changes to save.";return;}
+        clearTimeout(checkTimer);const found=await check();
+        if(found.length&&!confirmed){confirmed=true;save.textContent=uid?"Save anyway":"Add anyway";
+          status.textContent="This note may already exist. Check the matches above, or save it anyway.";return;}
+        const name=csvRowSummary(current,1)||"note";
+        try{
+          const saved=uid?await saveCsvNote(path,text=>csvReplaceRow(text,uid,current),`Saved “${name}”.`)
+            :await saveCsvNote(path,text=>csvAddRow(text,{...current,srs_note_id:crypto.randomUUID()}),`Added “${name}” to ${path}.`);
+          if(!saved)status.textContent="Wait for the current operation to finish, then save again.";
+        }catch(e){status.textContent=e.message;}
+      };
+      if(!uid)inputs.values().next().value?.focus?.();
+      return {changed};
+    }
+    // The Add note screen (top bar): a picker of CSV files and the form for the chosen one.
+    async function showAddNotePanel(){
+      const editor=homepage.createDiv({cls:"srs-card-editor srs-add-note"});
+      editor.createEl("h2",{text:"Add note"});
+      const files=csvSourceFiles();
+      if(!files.length){editor.createEl("p",{text:"No CSV source files are configured in config/sources.json.",cls:"srs-muted"});return;}
+      if(!files.some(f=>f.path===noteFormPath))noteFormPath=files[0].path;
+      const picker=editor.createEl("label",{text:"File "}).createEl("select",{attr:{"aria-label":"CSV file to add the note to"}});
+      for(const file of files)picker.createEl("option",{value:file.path,text:`${file.path} (${file.rules.join(", ")})`});
+      picker.value=noteFormPath;
+      // Switching files clears the form: at once when it's blank, else after confirming.
+      const confirmSwitch=editor.createDiv({cls:"srs-attention",attr:{role:"alert"}});confirmSwitch.hidden=true;
+      const body=editor.createDiv();let form=null;
+      const render=async()=>{managerDirty=false;confirmSwitch.hidden=true;confirmSwitch.empty();
+        form=await renderNoteForm(body,{path:noteFormPath,ruleIds:files.find(f=>f.path===noteFormPath).rules});};
+      picker.onchange=()=>{
+        const target=picker.value;if(target===noteFormPath)return;
+        if(!form?.changed()){noteFormPath=target;render();return;}
+        picker.value=noteFormPath;confirmSwitch.empty();confirmSwitch.hidden=false;
+        confirmSwitch.createEl("p",{text:`Switch to ${target}? The fields you've filled in will be cleared.`});
+        confirmSwitch.createEl("button",{text:"Clear fields and switch",cls:"mod-warning"}).onclick=()=>{noteFormPath=target;picker.value=target;render();};
+        confirmSwitch.createEl("button",{text:"Keep editing"}).onclick=()=>{confirmSwitch.hidden=true;confirmSwitch.empty();};
+      };
+      await render();
+    }
+    // A CSV card's fields, editable in the card editor. Opening the section once keeps it
+    // open for the next card.
+    function noteFieldsSection(editor,card){
+      const path=card.source?.path;
+      if(!path?.toLowerCase().endsWith(".csv")||!configuration.source_rules[card.group])return;
+      const section=editor.createEl("details",{cls:"srs-note-fields"});section.createEl("summary",{text:"Note fields"});
+      let filled=false;const fill=()=>{if(filled)return;filled=true;renderNoteForm(section.createDiv(),{path,ruleIds:[card.group],uid:card.note_uid});};
+      section.open=noteFieldsOpen;if(section.open)fill();
+      section.ontoggle=()=>{noteFieldsOpen=section.open;if(section.open)fill();};
+    }
+    // Opens the Add note screen for `path` (from Sources).
+    function addNoteTo(path){
+      if(!leaveEditor())return;
+      noteFormPath=path;panel="add";managing=false;onDemand=null;guardedDraw();
+    }
     let sourceSearchQuery="";const expandedSources=new Set();
     function showConfiguration(section,available){
       if(section==="deck"){showDeckEditor(available);return;}
@@ -5725,6 +5977,7 @@ function maintenanceFileChoices(rules,io){
               const link=row.createEl("a",{text:file.path,href:`obsidian://open?vault=${encodeURIComponent(api.vault.getName())}&file=${encodeURIComponent(file.path)}`,attr:{target:"_blank",rel:"noopener"}});
               link.onclick=event=>{event.preventDefault();api.workspace.openLinkText(file.path,"","tab");};
               row.createEl("button",{text:"Sync",attr:{"aria-label":`Sync ${file.path}`}}).onclick=()=>runMaintenance(false,file.path);
+              if(file.path.toLowerCase().endsWith(".csv"))row.createEl("button",{text:"Add note",attr:{"aria-label":`Add a note to ${file.path}`}}).onclick=()=>addNoteTo(file.path);
             }
             offset+=30;
             if(offset<files.length){more=container.createEl("button",{text:`Show more (${files.length-offset} remaining)`});more.onclick=page;}
@@ -5951,10 +6204,12 @@ function maintenanceFileChoices(rules,io){
       profilesButton.setAttribute("aria-pressed",String(panel==="profiles"));
       sourcesButton.setAttribute("aria-pressed",String(panel==="sources"));
       analyticsButton.setAttribute("aria-pressed",String(panel==="analytics"));
+      addNoteButton.setAttribute("aria-pressed",String(panel==="add"));
       manage.setAttribute("aria-pressed",String(managing));
       const {snapshot,available}=await prepareRuntime();
       if(panel==="analytics")await loadAnalytics();
       if(panel==="analytics"){showAnalytics(available);return;}
+      if(panel==="add"){await showAddNotePanel();return;}
       if(panel){showConfiguration(panel,available);return;}
       if(managing){await showCardManager(available);return;}
       if(!reviewing && manifest.scheduling) {
@@ -6234,6 +6489,7 @@ function maintenanceFileChoices(rules,io){
     manage.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;onDemand=null;panel="";managing=true;managerDirty=false;guardedDraw();};
     refresh.onclick=()=>{if(managerDirty){notice.textContent="Save or discard changes before refreshing.";return;}reviewFiles=null;cache.clear();contentCache.clear();metadataCache.clear();candidateSources.clear();taxonomy=null;presidents=null;runtimeDirty=true;catalogDirty=true;indexDirty=true;invalidateScanProgress();sourceGeneration++;operation++;checking=false;resetQueues();guardedDraw();};
     rebuild.onclick=async()=>{if(busy)return;busy=true;try{await withStoreLock(identity,async()=>{sessionCache.invalidate();await index.clear();await catalogCache?.clear();const maintenanceCache=await MaintenanceCache.open(identity);try{await maintenanceCache.cache.clear();}finally{maintenanceCache.close();}});}catch(e){message(e);}finally{busy=false;await guardedDraw();}};
+    addNoteButton.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;onDemand=null;managing=false;panel="add";guardedDraw();};
     analyticsButton.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;onDemand=null;managing=false;panel="analytics";guardedDraw();};
     profilesButton.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;onDemand=null;managing=false;panel="profiles";guardedDraw();};
     sourcesButton.onclick=()=>{operation++;checking=false;if(!leaveEditor())return;onDemand=null;managing=false;panel="sources";guardedDraw();};

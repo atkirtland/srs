@@ -27,6 +27,7 @@
               const link=row.createEl("a",{text:file.path,href:`obsidian://open?vault=${encodeURIComponent(api.vault.getName())}&file=${encodeURIComponent(file.path)}`,attr:{target:"_blank",rel:"noopener"}});
               link.onclick=event=>{event.preventDefault();api.workspace.openLinkText(file.path,"","tab");};
               row.createEl("button",{text:"Sync",attr:{"aria-label":`Sync ${file.path}`}}).onclick=()=>runMaintenance(false,file.path);
+              if(file.path.toLowerCase().endsWith(".csv"))row.createEl("button",{text:"Add note",attr:{"aria-label":`Add a note to ${file.path}`}}).onclick=()=>addNoteTo(file.path);
             }
             offset+=30;
             if(offset<files.length){more=container.createEl("button",{text:`Show more (${files.length-offset} remaining)`});more.onclick=page;}

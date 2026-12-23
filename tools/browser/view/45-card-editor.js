@@ -26,6 +26,7 @@
       // Choosing one card is explicit, so it can be reviewed even if suspended or not due.
       if(reviewable)cardActions.createEl("button",{text:"Review now"}).onclick=()=>{if(leaveEditor())startOnDemand([card.id],title,[card.id]);};
       if(card.source?.path)cardActions.createEl("button",{text:"Browse cards from this note"}).onclick=()=>browseNote(card.source.path);
+      noteFieldsSection(editor,card);
       if(card.content_error)editor.createEl("p",{text:card.content_error,cls:"srs-errors"});
       const statsLine=editor.createEl("p"),attention=editor.createDiv({cls:"srs-attention"});
       const refreshStats=()=>{const {report,audit}=stats();
