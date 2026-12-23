@@ -354,6 +354,14 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   const beforeUnrelated=reads.length;
   listeners.get('modify')({path:'unrelated.md'});await tick();
   assert.equal(reads.length,beforeUnrelated,'unrelated edits cause no data reads');
+  const deckDetails=name=>root.querySelectorAll('details').find(e=>e.children[0]?.attr?.['aria-label']===name);
+  const hasCards=name=>deckDetails(name).children[0].querySelectorAll('span').some(s=>/^srs-(new|learning|review)\b/.test(s.className)&&Number(s.textContent)>0);
+  assert.equal(deckDetails('Parent').open,['Parent::A','Parent::B'].some(hasCards),'a deck opens by default while a subdeck has cards left today');
+  assert.ok(!deckDetails('Other').open,'decks without subdecks stay closed');
+  button('Expand all').onclick();
+  assert.ok(deckDetails('Parent').open,'expand all opens decks with subdecks');
+  button('Collapse all').onclick();
+  assert.ok(!root.querySelectorAll('details').some(e=>e.className==='srs-deck'&&e.open),'collapse all overrides the default');
   const deckSearch=root.querySelectorAll('input').find(e=>e.attr['aria-label']==='Find a deck');
   deckSearch.value='Parent::A';deckSearch.oninput();
   assert.ok(!root.querySelectorAll('summary').some(e=>e.attr['aria-label']==='Other'));

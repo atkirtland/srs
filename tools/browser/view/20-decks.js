@@ -47,12 +47,17 @@
           const own=n[`${kind}_limit`],above=inherited?.[kind];
           return [kind,own!=null&&(!above||own<=above.value)?{value:own,own:true}:above&&{value:above.value,own:false}];
         }));
+        // Counts are what studying the deck would show now, after daily limits, so a deck
+        // opens by default while one of its subdecks still has cards left today.
+        const due=n=>(n.new??n.fresh??0)+(n.learning||0)+(n.review||0)>0;
         const build=(nodes,container,inherited=null)=>{for(const n of nodes) {
           const limits=effective(n,inherited);
           if(query && !matches(n))continue;
           const details=container.createEl("details",{cls:"srs-deck"});
-          details.open=Boolean(query)||expandedDecks.has(n.id);
-          details.ontoggle=()=>{if(query)return;if(details.open)expandedDecks.add(n.id);else expandedDecks.delete(n.id);};
+          // Opening or closing a deck yourself overrides the default until reload.
+          let shown=n.children.length>0&&(Boolean(query)||(deckOpen.get(n.id)??n.children.some(due)));
+          details.open=shown;
+          details.ontoggle=()=>{if(query||details.open===shown)return;shown=details.open;deckOpen.set(n.id,shown);};
           const summary=details.createEl("summary",{attr:{"aria-label":n.name}});
           summary.createEl("span",{text:n.name.split("::").at(-1),cls:"srs-deck-name"});
           const badges=summary.createDiv({cls:"srs-deck-counts"});showCounts(badges,n,null,limits);
@@ -63,12 +68,12 @@
           };
           buttons.createEl("button",{text:"Edit",attr:{"aria-label":`Edit deck ${n.name}`}}).onclick=e=>{e.preventDefault();editingDeckId=n.id;panel="deck";guardedDraw();};
           const children=details.createDiv({cls:"srs-subdecks"});build(n.children,children,limits);
-          if(!n.children.length)details.open=false;
         }};build(queue.tree,list);
         if(!list.children.length)list.createEl("p",{text:"No decks match. Try another name.",cls:"srs-empty"});
       }
       search.oninput=()=>{deckQuery=search.value;render();};
-      expand.onclick=()=>{const add=nodes=>{for(const n of nodes){expandedDecks.add(n.id);add(n.children);}};add(queue.tree);render();};
-      collapse.onclick=()=>{expandedDecks.clear();deckQuery="";search.value="";render();};
+      const setAll=(open)=>{const set=nodes=>{for(const n of nodes){deckOpen.set(n.id,open);set(n.children);}};set(queue.tree);};
+      expand.onclick=()=>{setAll(true);render();};
+      collapse.onclick=()=>{setAll(false);deckQuery="";search.value="";render();};
       render();showErrors(available);
     }

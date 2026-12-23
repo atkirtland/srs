@@ -53,7 +53,7 @@
     function savePosition(){
       try{localStorage.setItem(positionKey,JSON.stringify({reviewing:reviewing&&!onDemand,deck:selectedDeck,group:activeGroup}));}catch{}
     }
-    let deckQuery="", expandedDecks=new Set(), editingDeckId=null;
+    let deckQuery="", deckOpen=new Map(), editingDeckId=null;
     // Card browser filters; the deck, review filter and sort are set separately by callers.
     let managing=false, managerQuery="", pendingDeckQuery=null, editedCardId=null, managerDirty=false;
     // An on-demand session reviews a fixed list of cards chosen in the card browser,
