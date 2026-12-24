@@ -151,28 +151,43 @@ without an identity receive `srs_note_id`; blocks without an ID receive
 `<!-- SRS-ID: <uuid> -->`. Legacy `srs_uid` identities remain readable, but that
 field alone does not enroll a structural note. Identities survive content changes,
 CSV reordering and file moves. After moving sources, update the source rule paths
-and run discovery again. Discovery preserves existing catalog entries and reviews;
-changing eligibility does not automatically delete previously generated cards.
+and sync again. Sync preserves existing catalog entries and reviews.
 
-Choose **Tools → Prune missing sources** to preview accidental additions whose
-source identities no longer exist. Inspect removable and protected records, then
-use **Remove these cards and notes** to apply the preview. Imported cards, reviewed cards, and cards with settings
-log entries are preserved. Review logs remain unchanged. All configured source
-locations must be available; cleanup refuses an incomplete mount. Source identity
-is checked across the configured locations, so a moved note with the same ID is
-preserved. Content errors alone do not make a card removable. A source ID that
-still exists keeps the card; cleanup does not infer unwanted enrollment from age.
+Sync works at three scopes: **Sync all** at the top of **Sources**, **Sync** on a
+source rule, and **Sync** on a file (also **Sync source file** in the card menu).
+Every scope reconciles the same way: it adds cards for newly eligible notes and
+templates, retires cards in scope that their notes no longer generate (a `when`
+filter now excludes the note, a template was disabled or removed, or the note was
+deleted), and restores retired cards that are generated again. Retiring sets
+`retired: true` on the card record and keeps its ID, schedule and history. The
+reviewer asks before a sync retires cards. A missing identity is looked up across
+all configured sources first, so a note that moved is not retired. If any source
+location in scope is unavailable, sync still adds and updates but skips
+retirement, so an incomplete mount cannot look like deleted notes. Cards whose
+source rule was removed from the configuration and unmapped imported cards are
+never retired.
+
+**Delete retired…** (at the top of **Sources**, or on a source rule) permanently
+removes retired cards from the catalog, and note records left without cards. It
+scans every configured source first and refuses an incomplete mount. The preview
+groups retired cards by whether their note still exists anywhere in the vault:
+cards whose notes were deleted are selected by default; cards whose notes still
+exist (every template filtered out) are opt-in, because a note that becomes
+eligible again then starts over as a new card. Cards with review history (imported
+Anki reviews or any review-log entry) are excluded unless selected. Review logs
+remain unchanged. Only retired cards are ever deleted; content errors alone never
+make a card removable.
 
 Each enabled template listed in a source rule generates a card. Optional
 `when` filters on templates select variants using source properties, e.g.
 `"when": {"properties": {"production": true}}`. Notes a `when` filter excludes are listed after
-Refresh cards ("Skipped by template filters"), and the card editor names the
+a sync ("Skipped by template filters"), and the card editor names the
 templates skipped for the selected note, so a missing property is never silent. Cloze templates generate the
 ordinals present in the mapped cloze field. Missing content stays visible as a
 card error, with rating disabled. So does a card whose answer renders nothing after
 the question (no text or media): fill in the note, or give the template a `when`
-filter if the card doesn't apply to notes like it. Missing source paths are reported while other sources continue to scan.
-Discovery does not delete existing cards when a source or rule disappears; suspend them explicitly when desired. Removing a
+filter if the card doesn't apply to notes like it and sync to retire the card. Missing source paths are reported while other sources continue to scan.
+Sync does not retire cards when a source path is unavailable or a rule disappears; suspend them explicitly when desired. Removing a
 source rule does not change an existing card's identity or history. Template
 keys and source-rule keys are identity-bearing names; keep them stable when
 editing presentation.
@@ -349,10 +364,11 @@ publication leaves the catalog unchanged, though source IDs already inserted
 remain. Once publication starts, the recovery journal finishes it on reopening.
 Run maintenance on one syncing device at a time.
 
-A single-file sync regenerates that file's cards and retires variants it no longer
+A file or rule sync regenerates that scope's cards and retires variants it no longer
 generates, preserving schedules and history. Restoring the source/template and
 syncing restores retired cards. Missing identities trigger a lookup across
-configured sources; moves between sources require a full refresh. Source-rule
+configured sources; moves between sources require Sync all. A card retired in a
+type-mapping dialog is not restored by the same sync. Source-rule
 changes prompt a batch template mapping. Mapped cards retain their IDs and history;
 unmapped templates can be retired, and new templates create new cards.
 

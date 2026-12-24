@@ -27,7 +27,7 @@
       if(!api.vault.process)throw Error("This Obsidian version does not support safe source updates");
       await api.vault.process(file,edit);dirty.add(path);
       managerDirty=false;noteFormStatus=status;
-      await runMaintenance(false,path);
+      await runMaintenance('sync',{sourcePath:path});
       return true;
     }
     // The form for one CSV file: a box per column. With `uid` it edits that row; without,
@@ -41,7 +41,7 @@
       try{if(!file)throw Error(`Missing vault source: ${path}`);layout=csvLayout(await api.vault.read(file));}
       catch(e){container.createEl("p",{text:e.message,cls:"srs-errors"});return null;}
       const original=uid?layout.rows.find(r=>csvRowUid(r.row)===uid)?.row:{};
-      if(!original){container.createEl("p",{text:`This note's row (${uid}) is no longer in ${path}. Refresh cards to update the catalog.`,cls:"srs-errors"});return null;}
+      if(!original){container.createEl("p",{text:`This note's row (${uid}) is no longer in ${path}. Sync this file to update the catalog.`,cls:"srs-errors"});return null;}
       const rule=configuration.source_rules[ruleIds[0]];
       const fields=csvFormFields(layout.columns,rule).filter(f=>!f.identity);
       const keyColumns=[...new Set(ruleIds.flatMap(id=>csvDuplicateColumns(configuration.source_rules[id])))].filter(c=>layout.columns.includes(c));

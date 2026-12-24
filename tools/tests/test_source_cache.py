@@ -7,7 +7,6 @@ from unittest.mock import patch
 import test_study as fixtures
 from srs_tools import layout
 from maintenance_reference import study
-from maintenance_reference.prune import prune
 from maintenance_reference.source_cache import source_cache
 
 
@@ -67,23 +66,6 @@ class IncrementalTests(unittest.TestCase):
         self.assertEqual(self.fixture.refresh()['added'], 1)
         b.rename(b.with_name('renamed.md'))
         self.assertEqual(self.fixture.refresh()['updated'], 1)
-
-    def test_prune_detects_deleted_files_without_reparsing_others(self):
-        a, b = self.markdown_sources()
-        self.fixture.refresh()
-        layout.upgrade(self.root)
-        def run():
-            return prune(self.root, self.data, self.root/'config')
-        self.assertEqual(run()['removable_cards'], 0)
-        with patch.object(study.sources, 'split_frontmatter', side_effect=AssertionError('reparsed unchanged source')):
-            self.assertEqual(run()['scan']['parsed_files'], 0)
-            b.unlink()
-            self.assertEqual(run()['removable_cards'], 1)
-            a.unlink()
-            self.assertEqual(run()['removable_cards'], 1)  # imported cards remain protected
-        (self.root/'notes').rmdir()
-        with self.assertRaisesRegex(ValueError, 'Source unavailable'):
-            run()
 
     def test_cache_contains_no_note_content_and_is_disposable(self):
         self.csv.write_text(self.csv.read_text().replace('first', 'SECRET_NOTE_CONTENT'))
@@ -147,43 +129,3 @@ class IncrementalTests(unittest.TestCase):
         with patch.object(study, 'load_cards', wraps=study.load_cards) as load:
             self.fixture.refresh()
             self.assertEqual(load.call_count, 1)
-
-    def test_prune_skips_logs_without_candidates_and_catalog_on_unchanged_run(self):
-        self.markdown_sources()
-        self.fixture.refresh()
-        layout.upgrade(self.root)
-        def run():
-            return prune(self.root, self.data, self.root/'config')
-        # An unrelated malformed log must not be parsed when nothing can be removed.
-        self.fixture.write_events([{'card_id':'unrelated'}])
-        log = self.data/'reviews/computer-2026-11.jsonl'
-        log.write_text('not json\n')
-        self.assertEqual(run()['removable_cards'], 0)
-        original = layout.read
-        def read(path):
-            if str(path).endswith('.json') and ('/cards/' in str(path) or '/notes/' in str(path)):
-                self.fail('loaded catalog on unchanged prune')
-            return original(path)
-        with patch.object(layout, 'read', side_effect=read):
-            self.assertEqual(run()['removable_cards'], 0)
-        # Once a candidate exists, logs must be validated before pruning.
-        (self.root/'notes/b.md').unlink()
-        with self.assertRaisesRegex(ValueError, 'invalid'):
-            run()
-
-    def test_prune_cached_log_references_detect_new_review_events(self):
-        self.markdown_sources()
-        self.fixture.refresh()
-        layout.upgrade(self.root)
-        _, cards = study.load_cards(self.data)
-        local = next(c for c in cards if c['note_uid'].startswith('local:'))
-        (self.root/'notes/b.md').unlink()
-        def run(apply=False):
-            return prune(self.root, self.data, self.root/'config', apply)
-        self.assertEqual(run()['removable_cards'], 1)
-        self.fixture.write_events([{'kind':'answer', 'card_id':local['id']}])
-        self.assertEqual(run()['removable_cards'], 0)
-        self.assertEqual(run(True)['removable_cards'], 0)
-        # Removing an entire log must invalidate the no-change checkpoint too.
-        (self.data/'reviews/computer-2026-11.jsonl').unlink()
-        self.assertEqual(run()['removable_cards'], 1)

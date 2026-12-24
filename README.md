@@ -57,12 +57,15 @@ templates, and `config/decks.json` for deck filters. **Sources** shows the curre
 rules; **New deck** and **Edit** change deck membership. Decks and the Cards screen
 use one search language; [QUERY.md](QUERY.md) lists its terms.
 
-- **Tools → Refresh cards:** discover new notes and update cards.
-- **Sync source file:** update one file from the card menu or **Sources**.
+- **Sources → Sync all / Sync** (per source rule or file, also in the card menu):
+  match cards to your notes and templates. Sync adds new cards, retires cards
+  that are no longer generated, and restores retired cards that are generated
+  again, keeping schedules and history. It asks before retiring.
+- **Sources → Delete retired…** (all, or per source rule): permanently delete
+  retired cards after a preview. Cards whose notes were deleted from the vault are
+  selected by default; notes still in the vault and cards with review history are
+  opt-in. Review logs are not changed.
 - **Tools → Check content:** find missing fields, sources, and template errors.
-- **Tools → Prune missing sources:** preview removal of unreviewed local cards
-  whose source identities no longer exist. Imported cards and cards with reviews
-  or settings are protected.
 - **Reload reviewer:** reload existing data without discovering new cards.
 
 ### CSV notes
@@ -84,8 +87,8 @@ You don't need to edit CSV files by hand:
 
 To enroll a Markdown note, add a blank `srs_note_id:` frontmatter field.
 CSV rows and `[!srs]` / `[!anki]` blocks enroll automatically under matching source
-rules. Refresh fills missing IDs. Keep IDs, source-rule keys, and template keys
-stable when editing. When moving a note between source rules, refresh and map its
+rules. Sync fills missing IDs. Keep IDs, source-rule keys, and template keys
+stable when editing. When moving a note between source rules, sync all and map its
 old templates to destination templates in the dialog to preserve card history.
 
 Run maintenance on one syncing device at a time. Choose a distinct **Device**

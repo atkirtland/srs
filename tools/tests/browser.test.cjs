@@ -1278,11 +1278,59 @@ test('maintenance seeds CSV IDs, opts structural notes in, and puts block marker
   g.put('blocks/a.md','> [!anki]- Question\n> #tag\n\n');g.io.metadata=async()=>({});await g.engine().plan();assert.match(g.files.get('blocks/a.md').text,/> #tag\n<!-- SRS-ID: [^\n]+ -->\n\n/);
 });
 
-test('maintenance prune protects imported and referenced cards and rejects incomplete roots',async()=>{
-  const f=maintenanceFixture();f.put('words.csv','anki_note_id,word\n,one\n,two\n');let e=f.engine();await e.apply(await e.plan());const cards=f.json('srs/data/cards/cards-00000.json');
-  f.put('srs/data/reviews/computer-2026-11.jsonl',JSON.stringify({kind:'card_settings',card_id:cards[0].id})+'\n');f.put('words.csv','anki_note_id,word\n');
-  e=f.engine();const plan=await e.plan(true);assert.equal(plan.result.removable_cards,1);assert.equal(plan.result.protected_cards.length,1);await e.apply(plan);assert.deepEqual(f.json('srs/data/cards/cards-00000.json').map(c=>c.id),[cards[0].id]);
-  f.files.delete('words.csv');await assert.rejects(f.engine().plan(true),/Source unavailable/);
+test('delete retired lists only retired cards, flags deleted notes and history, and rejects incomplete roots',async()=>{
+  const f=maintenanceFixture();f.put('words.csv','anki_note_id,word\n,one\n,two\n,three\n');let e=f.engine();await e.apply(await e.plan());const cards=f.json('srs/data/cards/cards-00000.json');
+  assert.equal((await f.engine().plan('delete')).result.candidates.length,0,'active cards are never candidates');
+  const csv=f.files.get('words.csv').text.split(/\r?\n/);
+  f.put('srs/data/reviews/computer-2026-11.jsonl',JSON.stringify({kind:'card_settings',card_id:cards[0].id})+'\n');
+  // Rows one and two are deleted; row three stays but stops generating (template filter).
+  f.put('words.csv',[csv[0],csv[3],''].join('\n'));
+  const config=f.json('srs/config/cards.json');config.groups.words.templates[0].when={properties:{word:'never'}};f.put('srs/config/cards.json',config);
+  e=f.engine();await e.apply(await e.plan());assert.ok(f.json('srs/data/cards/cards-00000.json').every(c=>c.retired));
+  e=f.engine();const plan=await e.plan('delete');const by=new Map(plan.result.candidates.map(c=>[c.card_id,c]));
+  assert.deepEqual([...by.values()].map(c=>[c.gone,c.history]),[[true,true],[true,false],[false,false]]);
+  await assert.rejects(e.apply(plan),/Choose which/);
+  await assert.rejects(Promise.resolve().then(()=>e.selectDeletion(plan,['not-listed'])),/Only listed/);
+  const chosen=e.selectDeletion(plan,[cards[1].id]);assert.equal(chosen.result.deleted_cards,1);assert.equal(chosen.result.deleted_notes,1);
+  await e.apply(chosen);assert.deepEqual(f.json('srs/data/cards/cards-00000.json').map(c=>c.id),[cards[0].id,cards[2].id]);
+  assert.equal(f.json('srs/data/notes/notes-00000.json').length,2);
+  f.files.delete('words.csv');await assert.rejects(f.engine().plan('delete'),/Source unavailable/);
+});
+
+test('sync all retires and restores across sources, keeping card identity and history',async()=>{
+  const f=maintenanceFixture();let e=f.engine();await e.apply(await e.plan());
+  const [card]=f.json('srs/data/cards/cards-00000.json');
+  const config=f.json('srs/config/cards.json');config.groups.words.templates[0].when={properties:{word:'one'}};f.put('srs/config/cards.json',config);
+  f.put('words.csv','anki_note_id,word\n1,other\n');
+  e=f.engine();let plan=await e.plan();assert.equal(plan.result.retired,1);assert.deepEqual(plan.result.retired_cards.map(c=>c.card_id),[card.id]);await e.apply(plan);
+  assert.equal(f.json('srs/data/cards/cards-00000.json')[0].retired,true);
+  f.put('words.csv','anki_note_id,word\n1,one\n');
+  e=f.engine();plan=await e.plan();assert.equal(plan.result.restored,1);assert.equal(plan.result.added,0,'a returning note restores its card instead of adding one');await e.apply(plan);
+  const cards=f.json('srs/data/cards/cards-00000.json');assert.equal(cards.length,1);assert.equal(cards[0].retired,undefined);assert.deepEqual(cards[0].baseline,card.baseline);
+});
+
+test('sync all skips retirement while a source is unavailable but still adds',async()=>{
+  const f=maintenanceFixture(),sources=f.json('srs/config/sources.json');
+  sources.rules.words.sources.push('other.csv');f.put('srs/config/sources.json',sources);f.put('other.csv','anki_note_id,word\n2,two\n');
+  let e=f.engine();await e.apply(await e.plan());
+  f.files.delete('other.csv');f.put('words.csv','anki_note_id,word\n3,three\n');
+  e=f.engine();const plan=await e.plan();
+  assert.equal(plan.result.added,1);assert.equal(plan.result.retired,0);assert.deepEqual(plan.result.retirement_skipped,['other.csv']);
+  assert.match(SRS.maintenanceSummary(plan.result,{}),/Retirement skipped: source unavailable \(other\.csv\)/);
+});
+
+test('rule sync retires cards from a deleted file and leaves other rules alone',async()=>{
+  const f=maintenanceFixture(),sources=f.json('srs/config/sources.json');
+  sources.rules.words.sources=['notes'];sources.rules.other={...f.rule,sources:['other.csv']};f.put('srs/config/sources.json',sources);
+  const cfg=f.json('srs/config/cards.json');cfg.rules.other={profile:'p',templates:['read']};cfg.groups.other={templates:[f.template]};f.put('srs/config/cards.json',cfg);
+  f.put('notes/a.md','---\n{"anki_note_id":1,"word":"a"}\n---\n');f.put('notes/b.md','---\n{"anki_note_id":2,"word":"b"}\n---\n');f.put('other.csv','anki_note_id,word\n3,three\n');
+  let e=f.engine();await e.apply(await e.plan());
+  f.files.delete('notes/b.md');f.put('other.csv','anki_note_id,word\n');
+  e=f.engine({rule:'words'});const plan=await e.plan();assert.equal(plan.result.retired,1);await e.apply(plan);
+  const cards=f.json('srs/data/cards/cards-00000.json'),notes=f.json('srs/data/notes/notes-00000.json');
+  const uid=card=>notes.find(n=>n.id===card.note_id).uid;
+  assert.deepEqual(cards.filter(c=>c.retired).map(uid),['anki:2']);
+  await assert.rejects(f.engine({rule:'missing'}).plan(),/Unknown source rule/);
 });
 
 test('maintenance rejects stale apply and duplicate identities without catalog writes',async()=>{
@@ -1323,11 +1371,11 @@ test('structural seeding changes only the blank opt-in and retains an existing A
   f.put('anki.md','---\nanki_note_id: 3\nsrs_note_id:\nword: three\n---\n');const original=f.files.get('anki.md').text;const existing=await e.source('anki.md',f.rule,true);assert.equal(existing[0].identity,'anki:3');assert.equal(f.files.get('anki.md').text,original);
 });
 
-test('mapping cancellation and retirement retain history; imported identities are never pruned',async()=>{
+test('mapping cancellation and retirement retain history; retired cards are listed for deletion',async()=>{
   const f=maintenanceFixture();let e=f.engine();await e.apply(await e.plan());const before=f.files.get('srs/data/cards/cards-00000.json').text;
   const sources=f.json('srs/config/sources.json');sources.rules.other={...f.rule,sources:['other.csv']};f.put('srs/config/sources.json',sources);const cfg=f.json('srs/config/cards.json');cfg.rules.other={profile:'p',templates:['read']};cfg.groups.other={templates:[f.template]};f.put('srs/config/cards.json',cfg);f.put('other.csv',f.files.get('words.csv').text);f.put('words.csv','anki_note_id,word\n');
   await assert.rejects(f.engine({chooseMapping:()=>null}).plan(),/cancelled/);assert.equal(f.files.get('srs/data/cards/cards-00000.json').text,before);
-  e=f.engine({chooseMapping:()=>({read:null})});await e.apply(await e.plan());const cards=f.json('srs/data/cards/cards-00000.json');assert.equal(cards.length,2);assert.equal(cards[0].retired,true);f.put('other.csv','anki_note_id,word\n');const pruned=await f.engine().plan(true);assert.equal(pruned.result.removable_cards,0);
+  e=f.engine({chooseMapping:()=>({read:null})});await e.apply(await e.plan());const cards=f.json('srs/data/cards/cards-00000.json');assert.equal(cards.length,2);assert.equal(cards[0].retired,true);f.put('other.csv','anki_note_id,word\n');const retired=await f.engine().plan('delete');assert.deepEqual(retired.result.candidates.map(c=>[c.card_id,c.gone]),[[cards[0].id,true]]);
 });
 
 test('maintenance parses real YAML without require or Obsidian module access',async()=>{
@@ -1358,42 +1406,42 @@ Body
   const result=await f.engine().source('note.md',f.rule,true);assert.equal(result.length,1);assert.match(result[0].identity,/^local:/);
 });
 
-test('refresh and prune share source parsing in either order without persisting note content',async()=>{
+test('sync and delete retired share source parsing in either order without persisting note content',async()=>{
   for(const firstPrune of [false,true]){
     const f=maintenanceFixture();f.io.metadata=async(path,text)=>SRS.maintenanceMetadata(path,text);
     f.put('srs/config/sources.json',{format_version:1,rules:{words:{...f.rule,sources:['notes']}}});
     f.put('notes/a.md','---\nanki_note_id: 1\nword: private-source-content\n---\nPrivate body\n');
     let parses=0;const metadata=f.io.metadata;f.io.metadata=async(...args)=>{parses++;return metadata(...args);};
-    const first=f.engine(),plan=await first.plan(firstPrune);await first.apply(plan);
+    const first=f.engine();let plan=await first.plan(firstPrune?'delete':'sync');if(firstPrune)plan=first.selectDeletion(plan,[]);await first.apply(plan);
     assert.equal(parses,1);f.reads.length=0;
-    const second=await f.engine().plan(!firstPrune);
+    const second=await f.engine().plan(firstPrune?'sync':'delete');
     assert.equal(parses,1);assert.equal(second.result.scan.parsed_files,0);assert.equal(second.result.scan.reused_files,1);
     assert.ok(!f.reads.includes('notes/a.md'),'other operation does not reread source');
     const saved=JSON.stringify([...f.cache.rows]);assert.ok(!saved.includes('private-source-content'));assert.ok(!saved.includes('Private body'));
   }
 });
 
-test('prune-first sharing still lets refresh seed missing CSV, structural, and block IDs',async()=>{
+test('delete-first sharing still lets sync seed missing CSV, structural, and block IDs',async()=>{
   for(const kind of ['csv','markdown','block']){
     const f=maintenanceFixture();f.io.metadata=async(path,text)=>SRS.maintenanceMetadata(path,text);
     const rule=kind==='csv'?f.rule:{...f.rule,sources:['notes'],...(kind==='block'?{kind:'block',fields:[{name:'Front',source:'$front',transform:'text'}]}:{})};
     f.put('srs/config/sources.json',{format_version:1,rules:{words:rule}});
     const path=kind==='csv'?'words.csv':'notes/a.md';
     const original=kind==='csv'?'word\nnew\n':kind==='markdown'?'---\nsrs_note_id:\nword: new\n---\n':'> [!anki]- new\n> #tag\n\n';f.put(path,original);
-    await f.engine().plan(true);assert.equal(f.files.get(path).text,original,'prune does not seed IDs');
+    await f.engine().plan('delete');assert.equal(f.files.get(path).text,original,'delete retired does not seed IDs');
     const refresh=f.engine(),plan=await refresh.plan();assert.equal(plan.result.added,1);assert.equal(plan.result.scan.parsed_files,1);assert.notEqual(f.files.get(path).text,original);
-    await refresh.apply(plan);f.reads.length=0;const prune=await f.engine().plan(true);assert.equal(prune.result.scan.parsed_files,0);assert.ok(!f.reads.includes(path));
+    await refresh.apply(plan);f.reads.length=0;const prune=await f.engine().plan('delete');assert.equal(prune.result.scan.parsed_files,0);assert.ok(!f.reads.includes(path));
   }
 });
 
 test('shared identity cache survives generation changes and touched-identical files',async()=>{
   const f=maintenanceFixture();let e=f.engine();await e.apply(await e.plan());
   const config=f.json('srs/config/cards.json');config.groups.words.templates[0].front='Updated {{Front}}';f.put('srs/config/cards.json',config);
-  f.reads.length=0;let plan=await f.engine().plan(true);assert.equal(plan.result.scan.parsed_files,0);assert.ok(!f.reads.includes('words.csv'));
+  f.reads.length=0;let plan=await f.engine().plan('delete');assert.equal(plan.result.scan.parsed_files,0);assert.ok(!f.reads.includes('words.csv'));
   plan=await f.engine().plan();assert.equal(plan.result.scan.parsed_files,1,'changed generation inputs need reevaluation');
-  f.put('words.csv',f.files.get('words.csv').text);plan=await f.engine().plan(true);assert.equal(plan.result.scan.parsed_files,0);assert.equal(plan.result.scan.hashed_files,1);
+  f.put('words.csv',f.files.get('words.csv').text);plan=await f.engine().plan('delete');assert.equal(plan.result.scan.parsed_files,0);assert.equal(plan.result.scan.hashed_files,1);
   f.reads.length=0;plan=await f.engine().plan();assert.equal(plan.result.scan.parsed_files,0);assert.ok(!f.reads.includes('words.csv'));
-  f.put('words.csv','anki_note_id,word\n1,changed\n2,two\n');await f.engine().plan(true);f.reads.length=0;plan=await f.engine().plan();assert.equal(plan.result.added,1);assert.equal(plan.result.scan.parsed_files,0);assert.ok(!f.reads.includes('words.csv'));
+  f.put('words.csv','anki_note_id,word\n1,changed\n2,two\n');await f.engine().plan('delete');f.reads.length=0;plan=await f.engine().plan();assert.equal(plan.result.added,1);assert.equal(plan.result.scan.parsed_files,0);assert.ok(!f.reads.includes('words.csv'));
 });
 
 test('shared maintenance scans survive closing and reopening IndexedDB',async()=>{
@@ -1401,7 +1449,7 @@ test('shared maintenance scans survive closing and reopening IndexedDB',async()=
   let persistent=await SRS.MaintenanceCache.open(identity,indexedDB);
   f.cache.get=key=>persistent.get(key);f.cache.put=(key,value)=>persistent.put(key,value);
   let e=f.engine();await e.apply(await e.plan());persistent.close();persistent=await SRS.MaintenanceCache.open(identity,indexedDB);
-  try{f.reads.length=0;const plan=await f.engine().plan(true);assert.equal(plan.result.scan.parsed_files,0);assert.equal(plan.result.scan.reused_files,1);assert.ok(!f.reads.includes('words.csv'));}finally{persistent.close();}
+  try{f.reads.length=0;const plan=await f.engine().plan('delete');assert.equal(plan.result.scan.parsed_files,0);assert.equal(plan.result.scan.reused_files,1);assert.ok(!f.reads.includes('words.csv'));}finally{persistent.close();}
 });
 
 test('Anki bridge states select current scheduling without inventing review activity',async()=>{
@@ -1961,9 +2009,11 @@ test('data helpers decide metadata needs, scan validity and today\'s answers',()
   assert.equal(SRS.activeCountKind('review'),'review');
   assert.equal(SRS.activeCountKind(null),null);
   const scan={parsed_files:3,reused_files:2,hashed_files:1};
-  assert.equal(SRS.maintenanceSummary({added:1,updated:2,retired:0,scan},{sourcePath:'a.md'}),'File synced: 1 added · 2 updated · 0 retired. 3 files parsed · 2 reused · 1 hashed.');
-  assert.match(SRS.maintenanceSummary({removable_cards:4,removable_notes:1,scan},{prune:true}),/^Pruned 4 cards and 1 notes\./);
-  assert.match(SRS.maintenanceSummary({added:0,updated:0,cards:9,scan},{}),/^Refresh complete: .* 9 total cards\./);
+  assert.equal(SRS.maintenanceSummary({added:1,updated:2,restored:1,retired:0,scan},{sourcePath:'a.md'}),'Synced file: 1 added · 2 updated · 1 restored · 0 retired. 3 files parsed · 2 reused · 1 hashed.');
+  assert.match(SRS.maintenanceSummary({added:0,updated:0,retired:1,scan},{sourcePath:['a.md','b.md']}),/^Synced 2 files: .* 1 retired\./);
+  assert.match(SRS.maintenanceSummary({added:0,updated:0,scan},{rule:'laws'}),/^Synced rule laws: /);
+  assert.match(SRS.maintenanceSummary({added:0,updated:0,scan},{}),/^Synced all sources: /);
+  assert.match(SRS.maintenanceSummary({deleted_cards:4,deleted_notes:1,scan},{mode:'delete'}),/^Deleted 4 retired cards and 1 notes\./);
 });
 
 test('card editor saves only what changed and describes a card\'s statistics',()=>{

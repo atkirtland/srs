@@ -154,6 +154,7 @@ class CardMaintenance {
   async discover(input,prune){
     const found=[],bindings=[],live=new Set(),issues=[],skipped=[];
     for(const [group,rule]of Object.entries(input.config.source_rules)){
+      if(!prune&&this.options.rule&&group!==this.options.rule)continue;
       const templates=input.templates.groups[group]?.templates;if(!templates)throw Error(`Unknown template group: ${group}`);
       if(rule.templates.some(key=>!templates.some(t=>t.key===key)))throw Error(`Unknown templates: ${group}`);
       const seen=new Set();
@@ -258,33 +259,48 @@ class CardMaintenance {
       for(const id of saved.ids)referenced.add(id);
     }return referenced;
   }
-  async plan(prune=false){
+  // Cards a sync may add, restore or retire: the selected files, one rule, or every source.
+  cardInScope(card){
+    if(this.options.sourcePath)return this.inScope(card.source?.path);
+    return !this.options.rule||card.group===this.options.rule;
+  }
+  // mode 'sync' reconciles the scope with its sources: adds, updates, restores and retires.
+  // mode 'delete' lists retired cards for permanent removal; selectDeletion() picks which.
+  async plan(mode='sync'){
+    if(mode!=='sync'&&mode!=='delete')throw Error(`Unknown maintenance mode: ${mode}`);
+    const prune=mode==='delete';
     await new CatalogPublisher(this.io,this.data).recover();const input=await this.inputs(),signature=await this.fingerprint(input,prune);
-    const checkpointKey=canonical(['unchanged',prune,this.options.sourcePath||null]);
-    const checkpoint=await this.cache.get(checkpointKey);
-    if(checkpoint?.signature===signature)return {input,signature,prune,files:{},result:{...checkpoint.result,scan:{parsed_files:0,reused_files:checkpoint.fileCount,hashed_files:0}}};
-    if(this.options.sourcePath&&prune)throw Error('File sync must use refresh mode');
+    if(this.options.rule&&!input.config.source_rules[this.options.rule])throw Error(`Unknown source rule: ${this.options.rule}`);
+    if(this.options.sourcePath&&prune)throw Error('Delete retired works on a whole source rule or on all sources');
+    const checkpointKey=canonical(['unchanged',mode,this.options.sourcePath||null,this.options.rule||null]);
+    const checkpoint=prune?null:await this.cache.get(checkpointKey);
+    if(checkpoint?.signature===signature)return {input,signature,prune,mode,files:{},result:{...checkpoint.result,scan:{parsed_files:0,reused_files:checkpoint.fileCount,hashed_files:0}}};
     const discovered=await this.discover(input,prune),catalog=await this.catalog(input.manifest);
-    if(this.options.sourcePath&&!Object.values(input.config.source_rules).some(rule=>this.files(rule,false,[], '').length))throw Error('This file is not selected by any source rule; run full maintenance for moved or deleted files');
+    if(this.options.sourcePath&&!Object.values(input.config.source_rules).some(rule=>this.files(rule,false,[], '').length))throw Error('This file is not selected by any source rule; run Sync all for moved or deleted files');
     const cards=hydrateCatalog(catalog.cards,catalog.notes,input.config);let result,notes,stored;
     if(prune){
-      const pending=[],protectedCards=[];
-      for(const card of cards){if(card.anki_card_id||!card.note_uid?.startsWith('local:')||discovered.live.has(canonical([card.group,card.note_uid])))continue;
-        const row={card_id:card.id,note_id:card.note_id,rule:card.group,source:card.source?.path,added_at:card.added_at};
-        (card.baseline?.reps?protectedCards:pending).push(row);
-      }
-      const refs=pending.length?await this.references():new Set(),removable=[];for(const row of pending)(refs.has(row.card_id)?protectedCards:removable).push(row);
-      const remove=new Set(removable.map(c=>c.card_id));stored=catalog.cards.filter(c=>!remove.has(c.id));const used=new Set(stored.map(c=>c.note_id)),affected=new Set(removable.map(c=>c.note_id));notes=catalog.notes.filter(n=>!affected.has(n.id)||used.has(n.id));
-      result={removable_cards:removable.length,removable_notes:catalog.notes.length-notes.length,cards:removable,protected_cards:protectedCards,scan:this.stats};
+      // Deletion only ever touches retired cards. A note counts as present while its
+      // identity exists in any source, so a note that moved between rules is kept apart.
+      const liveIds=new Set([...discovered.live].map(key=>JSON.parse(key)[1]));
+      const retired=cards.filter(c=>c.retired&&(!this.options.rule||c.group===this.options.rule));
+      const refs=retired.length?await this.references():new Set();
+      const candidates=retired.map(c=>({card_id:c.id,note_id:c.note_id,rule:c.group??null,template:c.template_key??null,source:c.source?.path||null,
+        gone:!liveIds.has(c.note_uid),history:Boolean(c.baseline?.reps)||refs.has(c.id)}));
+      result={candidates,scan:this.stats};
     }else{
-      const conversions=await this.conversions(cards,discovered.found,discovered.bindings);let added=0,updated=conversions.count;
-      const known=new Map(cards.filter(c=>!c.retired||this.options.sourcePath&&this.inScope(c.source?.path)).map(c=>[canonical([c.group,c.note_uid,c.template_key,c.anki_ordinal]),c])),ids=new Set(cards.map(c=>c.id));
+      const retiredBefore=new Set(cards.filter(c=>c.retired).map(c=>c.id));
+      const conversions=await this.conversions(cards,discovered.found,discovered.bindings);let added=0,restored=0,updated=conversions.count;
+      // Active cards win; retired cards in scope can be restored, except ones a type
+      // mapping just retired, since the user chose not to carry them over.
+      const known=new Map(),ids=new Set(cards.map(c=>c.id)),cardKey=c=>canonical([c.group,c.note_uid,c.template_key,c.anki_ordinal]);
+      for(const c of cards)if(!c.retired)known.set(cardKey(c),c);
+      for(const c of cards)if(c.retired&&retiredBefore.has(c.id)&&this.cardInScope(c)&&!known.has(cardKey(c)))known.set(cardKey(c),c);
       const unbound=new Map();for(const c of cards)if(!c.retired&&(!c.group||!c.template_key)){const k=canonical([c.note_uid,c.anki_notetype,c.anki_ordinal]);if(!unbound.has(k))unbound.set(k,[]);unbound.get(k).push(c);}
       const proposals=new Map();for(const item of discovered.found){const k=canonical([item.note_uid,item.anki_notetype,item.anki_ordinal]);if(unbound.has(k)){if(!proposals.has(k))proposals.set(k,new Set());proposals.get(k).add(canonical([item.group,item.template_key]));}}
       if([...proposals.values()].some(s=>s.size>1))throw Error('Multiple rules bind the same imported card');
       const now=this.options.now?.()??Date.now();
       for(const item of discovered.found){this.check();const key=canonical([item.group,item.note_uid,item.template_key,item.anki_ordinal]);let previous=known.get(key);
-        if(previous){if(previous.retired){delete previous.retired;updated++;}if(canonical(previous.source)!==canonical(item.source)){previous.source=item.source;updated++;}continue;}
+        if(previous){if(previous.retired){delete previous.retired;restored++;}if(canonical(previous.source)!==canonical(item.source)){previous.source=item.source;updated++;}continue;}
         const imported=unbound.get(canonical([item.note_uid,item.anki_notetype,item.anki_ordinal]));
         if(imported){if(imported.length!==1)throw Error('Ambiguous imported card binding');previous=imported[0];Object.assign(previous,{group:item.group,template_key:item.template_key,source:item.source,...(item.cloze?{cloze:true}:{})});known.set(key,previous);updated++;continue;}
         if(item.cloze&&cards.some(c=>!c.retired&&c.group===item.group&&c.note_uid===item.note_uid&&c.anki_ordinal===item.anki_ordinal&&c.anki_notetype===item.anki_notetype))continue;
@@ -294,35 +310,58 @@ class CardMaintenance {
         const card={...item,id,anki_card_id:null,active:true,supported:true,queue:0,card_type:0,due_ms:now,anki_due:0,baseline:state,scheduling:{queue:0},memory:{}};
         cards.push(card);known.set(key,card);ids.add(id);added++;
       }
-      let retired=0;
-      if(this.options.sourcePath){
+      // Retire cards in scope that their sources no longer generate. An unreadable source
+      // would look like deleted content, so any missing source in scope skips retirement.
+      const retiredCards=[];let retirementSkipped=false;
+      const blocking=this.options.sourcePath?[]:discovered.issues.filter(issue=>!this.options.rule||issue.rule===this.options.rule);
+      if(blocking.length)retirementSkipped=true;
+      else{
         const generated=new Set(discovered.found.map(c=>canonical([c.group,c.note_uid,c.template_key,c.anki_ordinal])));
-        const missing=cards.filter(c=>!c.retired&&this.inScope(c.source?.path)&&!generated.has(canonical([c.group,c.note_uid,c.template_key,c.anki_ordinal])));
+        // Unmapped imported cards and rules removed from the configuration are left alone.
+        const missing=cards.filter(c=>!c.retired&&c.group&&c.template_key&&input.config.source_rules[c.group]&&this.cardInScope(c)&&!generated.has(canonical([c.group,c.note_uid,c.template_key,c.anki_ordinal])));
         // Resolve missing identities across sources before retiring: a row/block may have moved.
         const absent=missing.filter(c=>!discovered.live.has(canonical([c.group,c.note_uid])));
         if(absent.length){
-          const lookup=new CardMaintenance(this.io,this.root,this.cache,{...this.options,sourcePath:null});
-          const elsewhere=await lookup.discover(input,true);
-          if(elsewhere.issues.length)throw Error('Some sources are unavailable; run full maintenance before retiring missing cards');
-          const liveIds=new Set([...elsewhere.live].map(key=>JSON.parse(key)[1]));
-          if(absent.some(c=>liveIds.has(c.note_uid)))throw Error('A source identity moved to another file or type; run Refresh cards to reconcile it');
-          for(const [path,stamp]of lookup.observed)this.observed.set(path,stamp);
+          let live=discovered.live;
+          if(this.options.sourcePath||this.options.rule){
+            const lookup=new CardMaintenance(this.io,this.root,this.cache,{...this.options,sourcePath:null,rule:null});
+            const elsewhere=await lookup.discover(input,true);
+            if(elsewhere.issues.length)throw Error('Some sources are unavailable; run Sync all before retiring missing cards');
+            for(const [path,stamp]of lookup.observed)this.observed.set(path,stamp);live=elsewhere.live;
+          }
+          const liveIds=new Set([...live].map(key=>JSON.parse(key)[1]));
+          if(absent.some(c=>liveIds.has(c.note_uid)))throw Error('A source identity moved to another file or type; run Sync all to reconcile it');
         }
-        for(const card of missing){card.retired=true;retired++;}
+        for(const card of missing){card.retired=true;retiredCards.push({card_id:card.id,rule:card.group,template:card.template_key,source:card.source?.path||null});}
       }
       const separated=await this.separate(cards);notes=separated.notes;stored=separated.cards;
-      result={added,updated,...(this.options.sourcePath?{retired}:{}),cards:cards.length,issues:discovered.issues,skipped:discovered.skipped,type_conversions:conversions.batches,scan:this.stats};
+      result={added,updated,restored,retired:retiredCards.length,retired_cards:retiredCards,...(retirementSkipped?{retirement_skipped:blocking.map(i=>i.path)}:{}),cards:cards.length,issues:discovered.issues,skipped:discovered.skipped,type_conversions:conversions.batches,scan:this.stats};
     }
     this.check();for(const [path,stamp]of this.observed)if(canonical(this.io.stat(path))!==stamp)throw Error(`Source changed during scan: ${path}`);const after=await this.inputs(),finalSignature=await this.fingerprint(after,prune);
     // Only our own identity insertions may change input versions during discovery.
     const expected=JSON.parse(signature);for(const row of expected[1]){const seeded=this.seeded.get(row[0]);if(seeded){row[1]=seeded.mtime;row[2]=seeded.size;row[3]=seeded.version||0;}}
     if(canonical(expected)!==finalSignature)throw Error('Sources or logs changed during scan; retry');
     if(canonical(input)!==canonical(after))throw Error('Configuration or catalog changed; retry');
+    if(prune)return {input,signature:finalSignature,prune,mode,catalog,result};
+    const plan={input,signature:finalSignature,prune,mode,...this.publication(catalog,notes,stored,input),result};plan.result={...result,revision:plan.manifest.revision};
+    if(!Object.keys(plan.files).length)await this.cache.put(checkpointKey,{signature:finalSignature,result:plan.result,fileCount:Object.values(input.config.source_rules).reduce((n,r)=>n+this.files(r,false,[], '').length,0)});
+    return plan;
+  }
+  // Partition files and manifest for a new catalog of `notes` and `stored` cards.
+  publication(catalog,notes,stored,input){
     this.publishTime=new Date(this.options.now?.()??Date.now()).toISOString();const files=this.partitions(catalog,notes,stored),changed=Object.keys(files).length>0;
     const manifest={...input.manifest,catalog_layout:'flat',partition_count:this.partitionCount(stored,catalog.parts.cards),note_partition_count:this.partitionCount(notes,catalog.parts.notes),revision:changed?crypto.randomUUID():input.manifest.revision};delete manifest.partitions;
-    const plan={input,signature:finalSignature,prune,files,manifest,result:{...result,revision:manifest.revision}};
-    if(!changed)await this.cache.put(checkpointKey,{signature:finalSignature,result:plan.result,fileCount:Object.values(input.config.source_rules).reduce((n,r)=>n+this.files(r,prune,[], '').length,0)});
-    return plan;
+    return {files,manifest};
+  }
+  // A delete plan that removes the chosen retired cards, and notes left without cards.
+  selectDeletion(plan,cardIds){
+    if(plan.mode!=='delete'||!plan.catalog)throw Error('Not a delete plan');
+    const listed=new Set(plan.result.candidates.map(c=>c.card_id)),remove=new Set(cardIds);
+    if([...remove].some(id=>!listed.has(id)))throw Error('Only listed retired cards can be deleted');
+    const {catalog,input}=plan,stored=catalog.cards.filter(c=>!remove.has(c.id)),used=new Set(stored.map(c=>c.note_id));
+    const affected=new Set(catalog.cards.filter(c=>remove.has(c.id)).map(c=>c.note_id)),notes=catalog.notes.filter(n=>!affected.has(n.id)||used.has(n.id));
+    const published=this.publication(catalog,notes,stored,input);
+    return {...plan,...published,result:{...plan.result,deleted_cards:remove.size,deleted_notes:catalog.notes.length-notes.length,revision:published.manifest.revision}};
   }
   async separate(cards){
     const existing=new Map();for(const card of cards)if(card.note_id){const key=canonical([card.group??null,card.note_uid??null]);if(existing.has(key)&&existing.get(key)!==card.note_id)throw Error('Conflicting persistent note identities');existing.set(key,card.note_id);}
@@ -344,6 +383,7 @@ class CardMaintenance {
   partitionCount(incoming,oldParts){return this.arrange(incoming,oldParts).length;}
   partitions(catalog,notes,cards){const files={};for(const [kind,records]of [['notes',notes],['cards',cards]])this.arrange(records,catalog.parts[kind]).forEach((part,i)=>{const old=catalog.parts[kind][i];if(catalog.manifest.catalog_layout!=='flat'||!old||canonical(old)!==canonical(part))files[`${kind}/${kind}-${String(i).padStart(5,'0')}.json`]=part;});return files;}
   async apply(plan){
+    if(!plan.files)throw Error('Choose which retired cards to delete first');
     this.check();const current=await this.inputs();if(await this.fingerprint(current,plan.prune)!==plan.signature)throw Error('Sources, logs or catalog changed; rerun maintenance');
     if(Object.keys(plan.files).length){
       await new CatalogPublisher(this.io,this.data).publish(plan.input.manifest,plan.manifest,plan.files);

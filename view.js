@@ -4039,17 +4039,19 @@ function activeCountKind(queue){
   return queue==="new"?"new":queue==="intraday"||queue==="interday"?"learning":queue==="review"?"review":null;
 }
 
-// The notice shown after a maintenance run.
-function maintenanceSummary(result,{sourcePath,prune}){
+// The notice shown after a maintenance run. A sync names its scope: `sourcePath` (one
+// path or a list), `rule`, or neither for all sources.
+function maintenanceSummary(result,{sourcePath,rule,mode}={}){
   const scan=result.scan;
-  return (sourcePath?`File synced: ${result.added} added · ${result.updated} updated · ${result.retired} retired.`
-    :prune?`Pruned ${result.removable_cards} cards and ${result.removable_notes} notes.`
-    :`Refresh complete: ${result.added} added · ${result.updated} updated · ${result.cards} total cards.`)
+  const target=sourcePath?(Array.isArray(sourcePath)&&sourcePath.length!==1?`${sourcePath.length} files`:"file"):rule?`rule ${rule}`:"all sources";
+  return (mode==="delete"?`Deleted ${result.deleted_cards} retired cards and ${result.deleted_notes} notes.`
+    :`Synced ${target}: ${result.added} added · ${result.updated} updated · ${result.restored||0} restored · ${result.retired||0} retired.`
+      +(result.retirement_skipped?.length?` Retirement skipped: source unavailable (${result.retirement_skipped.join(", ")}).`:""))
     +` ${scan.parsed_files} files parsed · ${scan.reused_files} reused · ${scan.hashed_files} hashed.`
     +(result.skipped?.length?` ${result.skipped.length} cards skipped by template filters.`:"");
 }
 
-// Refresh results' `when`-filter skips by group/template, each with its source paths.
+// Sync results' `when`-filter skips by group/template, each with its source paths.
 function skippedByTemplate(skipped=[]){
   const groups=new Map();
   for(const item of skipped){const key=`${item.group}/${item.template_key}`;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(item.path);}
@@ -4529,6 +4531,7 @@ class CardMaintenance {
   async discover(input,prune){
     const found=[],bindings=[],live=new Set(),issues=[],skipped=[];
     for(const [group,rule]of Object.entries(input.config.source_rules)){
+      if(!prune&&this.options.rule&&group!==this.options.rule)continue;
       const templates=input.templates.groups[group]?.templates;if(!templates)throw Error(`Unknown template group: ${group}`);
       if(rule.templates.some(key=>!templates.some(t=>t.key===key)))throw Error(`Unknown templates: ${group}`);
       const seen=new Set();
@@ -4633,33 +4636,48 @@ class CardMaintenance {
       for(const id of saved.ids)referenced.add(id);
     }return referenced;
   }
-  async plan(prune=false){
+  // Cards a sync may add, restore or retire: the selected files, one rule, or every source.
+  cardInScope(card){
+    if(this.options.sourcePath)return this.inScope(card.source?.path);
+    return !this.options.rule||card.group===this.options.rule;
+  }
+  // mode 'sync' reconciles the scope with its sources: adds, updates, restores and retires.
+  // mode 'delete' lists retired cards for permanent removal; selectDeletion() picks which.
+  async plan(mode='sync'){
+    if(mode!=='sync'&&mode!=='delete')throw Error(`Unknown maintenance mode: ${mode}`);
+    const prune=mode==='delete';
     await new CatalogPublisher(this.io,this.data).recover();const input=await this.inputs(),signature=await this.fingerprint(input,prune);
-    const checkpointKey=canonical(['unchanged',prune,this.options.sourcePath||null]);
-    const checkpoint=await this.cache.get(checkpointKey);
-    if(checkpoint?.signature===signature)return {input,signature,prune,files:{},result:{...checkpoint.result,scan:{parsed_files:0,reused_files:checkpoint.fileCount,hashed_files:0}}};
-    if(this.options.sourcePath&&prune)throw Error('File sync must use refresh mode');
+    if(this.options.rule&&!input.config.source_rules[this.options.rule])throw Error(`Unknown source rule: ${this.options.rule}`);
+    if(this.options.sourcePath&&prune)throw Error('Delete retired works on a whole source rule or on all sources');
+    const checkpointKey=canonical(['unchanged',mode,this.options.sourcePath||null,this.options.rule||null]);
+    const checkpoint=prune?null:await this.cache.get(checkpointKey);
+    if(checkpoint?.signature===signature)return {input,signature,prune,mode,files:{},result:{...checkpoint.result,scan:{parsed_files:0,reused_files:checkpoint.fileCount,hashed_files:0}}};
     const discovered=await this.discover(input,prune),catalog=await this.catalog(input.manifest);
-    if(this.options.sourcePath&&!Object.values(input.config.source_rules).some(rule=>this.files(rule,false,[], '').length))throw Error('This file is not selected by any source rule; run full maintenance for moved or deleted files');
+    if(this.options.sourcePath&&!Object.values(input.config.source_rules).some(rule=>this.files(rule,false,[], '').length))throw Error('This file is not selected by any source rule; run Sync all for moved or deleted files');
     const cards=hydrateCatalog(catalog.cards,catalog.notes,input.config);let result,notes,stored;
     if(prune){
-      const pending=[],protectedCards=[];
-      for(const card of cards){if(card.anki_card_id||!card.note_uid?.startsWith('local:')||discovered.live.has(canonical([card.group,card.note_uid])))continue;
-        const row={card_id:card.id,note_id:card.note_id,rule:card.group,source:card.source?.path,added_at:card.added_at};
-        (card.baseline?.reps?protectedCards:pending).push(row);
-      }
-      const refs=pending.length?await this.references():new Set(),removable=[];for(const row of pending)(refs.has(row.card_id)?protectedCards:removable).push(row);
-      const remove=new Set(removable.map(c=>c.card_id));stored=catalog.cards.filter(c=>!remove.has(c.id));const used=new Set(stored.map(c=>c.note_id)),affected=new Set(removable.map(c=>c.note_id));notes=catalog.notes.filter(n=>!affected.has(n.id)||used.has(n.id));
-      result={removable_cards:removable.length,removable_notes:catalog.notes.length-notes.length,cards:removable,protected_cards:protectedCards,scan:this.stats};
+      // Deletion only ever touches retired cards. A note counts as present while its
+      // identity exists in any source, so a note that moved between rules is kept apart.
+      const liveIds=new Set([...discovered.live].map(key=>JSON.parse(key)[1]));
+      const retired=cards.filter(c=>c.retired&&(!this.options.rule||c.group===this.options.rule));
+      const refs=retired.length?await this.references():new Set();
+      const candidates=retired.map(c=>({card_id:c.id,note_id:c.note_id,rule:c.group??null,template:c.template_key??null,source:c.source?.path||null,
+        gone:!liveIds.has(c.note_uid),history:Boolean(c.baseline?.reps)||refs.has(c.id)}));
+      result={candidates,scan:this.stats};
     }else{
-      const conversions=await this.conversions(cards,discovered.found,discovered.bindings);let added=0,updated=conversions.count;
-      const known=new Map(cards.filter(c=>!c.retired||this.options.sourcePath&&this.inScope(c.source?.path)).map(c=>[canonical([c.group,c.note_uid,c.template_key,c.anki_ordinal]),c])),ids=new Set(cards.map(c=>c.id));
+      const retiredBefore=new Set(cards.filter(c=>c.retired).map(c=>c.id));
+      const conversions=await this.conversions(cards,discovered.found,discovered.bindings);let added=0,restored=0,updated=conversions.count;
+      // Active cards win; retired cards in scope can be restored, except ones a type
+      // mapping just retired, since the user chose not to carry them over.
+      const known=new Map(),ids=new Set(cards.map(c=>c.id)),cardKey=c=>canonical([c.group,c.note_uid,c.template_key,c.anki_ordinal]);
+      for(const c of cards)if(!c.retired)known.set(cardKey(c),c);
+      for(const c of cards)if(c.retired&&retiredBefore.has(c.id)&&this.cardInScope(c)&&!known.has(cardKey(c)))known.set(cardKey(c),c);
       const unbound=new Map();for(const c of cards)if(!c.retired&&(!c.group||!c.template_key)){const k=canonical([c.note_uid,c.anki_notetype,c.anki_ordinal]);if(!unbound.has(k))unbound.set(k,[]);unbound.get(k).push(c);}
       const proposals=new Map();for(const item of discovered.found){const k=canonical([item.note_uid,item.anki_notetype,item.anki_ordinal]);if(unbound.has(k)){if(!proposals.has(k))proposals.set(k,new Set());proposals.get(k).add(canonical([item.group,item.template_key]));}}
       if([...proposals.values()].some(s=>s.size>1))throw Error('Multiple rules bind the same imported card');
       const now=this.options.now?.()??Date.now();
       for(const item of discovered.found){this.check();const key=canonical([item.group,item.note_uid,item.template_key,item.anki_ordinal]);let previous=known.get(key);
-        if(previous){if(previous.retired){delete previous.retired;updated++;}if(canonical(previous.source)!==canonical(item.source)){previous.source=item.source;updated++;}continue;}
+        if(previous){if(previous.retired){delete previous.retired;restored++;}if(canonical(previous.source)!==canonical(item.source)){previous.source=item.source;updated++;}continue;}
         const imported=unbound.get(canonical([item.note_uid,item.anki_notetype,item.anki_ordinal]));
         if(imported){if(imported.length!==1)throw Error('Ambiguous imported card binding');previous=imported[0];Object.assign(previous,{group:item.group,template_key:item.template_key,source:item.source,...(item.cloze?{cloze:true}:{})});known.set(key,previous);updated++;continue;}
         if(item.cloze&&cards.some(c=>!c.retired&&c.group===item.group&&c.note_uid===item.note_uid&&c.anki_ordinal===item.anki_ordinal&&c.anki_notetype===item.anki_notetype))continue;
@@ -4669,35 +4687,58 @@ class CardMaintenance {
         const card={...item,id,anki_card_id:null,active:true,supported:true,queue:0,card_type:0,due_ms:now,anki_due:0,baseline:state,scheduling:{queue:0},memory:{}};
         cards.push(card);known.set(key,card);ids.add(id);added++;
       }
-      let retired=0;
-      if(this.options.sourcePath){
+      // Retire cards in scope that their sources no longer generate. An unreadable source
+      // would look like deleted content, so any missing source in scope skips retirement.
+      const retiredCards=[];let retirementSkipped=false;
+      const blocking=this.options.sourcePath?[]:discovered.issues.filter(issue=>!this.options.rule||issue.rule===this.options.rule);
+      if(blocking.length)retirementSkipped=true;
+      else{
         const generated=new Set(discovered.found.map(c=>canonical([c.group,c.note_uid,c.template_key,c.anki_ordinal])));
-        const missing=cards.filter(c=>!c.retired&&this.inScope(c.source?.path)&&!generated.has(canonical([c.group,c.note_uid,c.template_key,c.anki_ordinal])));
+        // Unmapped imported cards and rules removed from the configuration are left alone.
+        const missing=cards.filter(c=>!c.retired&&c.group&&c.template_key&&input.config.source_rules[c.group]&&this.cardInScope(c)&&!generated.has(canonical([c.group,c.note_uid,c.template_key,c.anki_ordinal])));
         // Resolve missing identities across sources before retiring: a row/block may have moved.
         const absent=missing.filter(c=>!discovered.live.has(canonical([c.group,c.note_uid])));
         if(absent.length){
-          const lookup=new CardMaintenance(this.io,this.root,this.cache,{...this.options,sourcePath:null});
-          const elsewhere=await lookup.discover(input,true);
-          if(elsewhere.issues.length)throw Error('Some sources are unavailable; run full maintenance before retiring missing cards');
-          const liveIds=new Set([...elsewhere.live].map(key=>JSON.parse(key)[1]));
-          if(absent.some(c=>liveIds.has(c.note_uid)))throw Error('A source identity moved to another file or type; run Refresh cards to reconcile it');
-          for(const [path,stamp]of lookup.observed)this.observed.set(path,stamp);
+          let live=discovered.live;
+          if(this.options.sourcePath||this.options.rule){
+            const lookup=new CardMaintenance(this.io,this.root,this.cache,{...this.options,sourcePath:null,rule:null});
+            const elsewhere=await lookup.discover(input,true);
+            if(elsewhere.issues.length)throw Error('Some sources are unavailable; run Sync all before retiring missing cards');
+            for(const [path,stamp]of lookup.observed)this.observed.set(path,stamp);live=elsewhere.live;
+          }
+          const liveIds=new Set([...live].map(key=>JSON.parse(key)[1]));
+          if(absent.some(c=>liveIds.has(c.note_uid)))throw Error('A source identity moved to another file or type; run Sync all to reconcile it');
         }
-        for(const card of missing){card.retired=true;retired++;}
+        for(const card of missing){card.retired=true;retiredCards.push({card_id:card.id,rule:card.group,template:card.template_key,source:card.source?.path||null});}
       }
       const separated=await this.separate(cards);notes=separated.notes;stored=separated.cards;
-      result={added,updated,...(this.options.sourcePath?{retired}:{}),cards:cards.length,issues:discovered.issues,skipped:discovered.skipped,type_conversions:conversions.batches,scan:this.stats};
+      result={added,updated,restored,retired:retiredCards.length,retired_cards:retiredCards,...(retirementSkipped?{retirement_skipped:blocking.map(i=>i.path)}:{}),cards:cards.length,issues:discovered.issues,skipped:discovered.skipped,type_conversions:conversions.batches,scan:this.stats};
     }
     this.check();for(const [path,stamp]of this.observed)if(canonical(this.io.stat(path))!==stamp)throw Error(`Source changed during scan: ${path}`);const after=await this.inputs(),finalSignature=await this.fingerprint(after,prune);
     // Only our own identity insertions may change input versions during discovery.
     const expected=JSON.parse(signature);for(const row of expected[1]){const seeded=this.seeded.get(row[0]);if(seeded){row[1]=seeded.mtime;row[2]=seeded.size;row[3]=seeded.version||0;}}
     if(canonical(expected)!==finalSignature)throw Error('Sources or logs changed during scan; retry');
     if(canonical(input)!==canonical(after))throw Error('Configuration or catalog changed; retry');
+    if(prune)return {input,signature:finalSignature,prune,mode,catalog,result};
+    const plan={input,signature:finalSignature,prune,mode,...this.publication(catalog,notes,stored,input),result};plan.result={...result,revision:plan.manifest.revision};
+    if(!Object.keys(plan.files).length)await this.cache.put(checkpointKey,{signature:finalSignature,result:plan.result,fileCount:Object.values(input.config.source_rules).reduce((n,r)=>n+this.files(r,false,[], '').length,0)});
+    return plan;
+  }
+  // Partition files and manifest for a new catalog of `notes` and `stored` cards.
+  publication(catalog,notes,stored,input){
     this.publishTime=new Date(this.options.now?.()??Date.now()).toISOString();const files=this.partitions(catalog,notes,stored),changed=Object.keys(files).length>0;
     const manifest={...input.manifest,catalog_layout:'flat',partition_count:this.partitionCount(stored,catalog.parts.cards),note_partition_count:this.partitionCount(notes,catalog.parts.notes),revision:changed?crypto.randomUUID():input.manifest.revision};delete manifest.partitions;
-    const plan={input,signature:finalSignature,prune,files,manifest,result:{...result,revision:manifest.revision}};
-    if(!changed)await this.cache.put(checkpointKey,{signature:finalSignature,result:plan.result,fileCount:Object.values(input.config.source_rules).reduce((n,r)=>n+this.files(r,prune,[], '').length,0)});
-    return plan;
+    return {files,manifest};
+  }
+  // A delete plan that removes the chosen retired cards, and notes left without cards.
+  selectDeletion(plan,cardIds){
+    if(plan.mode!=='delete'||!plan.catalog)throw Error('Not a delete plan');
+    const listed=new Set(plan.result.candidates.map(c=>c.card_id)),remove=new Set(cardIds);
+    if([...remove].some(id=>!listed.has(id)))throw Error('Only listed retired cards can be deleted');
+    const {catalog,input}=plan,stored=catalog.cards.filter(c=>!remove.has(c.id)),used=new Set(stored.map(c=>c.note_id));
+    const affected=new Set(catalog.cards.filter(c=>remove.has(c.id)).map(c=>c.note_id)),notes=catalog.notes.filter(n=>!affected.has(n.id)||used.has(n.id));
+    const published=this.publication(catalog,notes,stored,input);
+    return {...plan,...published,result:{...plan.result,deleted_cards:remove.size,deleted_notes:catalog.notes.length-notes.length,revision:published.manifest.revision}};
   }
   async separate(cards){
     const existing=new Map();for(const card of cards)if(card.note_id){const key=canonical([card.group??null,card.note_uid??null]);if(existing.has(key)&&existing.get(key)!==card.note_id)throw Error('Conflicting persistent note identities');existing.set(key,card.note_id);}
@@ -4719,6 +4760,7 @@ class CardMaintenance {
   partitionCount(incoming,oldParts){return this.arrange(incoming,oldParts).length;}
   partitions(catalog,notes,cards){const files={};for(const [kind,records]of [['notes',notes],['cards',cards]])this.arrange(records,catalog.parts[kind]).forEach((part,i)=>{const old=catalog.parts[kind][i];if(catalog.manifest.catalog_layout!=='flat'||!old||canonical(old)!==canonical(part))files[`${kind}/${kind}-${String(i).padStart(5,'0')}.json`]=part;});return files;}
   async apply(plan){
+    if(!plan.files)throw Error('Choose which retired cards to delete first');
     this.check();const current=await this.inputs();if(await this.fingerprint(current,plan.prune)!==plan.signature)throw Error('Sources, logs or catalog changed; rerun maintenance');
     if(Object.keys(plan.files).length){
       await new CatalogPublisher(this.io,this.data).publish(plan.input.manifest,plan.manifest,plan.files);
@@ -5043,8 +5085,6 @@ function maintenanceFileChoices(rules,io){
     }
     const sourceVersions=maintenanceVersions.get(api.vault);
     let maintenanceActive=false,maintenanceCancelled=false,maintenanceDialogCancel=null;
-    const refreshCardsButton=toolBody.createEl('button',{text:'Refresh cards'});
-    const pruneSourcesButton=toolBody.createEl('button',{text:'Prune missing sources'});
     const cancelMaintenanceButton=toolBody.createEl('button',{text:'Cancel maintenance'});cancelMaintenanceButton.hidden=true;
     cancelMaintenanceButton.onclick=()=>{maintenanceCancelled=true;maintenanceDialogCancel?.();};
     async function maintenanceDialog(title,render){
@@ -5053,7 +5093,47 @@ function maintenanceFileChoices(rules,io){
       dialog.createEl('h3',{text:title});
       return new Promise(resolve=>{let finished=false;const finish=value=>{if(finished)return;finished=true;maintenanceDialogCancel=null;dialog.remove();resolve(value);};maintenanceDialogCancel=()=>finish(null);render(dialog,finish);});
     }
-    async function runMaintenance(prune,sourcePath=null){
+    // Lists records in a collapsed section, each with a link to its source note.
+    function maintenanceRecords(container,label,records,describe){
+      const details=container.createEl('details');details.createEl('summary',{text:`${label} (${records.length})`});
+      for(const record of records){const row=details.createDiv();row.createEl('span',{text:describe(record)+' '});
+        if(record.source)row.createEl('a',{text:'Open source',href:`obsidian://open?vault=${encodeURIComponent(api.vault.getName())}&file=${encodeURIComponent(record.source)}`,attr:{target:'_blank',rel:'noopener'}});}
+      return details;
+    }
+    // A sync that would retire cards asks first, listing them by rule and template.
+    function confirmRetirement(plan){
+      const cards=plan.result.retired_cards||[];if(!cards.length)return true;
+      return maintenanceDialog('Retire cards',(dialog,finish)=>{
+        dialog.createEl('p',{text:`${cards.length} cards are no longer generated by their notes and templates. Retiring removes them from study and keeps their history; they return if their notes generate them again.`});
+        const groups=new Map();for(const card of cards){const key=`${card.rule} · ${card.template}`;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(card);}
+        for(const [key,records]of [...groups].sort(([a],[b])=>a.localeCompare(b)))maintenanceRecords(dialog,key,records,record=>record.card_id);
+        dialog.createEl('button',{text:`Sync and retire ${cards.length} cards`}).onclick=()=>finish(true);
+        dialog.createEl('button',{text:'Cancel'}).onclick=()=>finish(false);
+      });
+    }
+    // Delete retired: deleted notes without history are selected; the rest are opt-in.
+    function chooseDeletion(plan){
+      const candidates=plan.result.candidates;
+      return maintenanceDialog('Delete retired cards',(dialog,finish)=>{
+        if(!candidates.length){dialog.createEl('p',{text:'No retired cards in this scope.'});dialog.createEl('button',{text:'Close'}).onclick=()=>finish(null);return;}
+        dialog.createEl('p',{text:'Permanently removes retired cards from the catalog, and notes left without cards. Review logs are not changed. This cannot be undone.'});
+        const gone=candidates.filter(c=>c.gone),present=candidates.filter(c=>!c.gone),withHistory=candidates.filter(c=>c.history);
+        const option=(text,checked)=>{const label=dialog.createEl('label',{cls:'srs-maintenance-option'});const box=label.createEl('input',{type:'checkbox'});box.checked=checked;label.createSpan({text:' '+text});return box;};
+        const describe=c=>`${c.rule} · ${c.template} · ${c.card_id}${c.history?' · has review history':''}`;
+        const goneBox=option(`Notes deleted from the vault: ${gone.length} cards`,true);maintenanceRecords(dialog,'Notes deleted from the vault',gone,describe);
+        const presentBox=option(`Notes still in the vault: ${present.length} cards. If a note becomes eligible again, it starts as a new card without this history.`,false);maintenanceRecords(dialog,'Notes still in the vault',present,describe);
+        const historyBox=option(`Include cards with review history: ${withHistory.length} cards`,false);
+        const selected=()=>candidates.filter(c=>(c.gone?goneBox.checked:presentBox.checked)&&(historyBox.checked||!c.history));
+        const apply=dialog.createEl('button');
+        const update=()=>{const n=selected().length;apply.textContent=`Delete ${n} cards`;apply.disabled=!n;};
+        for(const box of [goneBox,presentBox,historyBox])box.onchange=update;update();
+        apply.onclick=()=>{const ids=selected().map(c=>c.card_id);if(ids.length)finish(ids);};
+        dialog.createEl('button',{text:'Cancel'}).onclick=()=>finish(null);
+      });
+    }
+    // mode 'sync' (scope: {sourcePath} for files, {rule}, or {} for all sources) or 'delete'
+    // (scope: {rule} or {}).
+    async function runMaintenance(mode,{sourcePath=null,rule=null}={}){
       if(busy||checking||managerDirty||maintenanceActive)return;
       maintenanceActive=true;maintenanceCancelled=false;busy=true;let maintenanceCache;
       const buttons=[...host.querySelectorAll('button,select,input,textarea')],disabled=buttons.map(b=>b.disabled);
@@ -5073,7 +5153,7 @@ function maintenanceFileChoices(rules,io){
             }
           };
           const engine=new CardMaintenance(io,root,maintenanceCache,{
-            sourcePath,
+            sourcePath,rule,
             cancelled:()=>disposed||maintenanceCancelled,
             progress:stats=>{notice.textContent=`Scanning ${stats.path} · ${stats.parsed_files} parsed · ${stats.reused_files} reused`;},
             chooseMapping:plan=>maintenanceDialog(`${plan.old_type} → ${plan.new_type}`, (dialog,finish)=>{
@@ -5084,20 +5164,16 @@ function maintenanceFileChoices(rules,io){
               dialog.createEl('button',{text:'Cancel'}).onclick=()=>finish(null);
             })
           });
-          const plan=await engine.plan(prune);
-          if(prune){const confirmed=await maintenanceDialog('Prune missing sources',(dialog,finish)=>{
-            dialog.createEl('p',{text:`${plan.result.removable_cards} cards and ${plan.result.removable_notes} notes removable. ${plan.result.protected_cards.length} cards protected.`});
-            for(const [label,records]of [['Removable',plan.result.cards],['Protected',plan.result.protected_cards]]){const details=dialog.createEl('details');details.createEl('summary',{text:label});for(const record of records){const row=details.createDiv();row.createEl('span',{text:`${record.rule} · ${record.card_id} `});if(record.source)row.createEl('a',{text:'Open source',href:`obsidian://open?vault=${encodeURIComponent(api.vault.getName())}&file=${encodeURIComponent(record.source)}`,attr:{target:'_blank',rel:'noopener'}});}}
-            if(plan.result.removable_cards)dialog.createEl('button',{text:'Remove these cards and notes'}).onclick=()=>finish(true);
-            dialog.createEl('button',{text:'Close'}).onclick=()=>finish(false);
-          });if(!confirmed)return;}
+          let plan=await engine.plan(mode);
+          if(mode==='delete'){const ids=await chooseDeletion(plan);if(!ids)return;plan=engine.selectDeletion(plan,ids);}
+          else if(!await confirmRetirement(plan))return;
           const result=await engine.apply(plan);notice.textContent=JSON.stringify(result);
           sessionCache.invalidate();reviewFiles=null;cache.clear();
           // Syncing one file keeps other cards' rendered content, so content search still covers them.
           if(sourcePath){for(const [id,card] of contentCache)if(cardDependsOnPath(card,sourcePath)){contentCache.delete(id);metadataCache.delete(id);}}
           else{contentCache.clear();metadataCache.clear();}
           candidateSources.clear();taxonomy=null;presidents=null;runtimeDirty=true;catalogDirty=true;indexDirty=true;invalidateScanProgress();sourceGeneration++;resetQueues();
-          maintenanceResult=maintenanceSummary(result,{sourcePath,prune});
+          maintenanceResult=maintenanceSummary(result,{sourcePath,rule,mode});
           maintenanceIssues=result.issues||[];maintenanceSkipped=skippedByTemplate(result.skipped);
         });
       }catch(error){maintenanceResult=error.message;}
@@ -5109,7 +5185,6 @@ function maintenanceFileChoices(rules,io){
       }maintenanceResult='';maintenanceIssues=[];maintenanceSkipped=[];}
     }
     let maintenanceResult='',maintenanceIssues=[],maintenanceSkipped=[];
-    refreshCardsButton.onclick=()=>runMaintenance(false);pruneSourcesButton.onclick=()=>runMaintenance(true);
 
     async function json(path) {const text=await store.read(path);if(text===null)throw Error(`Missing SRS file: ${path}`);return JSON.parse(text);}
     async function cachedConfiguration(){if(!runtimeCache||runtimeDirty){runtimeCache=await measure("Configuration",runtimeConfiguration);runtimeDirty=false;}return runtimeCache;}
@@ -5907,7 +5982,7 @@ function maintenanceFileChoices(rules,io){
       if(!api.vault.process)throw Error("This Obsidian version does not support safe source updates");
       await api.vault.process(file,edit);dirty.add(path);
       managerDirty=false;noteFormStatus=status;
-      await runMaintenance(false,path);
+      await runMaintenance('sync',{sourcePath:path});
       return true;
     }
     // The form for one CSV file: a box per column. With `uid` it edits that row; without,
@@ -5921,7 +5996,7 @@ function maintenanceFileChoices(rules,io){
       try{if(!file)throw Error(`Missing vault source: ${path}`);layout=csvLayout(await api.vault.read(file));}
       catch(e){container.createEl("p",{text:e.message,cls:"srs-errors"});return null;}
       const original=uid?layout.rows.find(r=>csvRowUid(r.row)===uid)?.row:{};
-      if(!original){container.createEl("p",{text:`This note's row (${uid}) is no longer in ${path}. Refresh cards to update the catalog.`,cls:"srs-errors"});return null;}
+      if(!original){container.createEl("p",{text:`This note's row (${uid}) is no longer in ${path}. Sync this file to update the catalog.`,cls:"srs-errors"});return null;}
       const rule=configuration.source_rules[ruleIds[0]];
       const fields=csvFormFields(layout.columns,rule).filter(f=>!f.identity);
       const keyColumns=[...new Set(ruleIds.flatMap(id=>csvDuplicateColumns(configuration.source_rules[id])))].filter(c=>layout.columns.includes(c));
@@ -6017,14 +6092,19 @@ function maintenanceFileChoices(rules,io){
       noteFormPath=path;panel="add";managing=false;onDemand=null;guardedDraw();
     }
     let sourceSearchQuery="";const expandedSources=new Set();
+    const SYNC_TOOLTIP="Add new cards, retire cards their notes and templates no longer generate, and restore retired cards that are generated again. Keeps schedules and review history.";
+    const DELETE_RETIRED_TOOLTIP="Permanently delete retired cards. Shows a preview first; cards with review history and notes still in your vault are only deleted if you select them.";
     function showConfiguration(section,available){
       if(section==="deck"){showDeckEditor(available);return;}
       homepage.createEl("h2",{text:section==="profiles"?"Scheduling profiles":"Sources"});
       homepage.createEl("button",{text:panel==="profiles"?"Open scheduling profiles":"Open source rules"}).onclick=()=>api.workspace.openLinkText(`${root}/${panel==="profiles"?"config/profiles.json":"config/sources.json"}`,"","tab");
       if(section==="sources"){
+        const actions=homepage.createDiv({cls:"srs-source-actions"});
+        actions.createEl("button",{text:"Sync all",attr:{title:SYNC_TOOLTIP}}).onclick=()=>runMaintenance('sync');
+        actions.createEl("button",{text:"Delete retired…",attr:{"aria-label":"Delete retired cards in all sources",title:DELETE_RETIRED_TOOLTIP}}).onclick=()=>runMaintenance('delete');
         const filters=homepage.createDiv({cls:"srs-card-filters"});
         const search=filters.createEl("input",{type:"search",value:sourceSearchQuery,placeholder:"Search source files or rules…",attr:{"aria-label":"Search source files or rules"}});
-        homepage.createEl("p",{text:"Find a file to sync its cards, or expand a source rule. Sync preserves schedules and review history.",cls:"srs-muted"});
+        homepage.createEl("p",{text:"Sync matches cards to your notes and templates: it adds new cards, retires cards that are no longer generated, and restores retired cards that are generated again. Schedules and review history are kept.",cls:"srs-muted"});
         const results=homepage.createDiv({attr:{role:"status"}}),rulesList=homepage.createDiv({cls:"srs-source-rules"});
         let choices;
         const getChoices=()=>{
@@ -6044,7 +6124,7 @@ function maintenanceFileChoices(rules,io){
               const row=container.createDiv({cls:"srs-source-file"});
               const link=row.createEl("a",{text:file.path,href:`obsidian://open?vault=${encodeURIComponent(api.vault.getName())}&file=${encodeURIComponent(file.path)}`,attr:{target:"_blank",rel:"noopener"}});
               link.onclick=event=>{event.preventDefault();api.workspace.openLinkText(file.path,"","tab");};
-              row.createEl("button",{text:"Sync",attr:{"aria-label":`Sync ${file.path}`}}).onclick=()=>runMaintenance(false,file.path);
+              row.createEl("button",{text:"Sync",attr:{"aria-label":`Sync ${file.path}`}}).onclick=()=>runMaintenance('sync',{sourcePath:file.path});
               if(file.path.toLowerCase().endsWith(".csv"))row.createEl("button",{text:"Add note",attr:{"aria-label":`Add a note to ${file.path}`}}).onclick=()=>addNoteTo(file.path);
             }
             offset+=30;
@@ -6061,9 +6141,10 @@ function maintenanceFileChoices(rules,io){
             if(terms.length&&!matches(id+' '+rule.sources.join(' '))&&!files.some(file=>file.rules.includes(id)))continue;
             const row=rulesList.createEl("details",{cls:"srs-source-rule"});
             const summary=row.createEl("summary");summary.createEl("span",{text:id});
-            const sync=summary.createEl("button",{text:"Sync",attr:{"aria-label":`Sync files in ${id}`,title:"Sync the files shown inside this source"}});
-            const selectedFiles=()=>getChoices().filter(file=>file.rules.includes(id)&&(!terms.length||matches(file.path+' '+id)||matches(id+' '+rule.sources.join(' '))));
-            sync.onclick=event=>{event.preventDefault();event.stopPropagation();const paths=selectedFiles().map(file=>file.path);if(paths.length)runMaintenance(false,paths);else notice.textContent='No matching source files to sync.';};
+            const sync=summary.createEl("button",{text:"Sync",attr:{"aria-label":`Sync ${id}`,title:SYNC_TOOLTIP}});
+            sync.onclick=event=>{event.preventDefault();event.stopPropagation();runMaintenance('sync',{rule:id});};
+            const remove=summary.createEl("button",{text:"Delete retired…",attr:{"aria-label":`Delete retired cards in ${id}`,title:DELETE_RETIRED_TOOLTIP}});
+            remove.onclick=event=>{event.preventDefault();event.stopPropagation();runMaintenance('delete',{rule:id});};
             const body=row.createDiv();let filled=false;
             const fill=()=>{
               if(filled)return;filled=true;
@@ -6321,7 +6402,7 @@ function maintenanceFileChoices(rules,io){
       cardMenu.hidden=false;
       source.createEl("button",{text:"Card settings"}).onclick=()=>{cardMenu.open=false;openCardSettings(card);};
       if(card.source?.path)source.createEl("button",{text:"Open source"}).onclick=()=>{cardMenu.open=false;api.workspace.openLinkText(card.source.path,"","tab");};
-      if(card.source?.path)source.createEl("button",{text:"Sync source file"}).onclick=()=>{cardMenu.open=false;runMaintenance(false,card.source.path);};
+      if(card.source?.path)source.createEl("button",{text:"Sync source file"}).onclick=()=>{cardMenu.open=false;runMaintenance('sync',{sourcePath:card.source.path});};
       if(card.content_error){front.textContent=card.content_error;actions.createEl("button",{text:"Rating unavailable"}).disabled=true;return;}
       displayCardContent(front,card.frontText);
       let adapter;

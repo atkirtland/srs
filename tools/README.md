@@ -1,7 +1,7 @@
 # Desktop tools
 
 Run commands from `tools/`. Reviewing and card maintenance need no desktop runtime;
-use **Tools → Refresh cards** and **Tools → Prune missing sources** in the reviewer.
+use **Sync all** and **Delete retired…** on the reviewer's **Sources** page.
 
 ## Train and audit
 

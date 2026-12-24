@@ -55,17 +55,19 @@ function activeCountKind(queue){
   return queue==="new"?"new":queue==="intraday"||queue==="interday"?"learning":queue==="review"?"review":null;
 }
 
-// The notice shown after a maintenance run.
-function maintenanceSummary(result,{sourcePath,prune}){
+// The notice shown after a maintenance run. A sync names its scope: `sourcePath` (one
+// path or a list), `rule`, or neither for all sources.
+function maintenanceSummary(result,{sourcePath,rule,mode}={}){
   const scan=result.scan;
-  return (sourcePath?`File synced: ${result.added} added · ${result.updated} updated · ${result.retired} retired.`
-    :prune?`Pruned ${result.removable_cards} cards and ${result.removable_notes} notes.`
-    :`Refresh complete: ${result.added} added · ${result.updated} updated · ${result.cards} total cards.`)
+  const target=sourcePath?(Array.isArray(sourcePath)&&sourcePath.length!==1?`${sourcePath.length} files`:"file"):rule?`rule ${rule}`:"all sources";
+  return (mode==="delete"?`Deleted ${result.deleted_cards} retired cards and ${result.deleted_notes} notes.`
+    :`Synced ${target}: ${result.added} added · ${result.updated} updated · ${result.restored||0} restored · ${result.retired||0} retired.`
+      +(result.retirement_skipped?.length?` Retirement skipped: source unavailable (${result.retirement_skipped.join(", ")}).`:""))
     +` ${scan.parsed_files} files parsed · ${scan.reused_files} reused · ${scan.hashed_files} hashed.`
     +(result.skipped?.length?` ${result.skipped.length} cards skipped by template filters.`:"");
 }
 
-// Refresh results' `when`-filter skips by group/template, each with its source paths.
+// Sync results' `when`-filter skips by group/template, each with its source paths.
 function skippedByTemplate(skipped=[]){
   const groups=new Map();
   for(const item of skipped){const key=`${item.group}/${item.template_key}`;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(item.path);}

@@ -1,12 +1,17 @@
     let sourceSearchQuery="";const expandedSources=new Set();
+    const SYNC_TOOLTIP="Add new cards, retire cards their notes and templates no longer generate, and restore retired cards that are generated again. Keeps schedules and review history.";
+    const DELETE_RETIRED_TOOLTIP="Permanently delete retired cards. Shows a preview first; cards with review history and notes still in your vault are only deleted if you select them.";
     function showConfiguration(section,available){
       if(section==="deck"){showDeckEditor(available);return;}
       homepage.createEl("h2",{text:section==="profiles"?"Scheduling profiles":"Sources"});
       homepage.createEl("button",{text:panel==="profiles"?"Open scheduling profiles":"Open source rules"}).onclick=()=>api.workspace.openLinkText(`${root}/${panel==="profiles"?"config/profiles.json":"config/sources.json"}`,"","tab");
       if(section==="sources"){
+        const actions=homepage.createDiv({cls:"srs-source-actions"});
+        actions.createEl("button",{text:"Sync all",attr:{title:SYNC_TOOLTIP}}).onclick=()=>runMaintenance('sync');
+        actions.createEl("button",{text:"Delete retired…",attr:{"aria-label":"Delete retired cards in all sources",title:DELETE_RETIRED_TOOLTIP}}).onclick=()=>runMaintenance('delete');
         const filters=homepage.createDiv({cls:"srs-card-filters"});
         const search=filters.createEl("input",{type:"search",value:sourceSearchQuery,placeholder:"Search source files or rules…",attr:{"aria-label":"Search source files or rules"}});
-        homepage.createEl("p",{text:"Find a file to sync its cards, or expand a source rule. Sync preserves schedules and review history.",cls:"srs-muted"});
+        homepage.createEl("p",{text:"Sync matches cards to your notes and templates: it adds new cards, retires cards that are no longer generated, and restores retired cards that are generated again. Schedules and review history are kept.",cls:"srs-muted"});
         const results=homepage.createDiv({attr:{role:"status"}}),rulesList=homepage.createDiv({cls:"srs-source-rules"});
         let choices;
         const getChoices=()=>{
@@ -26,7 +31,7 @@
               const row=container.createDiv({cls:"srs-source-file"});
               const link=row.createEl("a",{text:file.path,href:`obsidian://open?vault=${encodeURIComponent(api.vault.getName())}&file=${encodeURIComponent(file.path)}`,attr:{target:"_blank",rel:"noopener"}});
               link.onclick=event=>{event.preventDefault();api.workspace.openLinkText(file.path,"","tab");};
-              row.createEl("button",{text:"Sync",attr:{"aria-label":`Sync ${file.path}`}}).onclick=()=>runMaintenance(false,file.path);
+              row.createEl("button",{text:"Sync",attr:{"aria-label":`Sync ${file.path}`}}).onclick=()=>runMaintenance('sync',{sourcePath:file.path});
               if(file.path.toLowerCase().endsWith(".csv"))row.createEl("button",{text:"Add note",attr:{"aria-label":`Add a note to ${file.path}`}}).onclick=()=>addNoteTo(file.path);
             }
             offset+=30;
@@ -43,9 +48,10 @@
             if(terms.length&&!matches(id+' '+rule.sources.join(' '))&&!files.some(file=>file.rules.includes(id)))continue;
             const row=rulesList.createEl("details",{cls:"srs-source-rule"});
             const summary=row.createEl("summary");summary.createEl("span",{text:id});
-            const sync=summary.createEl("button",{text:"Sync",attr:{"aria-label":`Sync files in ${id}`,title:"Sync the files shown inside this source"}});
-            const selectedFiles=()=>getChoices().filter(file=>file.rules.includes(id)&&(!terms.length||matches(file.path+' '+id)||matches(id+' '+rule.sources.join(' '))));
-            sync.onclick=event=>{event.preventDefault();event.stopPropagation();const paths=selectedFiles().map(file=>file.path);if(paths.length)runMaintenance(false,paths);else notice.textContent='No matching source files to sync.';};
+            const sync=summary.createEl("button",{text:"Sync",attr:{"aria-label":`Sync ${id}`,title:SYNC_TOOLTIP}});
+            sync.onclick=event=>{event.preventDefault();event.stopPropagation();runMaintenance('sync',{rule:id});};
+            const remove=summary.createEl("button",{text:"Delete retired…",attr:{"aria-label":`Delete retired cards in ${id}`,title:DELETE_RETIRED_TOOLTIP}});
+            remove.onclick=event=>{event.preventDefault();event.stopPropagation();runMaintenance('delete',{rule:id});};
             const body=row.createDiv();let filled=false;
             const fill=()=>{
               if(filled)return;filled=true;

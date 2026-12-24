@@ -432,7 +432,7 @@ records with unknown addition times omit it; upgrading does not invent a date.
 
 ## Independent card discovery and profile training
 
-Card discovery runs through **Tools → Refresh cards** in the reviewer;
+Card discovery runs through **Sources → Sync all** (or a rule or file sync) in the reviewer;
 profile training runs through `tools/srs.py train` on desktop.
 The one-time imported-metadata initializer remains `migration/migrate.py init-study`.
 The editable documents (all `format_version: 1`) are:
