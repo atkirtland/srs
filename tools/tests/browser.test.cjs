@@ -1567,18 +1567,49 @@ test('source row sync publishes multiple selected files together and leaves othe
 
 test('review keys follow Anki: Space reveals, then 1-4 or Space rate',()=>{
   const el=sel=>({closest:q=>q.split(',').some(part=>part.trim().startsWith(sel))?{}:null});
-  const key=(k,extra={})=>({key:k,target:el('div'),...extra});
+  const key=(k,extra={})=>({key:k,code:k===' '?'Space':/^\d$/.test(k)?`Digit${k}`:k,target:el('div'),...extra});
   assert.equal(SRS.reviewKey(key(' '),false),'reveal');
   assert.equal(SRS.reviewKey(key('Enter'),false),'reveal');
   assert.equal(SRS.reviewKey(key('1'),false),null);
-  for(const n of [1,2,3,4])assert.equal(SRS.reviewKey(key(String(n)),true),n);
-  assert.equal(SRS.reviewKey(key(' '),true),3);
+  assert.deepEqual(['1','2','3','4'].map(k=>SRS.reviewKey(key(k),true)),['again','hard','good','easy']);
+  assert.equal(SRS.reviewKey(key(' '),true),'good');
   assert.equal(SRS.reviewKey(key('5'),true),null);
   assert.equal(SRS.reviewKey(key('1',{ctrlKey:true}),true),null);
   assert.equal(SRS.reviewKey(key(' ',{repeat:true}),false),null);
   assert.equal(SRS.reviewKey(key('2',{target:el('input')}),true),null);
   assert.equal(SRS.reviewKey(key(' ',{target:el('button')}),false),null);
-  assert.equal(SRS.reviewKey(key('2',{target:el('button')}),true),2);
+  assert.equal(SRS.reviewKey(key('2',{target:el('button')}),true),'hard');
+  // Learned keys replace built-in meanings and only act in their phase.
+  const bindings={reveal:['key:PageDown'],good:['key:PageDown'],again:['key:PageUp'],undo:['key:Digit1']};
+  assert.equal(SRS.reviewKey(key('PageDown'),false,bindings),'reveal');
+  assert.equal(SRS.reviewKey(key('PageDown'),true,bindings),'good');
+  assert.equal(SRS.reviewKey(key('PageUp'),false,bindings),null);
+  assert.equal(SRS.reviewKey(key('1'),true,bindings),'undo');
+  assert.equal(SRS.reviewKey(key('2'),true,bindings),'hard');
+});
+test('controller buttons use standard defaults until a device learns its own',()=>{
+  assert.equal(SRS.reviewInputAction('pad:0',false),'reveal');
+  assert.equal(SRS.reviewInputAction('pad:0',true),'good');
+  assert.deepEqual(['pad:1','pad:2','pad:3'].map(id=>SRS.reviewInputAction(id,true)),['again','hard','easy']);
+  assert.equal(SRS.reviewInputAction('pad:1',false),null);
+  assert.equal(SRS.reviewInputAction('pad:9',true),null);
+  const learned={undo:['pad:0']};
+  assert.equal(SRS.reviewInputAction('pad:0',true,learned),'undo');
+  assert.equal(SRS.reviewInputAction('pad:1',true,learned),'again');
+  assert.equal(SRS.reviewInputName('pad:0'),'Controller A (button 0)');
+  assert.equal(SRS.reviewInputName('pad:20'),'Controller button 20');
+  assert.equal(SRS.reviewInputName('key:KeyJ'),'J');
+  assert.equal(SRS.reviewInputName('key:ArrowRight'),'ArrowRight');
+});
+test('learning a review input frees it only from actions in the same phase',()=>{
+  let b=SRS.bindReviewInput({},'reveal','pad:5');
+  b=SRS.bindReviewInput(b,'good','pad:5');
+  assert.deepEqual(b,{reveal:['pad:5'],good:['pad:5']});
+  b=SRS.bindReviewInput(b,'again','pad:5');
+  assert.deepEqual(b,{reveal:['pad:5'],again:['pad:5']});
+  b=SRS.bindReviewInput(b,'undo','pad:5');
+  assert.deepEqual(b,{undo:['pad:5']});
+  assert.deepEqual(SRS.bindReviewInput({good:['key:KeyG']},'good','key:KeyG'),{good:['key:KeyG']});
 });
 test('review swipes require a deliberate horizontal gesture',()=>{
   assert.equal(SRS.reviewSwipe(-100,10,300),'left');

@@ -2944,19 +2944,58 @@ class ContentCheckProgress {
 function reviewSwipe(dx,dy,elapsed){
   return elapsed<=700&&Math.abs(dx)>=80&&Math.abs(dx)>Math.abs(dy)*2.5?(dx<0?"left":"right"):null;
 }
-// Anki-style review keys: Space/Enter shows the answer, then 1-4 rate it
-// (Space/Enter = Good). Typing in a field, modified keys and held keys are ignored;
-// Space/Enter on a focused control keep their native click.
-function reviewKey(event,revealed){
+// Review inputs: keyboard keys ("key:<code>") and gamepad buttons ("pad:<index>")
+// map to these actions. Each device can learn its own; a learned input replaces
+// any built-in meaning it had.
+const REVIEW_INPUT_ACTIONS=[["reveal","Show answer"],["again","Again"],["hard","Hard"],["good","Good"],["easy","Easy"],["undo","Undo review"]];
+const REVIEW_RATINGS=["again","hard","good","easy"];
+const REVIEW_PHASES={front:["reveal","undo"],back:["again","hard","good","easy","undo"]};
+// Standard-mapping gamepads: A shows the answer then rates Good, B Again, X Hard, Y Easy.
+const DEFAULT_PAD_BINDINGS={reveal:["pad:0"],good:["pad:0"],again:["pad:1"],hard:["pad:2"],easy:["pad:3"]};
+const PAD_BUTTON_NAMES=["A","B","X","Y","LB","RB","LT","RT","Back","Start","Left stick","Right stick","D-pad up","D-pad down","D-pad left","D-pad right"];
+function reviewInputId(event){
+  if(["Shift","Control","Alt","Meta","CapsLock"].includes(event.key))return null;
+  return event.code?`key:${event.code}`:event.key&&event.key!=="Unidentified"?`key:${event.key}`:null;
+}
+function reviewInputName(id){
+  if(id.startsWith("pad:")){const i=Number(id.slice(4));return `Controller ${PAD_BUTTON_NAMES[i]?`${PAD_BUTTON_NAMES[i]} (button ${i})`:`button ${i}`}`;}
+  return id.slice(4).replace(/^Key(?=[A-Z]$)|^Digit(?=\d$)/,"");
+}
+function reviewBoundAction(id,revealed,bindings){
+  return REVIEW_PHASES[revealed?"back":"front"].find(action=>bindings[action]?.includes(id))??null;
+}
+function reviewInputLearned(id,bindings){return Object.values(bindings).some(ids=>ids?.includes(id));}
+// The action an input triggers now; learned inputs, then gamepad defaults.
+function reviewInputAction(id,revealed,bindings={}){
+  if(!id)return null;
+  if(reviewInputLearned(id,bindings))return reviewBoundAction(id,revealed,bindings);
+  return id.startsWith("pad:")?reviewBoundAction(id,revealed,DEFAULT_PAD_BINDINGS):null;
+}
+// Learning an input for an action frees it from actions that could fire in the same
+// phase, so one button can still show the answer and then rate Good.
+function bindReviewInput(bindings,action,id){
+  const next={};
+  for(const [other,ids]of Object.entries(bindings)){
+    const clash=other!==action&&Object.values(REVIEW_PHASES).some(phase=>phase.includes(other)&&phase.includes(action));
+    const kept=(ids||[]).filter(x=>!clash||x!==id);
+    if(kept.length)next[other]=kept;
+  }
+  next[action]=[...new Set([...(next[action]||[]),id])];
+  return next;
+}
+// Anki-style keys: Space/Enter shows the answer, then 1-4 rate it (Space/Enter = Good).
+// Typing in a field, modified keys and held keys are ignored; Space/Enter on a focused
+// control keep their native click.
+function reviewKey(event,revealed,bindings={}){
   if(event.repeat||event.ctrlKey||event.metaKey||event.altKey||event.isComposing)return null;
   const target=event.target;
   if(target?.closest?.("input,textarea,select,[contenteditable]:not([contenteditable=false])"))return null;
-  const key=event.key;
-  if(key===" "||key==="Enter"){
-    if(target?.closest?.("button,a,summary,audio,video"))return null;
-    return revealed?3:"reveal";
-  }
-  return revealed&&/^[1-4]$/.test(key)?Number(key):null;
+  const key=event.key,activates=key===" "||key==="Enter";
+  if(activates&&target?.closest?.("button,a,summary,audio,video"))return null;
+  const id=reviewInputId(event);
+  if(id&&reviewInputLearned(id,bindings))return reviewBoundAction(id,revealed,bindings);
+  if(activates)return revealed?"good":"reveal";
+  return revealed&&/^[1-4]$/.test(key)?REVIEW_RATINGS[Number(key)-1]:null;
 }
 function compactReviewAnswer(front,back,includesFront){
   if(includesFront){front.hidden=true;return;}
@@ -4801,7 +4840,7 @@ function maintenanceFileChoices(rules,io){
 }
 
   if (globalThis.__SRS_TEST__) {
-    globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe,reviewKey, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, splitProfiles, joinProfiles, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserCardTags, browserSearchFields, cardDueDay, compareBrowserCards, browserRowStatus, planBrowserSession, tokenizeQuery, parseQuery, queryToFilter, filterToQuery, queryPredicate, queryDeckProblem, queryNeedsReport, queryDeckScope, metricQuery, toggleQueryTerm, querySuggestions, queryDeckRef, resolveQueryDeck, QUERY_HELP, cardSettingsChanges, cardStatsText, reviewHistoryLine, browserRowText, cardSnippet, cardTitle, answerIsEmpty, skippedByTemplate, templatesSkippedByFilter, State, RATING_LABELS, reviewCardName, catalogProjection, emptyQueueMessage, cardSettingsEvent, answerEvent, withoutLastLogEvent, changedPathEffects, cardDependsOnPath, noteBody, sourceNoteUid, sourceTagList, blockMetadata, templateFields, metadataFilters, contentScanSignature, isTodaysAnswer, activeCountKind, maintenanceSummary, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
+    globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe,reviewKey,reviewInputAction,reviewInputName,bindReviewInput, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, splitProfiles, joinProfiles, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserCardTags, browserSearchFields, cardDueDay, compareBrowserCards, browserRowStatus, planBrowserSession, tokenizeQuery, parseQuery, queryToFilter, filterToQuery, queryPredicate, queryDeckProblem, queryNeedsReport, queryDeckScope, metricQuery, toggleQueryTerm, querySuggestions, queryDeckRef, resolveQueryDeck, QUERY_HELP, cardSettingsChanges, cardStatsText, reviewHistoryLine, browserRowText, cardSnippet, cardTitle, answerIsEmpty, skippedByTemplate, templatesSkippedByFilter, State, RATING_LABELS, reviewCardName, catalogProjection, emptyQueueMessage, cardSettingsEvent, answerEvent, withoutLastLogEvent, changedPathEffects, cardDependsOnPath, noteBody, sourceNoteUid, sourceTagList, blockMetadata, templateFields, metadataFilters, contentScanSignature, isTodaysAnswer, activeCountKind, maintenanceSummary, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
       queueKind, reviewQueueV2, reviewIntervalLabel, nextStateV2, studyDay, studyDayStart, dayNumber, cardSuspended,
       ReviewIndex, appendReview, validateEvent, saveSchedulerConfig, verifySchedulerConfig, parseCSV, indexRows, csvRowUid, searchableText, noteSearchText, csvField, csvLine, csvLayout, csvAddRow, csvReplaceRow, csvFormFields, csvMissingFields, csvDuplicateColumns, csvKeyText, csvDuplicates, csvRowSummary, configuredCards, initialState, prepareTaxonomy, US_STATES};
     return;
@@ -4845,7 +4884,7 @@ function maintenanceFileChoices(rules,io){
     const actions = host.createDiv({cls:"srs-actions"});
     const answerFeedback=host.createDiv({cls:"srs-answer-feedback",attr:{role:"status","aria-live":"polite","aria-atomic":"true"}});
     const secondaryActions=host.createDiv({cls:"srs-secondary-actions"});
-    let swipeAction=null,swipeStart=null,keyAction=null;
+    let swipeAction=null,swipeStart=null,reviewInput=null;
     const interactive="button,a,input,textarea,select,summary,details,[contenteditable],audio,video";
     content.addEventListener("touchstart",event=>{
       swipeStart=null;
@@ -4866,16 +4905,81 @@ function maintenanceFileChoices(rules,io){
       const direction=reviewSwipe(t.clientX-start.x,t.clientY-start.y,Date.now()-start.time);
       if(direction)start.action(direction);
     },{passive:true});
-    // Review keys act only on the reviewer in the active tab, so another open note
-    // or a second reviewer never receives them.
-    const onReviewKey=event=>{
-      if(!keyAction||busy||!host.isConnected||host.getAttribute("data-reviewing")!=="true")return;
+    // Review keys and controller buttons act only on the reviewer in the active tab,
+    // so another open note or a second reviewer never receives them. reviewInput is
+    // {revealed,run(action)} while a card (or a finished queue with Undo) is shown.
+    const reviewBindingsKey=`${identity}:review-inputs`;
+    let reviewBindings={},learnInput=null;
+    try{const saved=JSON.parse(localStorage.getItem(reviewBindingsKey)||"null");if(saved&&typeof saved==="object"&&!Array.isArray(saved))reviewBindings=saved;}catch{}
+    function saveReviewBindings(next){reviewBindings=next;try{localStorage.setItem(reviewBindingsKey,JSON.stringify(next));}catch{}}
+    function reviewInputReady(){
+      if(!reviewInput||busy||!host.isConnected||host.getAttribute("data-reviewing")!=="true"||globalThis.document?.visibilityState==="hidden")return false;
       const leaf=api.workspace?.activeLeaf?.view?.containerEl;
-      if(leaf&&!leaf.contains(host))return;
-      const action=keyAction(event);
-      if(action){event.preventDefault();event.stopPropagation();action();}
+      return !leaf||leaf.contains(host);
+    }
+    const onReviewKey=event=>{
+      if(learnInput&&host.isConnected){
+        const id=event.key==="Escape"?"cancel":reviewInputId(event);
+        if(!id)return;
+        event.preventDefault();event.stopPropagation();learnInput(id);return;
+      }
+      if(!reviewInputReady())return;
+      const action=reviewKey(event,reviewInput.revealed,reviewBindings);
+      if(action){event.preventDefault();event.stopPropagation();reviewInput.run(action);}
     };
     globalThis.document?.addEventListener?.("keydown",onReviewKey,true);
+    // Gamepads have no button events, so poll while one is connected and act on presses.
+    const padButtons=new Map();let padFrame=0;
+    function onPadButton(index){
+      const id=`pad:${index}`;
+      if(learnInput&&host.isConnected){learnInput(id);return;}
+      if(!reviewInputReady())return;
+      const action=reviewInputAction(id,reviewInput.revealed,reviewBindings);
+      if(action)reviewInput.run(action);
+    }
+    function pollPads(){
+      padFrame=0;
+      if(disposed)return;
+      const pads=[...(globalThis.navigator?.getGamepads?.()||[])].filter(Boolean);
+      for(const pad of pads){
+        const before=padButtons.get(pad.index)||[],now=pad.buttons.map(b=>b.pressed);
+        padButtons.set(pad.index,now);
+        now.forEach((pressed,i)=>{if(pressed&&!before[i])onPadButton(i);});
+      }
+      if(pads.length)padFrame=globalThis.requestAnimationFrame(pollPads);
+    }
+    const startPads=()=>{if(!padFrame&&!disposed&&globalThis.requestAnimationFrame)padFrame=globalThis.requestAnimationFrame(pollPads);};
+    globalThis.addEventListener?.("gamepadconnected",startPads);
+    try{if([...(globalThis.navigator?.getGamepads?.()||[])].some(Boolean))startPads();}catch{}
+    const reviewButtonsButton=toolBody.createEl("button",{text:"Review buttons",attr:{title:"Set keys or controller buttons for reviewing on this device"}});
+    reviewButtonsButton.onclick=()=>{tools.open=false;showReviewButtons();};
+    function showReviewButtons(){
+      host.querySelector(".srs-review-buttons")?.remove();
+      const dialog=host.createDiv({cls:"srs-maintenance-dialog srs-review-buttons",attr:{role:"dialog","aria-modal":"true","aria-label":"Review buttons"}});
+      const close=()=>{learnInput=null;dialog.remove();};
+      const render=()=>{
+        dialog.empty();
+        dialog.createEl("h3",{text:"Review buttons"});
+        dialog.createEl("p",{cls:"srs-muted",text:"For this device. Built in: Space or Enter shows the answer, then 1–4 rate it (Space or Enter = Good). A standard controller: A shows the answer then rates Good, B Again, X Hard, Y Easy. A key or button you set here replaces its built-in meaning."});
+        const table=dialog.createEl("table");
+        for(const [action,label]of REVIEW_INPUT_ACTIONS){
+          const row=table.createEl("tr");
+          row.createEl("th",{text:label});
+          const ids=reviewBindings[action]||[];
+          row.createEl("td",{text:ids.length?ids.map(reviewInputName).join(", "):"—"});
+          const cell=row.createEl("td");
+          cell.createEl("button",{text:"Add"}).onclick=()=>{
+            dialog.querySelectorAll("button").forEach(b=>b.disabled=true);
+            row.children[1].textContent="Press a key or controller button… (Esc to cancel)";
+            learnInput=id=>{learnInput=null;if(id!=="cancel")saveReviewBindings(bindReviewInput(reviewBindings,action,id));render();};
+          };
+          if(ids.length)cell.createEl("button",{text:"Clear"}).onclick=()=>{const next={...reviewBindings};delete next[action];saveReviewBindings(next);render();};
+        }
+        if(Object.keys(reviewBindings).length)dialog.createEl("button",{text:"Reset to built-in"}).onclick=()=>{saveReviewBindings({});render();};
+        dialog.createEl("button",{text:"Done"}).onclick=close;
+      };
+      render();
+    }
     const cardName=cardHeader.createEl("h3",{cls:"srs-card-name"});
     const cardMenu=cardHeader.createEl("details",{cls:"srs-tools srs-card-menu"});
     cardMenu.createEl("summary",{text:"⋯",attr:{"aria-label":"Card actions"}});
@@ -4968,6 +5072,7 @@ function maintenanceFileChoices(rules,io){
       globalThis.removeEventListener?.("resize",sizeReviewer);globalThis.visualViewport?.removeEventListener("resize",sizeReviewer);
       globalThis.document?.removeEventListener?.("visibilitychange",onVisible);
       globalThis.document?.removeEventListener?.("keydown",onReviewKey,true);
+      globalThis.removeEventListener?.("gamepadconnected",startPads);if(padFrame)globalThis.cancelAnimationFrame?.(padFrame);padFrame=0;learnInput=null;
       unlockScroller();insetProbe?.remove?.();insetProbe=null;
     }
     const sessionCache=ReviewerSessionCache.forVault(api.vault,api.metadataCache);
@@ -5441,7 +5546,7 @@ function maintenanceFileChoices(rules,io){
       return state;
     }
     function message(e) {notice.textContent=String(e.message||e);}
-    function clearCard() {swipeAction=null;keyAction=null;swipeStart=null;context.empty();front.hidden=false;front.empty();back.empty();actions.empty();secondaryActions.empty();source.empty();cardHeader.hidden=true;cardMenu.hidden=true;cardMenu.open=false;homepage.empty();shown=null;}
+    function clearCard() {swipeAction=null;reviewInput=null;swipeStart=null;context.empty();front.hidden=false;front.empty();back.empty();actions.empty();secondaryActions.empty();source.empty();cardHeader.hidden=true;cardMenu.hidden=true;cardMenu.open=false;homepage.empty();shown=null;}
     // `answer` marks the side so template classes like srs-question-only can apply.
     function displayCardContent(container,text,answer=false) {
       const {html,scripts}=templateScriptParts(text,config.allow_javascript);
@@ -6434,7 +6539,7 @@ function maintenanceFileChoices(rules,io){
       else{showCounts(counts,{...queue,errors:schedulingIndex?.counts(selectedDeck,activeGroup).errors??contentProblems(available).length},activeKind);showErrors(available);}
       if(!card){
         front.textContent=emptyQueueMessage(onDemand,queue.waiting);
-        if(undoReview()){cardHeader.hidden=false;cardMenu.hidden=false;cardName.textContent="Review complete";}
+        if(undoReview()){cardHeader.hidden=false;cardMenu.hidden=false;cardName.textContent="Review complete";reviewInput={revealed:false,run:action=>{if(action==="undo")undoButton.onclick();}};}
         return;
       }
       shown=card;started=Date.now();
@@ -6454,7 +6559,7 @@ function maintenanceFileChoices(rules,io){
       catch(e){message(e);actions.createEl("button",{text:"Rating unavailable"}).disabled=true;return;}
       const reveal=actions.createEl("button",{text:"Show answer",cls:"mod-cta"});
       swipeAction=direction=>{if(direction==="left")reveal.onclick();};
-      keyAction=event=>reviewKey(event,false)==="reveal"?()=>reveal.onclick():null;
+      reviewInput={revealed:false,run:action=>{if(action==="reveal")reveal.onclick();else if(action==="undo")undoButton.onclick();}};
       reveal.onclick=()=>{
         if(busy||shown!==card)return;
         try {
@@ -6463,13 +6568,13 @@ function maintenanceFileChoices(rules,io){
             back.createEl("button",{text:"Open source"}).onclick=()=>api.workspace.openLinkText(card.source.path,"","tab");
           }
           swipeAction=direction=>answer(card,direction==="left"?3:1);
-          keyAction=event=>{const rating=reviewKey(event,true);return rating?()=>answer(card,rating):null;};
+          reviewInput={revealed:true,run:action=>{if(action==="undo")undoButton.onclick();else if(REVIEW_RATINGS.includes(action))answer(card,REVIEW_RATINGS.indexOf(action)+1);}};
           for(const [i,label]of RATING_LABELS.entries()) {
             const now=Date.now();
             const preview=adapter.nextState({card,state:states.get(card.id).state,manifest,now,rating:i+1});
             actions.createEl("button",{text:`${label} (${reviewIntervalLabel(preview,now,manifest.timing)})`,attr:{title:`Shortcut: ${i+1}${i===2?" or Space":""}`}}).onclick=()=>answer(card,i+1);
           }
-        }catch(e){swipeAction=null;keyAction=null;message(e);actions.empty();}
+        }catch(e){swipeAction=null;reviewInput=null;message(e);actions.empty();}
       };
     }
     async function answer(card,rating) {

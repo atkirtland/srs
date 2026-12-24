@@ -283,19 +283,58 @@ class ContentCheckProgress {
 function reviewSwipe(dx,dy,elapsed){
   return elapsed<=700&&Math.abs(dx)>=80&&Math.abs(dx)>Math.abs(dy)*2.5?(dx<0?"left":"right"):null;
 }
-// Anki-style review keys: Space/Enter shows the answer, then 1-4 rate it
-// (Space/Enter = Good). Typing in a field, modified keys and held keys are ignored;
-// Space/Enter on a focused control keep their native click.
-function reviewKey(event,revealed){
+// Review inputs: keyboard keys ("key:<code>") and gamepad buttons ("pad:<index>")
+// map to these actions. Each device can learn its own; a learned input replaces
+// any built-in meaning it had.
+const REVIEW_INPUT_ACTIONS=[["reveal","Show answer"],["again","Again"],["hard","Hard"],["good","Good"],["easy","Easy"],["undo","Undo review"]];
+const REVIEW_RATINGS=["again","hard","good","easy"];
+const REVIEW_PHASES={front:["reveal","undo"],back:["again","hard","good","easy","undo"]};
+// Standard-mapping gamepads: A shows the answer then rates Good, B Again, X Hard, Y Easy.
+const DEFAULT_PAD_BINDINGS={reveal:["pad:0"],good:["pad:0"],again:["pad:1"],hard:["pad:2"],easy:["pad:3"]};
+const PAD_BUTTON_NAMES=["A","B","X","Y","LB","RB","LT","RT","Back","Start","Left stick","Right stick","D-pad up","D-pad down","D-pad left","D-pad right"];
+function reviewInputId(event){
+  if(["Shift","Control","Alt","Meta","CapsLock"].includes(event.key))return null;
+  return event.code?`key:${event.code}`:event.key&&event.key!=="Unidentified"?`key:${event.key}`:null;
+}
+function reviewInputName(id){
+  if(id.startsWith("pad:")){const i=Number(id.slice(4));return `Controller ${PAD_BUTTON_NAMES[i]?`${PAD_BUTTON_NAMES[i]} (button ${i})`:`button ${i}`}`;}
+  return id.slice(4).replace(/^Key(?=[A-Z]$)|^Digit(?=\d$)/,"");
+}
+function reviewBoundAction(id,revealed,bindings){
+  return REVIEW_PHASES[revealed?"back":"front"].find(action=>bindings[action]?.includes(id))??null;
+}
+function reviewInputLearned(id,bindings){return Object.values(bindings).some(ids=>ids?.includes(id));}
+// The action an input triggers now; learned inputs, then gamepad defaults.
+function reviewInputAction(id,revealed,bindings={}){
+  if(!id)return null;
+  if(reviewInputLearned(id,bindings))return reviewBoundAction(id,revealed,bindings);
+  return id.startsWith("pad:")?reviewBoundAction(id,revealed,DEFAULT_PAD_BINDINGS):null;
+}
+// Learning an input for an action frees it from actions that could fire in the same
+// phase, so one button can still show the answer and then rate Good.
+function bindReviewInput(bindings,action,id){
+  const next={};
+  for(const [other,ids]of Object.entries(bindings)){
+    const clash=other!==action&&Object.values(REVIEW_PHASES).some(phase=>phase.includes(other)&&phase.includes(action));
+    const kept=(ids||[]).filter(x=>!clash||x!==id);
+    if(kept.length)next[other]=kept;
+  }
+  next[action]=[...new Set([...(next[action]||[]),id])];
+  return next;
+}
+// Anki-style keys: Space/Enter shows the answer, then 1-4 rate it (Space/Enter = Good).
+// Typing in a field, modified keys and held keys are ignored; Space/Enter on a focused
+// control keep their native click.
+function reviewKey(event,revealed,bindings={}){
   if(event.repeat||event.ctrlKey||event.metaKey||event.altKey||event.isComposing)return null;
   const target=event.target;
   if(target?.closest?.("input,textarea,select,[contenteditable]:not([contenteditable=false])"))return null;
-  const key=event.key;
-  if(key===" "||key==="Enter"){
-    if(target?.closest?.("button,a,summary,audio,video"))return null;
-    return revealed?3:"reveal";
-  }
-  return revealed&&/^[1-4]$/.test(key)?Number(key):null;
+  const key=event.key,activates=key===" "||key==="Enter";
+  if(activates&&target?.closest?.("button,a,summary,audio,video"))return null;
+  const id=reviewInputId(event);
+  if(id&&reviewInputLearned(id,bindings))return reviewBoundAction(id,revealed,bindings);
+  if(activates)return revealed?"good":"reveal";
+  return revealed&&/^[1-4]$/.test(key)?REVIEW_RATINGS[Number(key)-1]:null;
 }
 function compactReviewAnswer(front,back,includesFront){
   if(includesFront){front.hidden=true;return;}

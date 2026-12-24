@@ -26,6 +26,9 @@ sort order. Toggles beside the button add new, not-yet-due, or suspended cards;
 after an answer. Answers reschedule normally; early
 answers don't use up the daily review limit and are left out of recall analytics.
 **Analytics** shows recall, time spent, and repeated Again answers.
+While reviewing, Space or Enter shows the answer, then 1–4 rate it (Space or Enter = Good).
+A standard gamepad works too: A shows the answer then rates Good, B Again, X Hard, Y Easy.
+**Tools → Review buttons** sets other keys or controller buttons (including Undo) for each device.
 
 ## Set up
 

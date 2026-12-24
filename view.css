@@ -252,3 +252,7 @@
 .ankobs-srs .srs-maintenance-dialog details { margin: .3rem 0; }
 .ankobs-srs .srs-maintenance-dialog details details { margin-left: 1rem; }
 .ankobs-srs .srs-maintenance-dialog button { margin: .75rem .5rem 0 0; }
+.ankobs-srs .srs-review-buttons table { width: 100%; border-collapse: collapse; }
+.ankobs-srs .srs-review-buttons th { text-align: left; white-space: nowrap; padding-right: 1rem; }
+.ankobs-srs .srs-review-buttons td { padding: .25rem .5rem .25rem 0; }
+.ankobs-srs .srs-review-buttons td button { margin: 0 .25rem 0 0; }
