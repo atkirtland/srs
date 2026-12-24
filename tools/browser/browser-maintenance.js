@@ -227,7 +227,7 @@ class CardMaintenance {
       const source=[...previous.keys()][0],target=[...destinations.keys()][0],key=canonical([source,target]);
       if(!batches.has(key))batches.set(key,{source,target,notes:[]});batches.get(key).notes.push([previous.get(source),destinations.get(target)]);
     }
-    let count=0;
+    let count=0;const converted=[],retiredByMapping=[];
     for(const batch of batches.values()){
       this.check();const oldKeys=[...new Set(batch.notes.flatMap(([before])=>before.map(c=>c.template_key)))].sort(),newKeys=[...new Set(batch.notes.flatMap(([,after])=>after.map(c=>c.template_key)))].sort();
       const mapping=await this.options.chooseMapping?.({old_type:batch.source,new_type:batch.target,notes:batch.notes.length,cards:batch.notes.reduce((s,[c])=>s+c.length,0),old_templates:oldKeys,new_templates:newKeys});
@@ -241,13 +241,13 @@ class CardMaintenance {
           const item=matches[0],identity=item&&canonical([item.template_key,item.anki_ordinal]);if(identity&&used.has(identity))throw Error('Multiple cards map to one destination');used.add(identity);
           const note=bindings.find(n=>n.note_uid===card.note_uid&&n.group===batch.target);
           for(const retired of cards)if(retired.retired&&retired.note_uid===card.note_uid)Object.assign(retired,{group:note.group,source:note.source});
-          if(!item)Object.assign(card,{retired:true,group:note.group,source:note.source});
-          else {for(const k of ['group','source','template_key','anki_notetype','anki_ordinal'])card[k]=item[k];delete card.cloze;if(item.cloze)card.cloze=true;}
+          if(!item){Object.assign(card,{retired:true,group:note.group,source:note.source});retiredByMapping.push(card);}
+          else {converted.push(card);for(const k of ['group','source','template_key','anki_notetype','anki_ordinal'])card[k]=item[k];delete card.cloze;if(item.cloze)card.cloze=true;}
           count++;
         }
       }
     }
-    return {count,batches:batches.size};
+    return {count,batches:batches.size,converted,retired:retiredByMapping};
   }
   async references(){
     const referenced=new Set();for(const file of this.io.files().filter(f=>f.path.startsWith(this.data+'/reviews/')&&f.path.endsWith('.jsonl'))){
@@ -290,6 +290,7 @@ class CardMaintenance {
     }else{
       const retiredBefore=new Set(cards.filter(c=>c.retired).map(c=>c.id));
       const conversions=await this.conversions(cards,discovered.found,discovered.bindings);let added=0,restored=0,updated=conversions.count;
+      const record=c=>({card_id:c.id,rule:c.group??null,template:c.template_key??null,source:c.source?.path||null}),changes={added:[],updated:conversions.converted.map(record),restored:[]};
       // Active cards win; retired cards in scope can be restored, except ones a type
       // mapping just retired, since the user chose not to carry them over.
       const known=new Map(),ids=new Set(cards.map(c=>c.id)),cardKey=c=>canonical([c.group,c.note_uid,c.template_key,c.anki_ordinal]);
@@ -300,19 +301,19 @@ class CardMaintenance {
       if([...proposals.values()].some(s=>s.size>1))throw Error('Multiple rules bind the same imported card');
       const now=this.options.now?.()??Date.now();
       for(const item of discovered.found){this.check();const key=canonical([item.group,item.note_uid,item.template_key,item.anki_ordinal]);let previous=known.get(key);
-        if(previous){if(previous.retired){delete previous.retired;restored++;}if(canonical(previous.source)!==canonical(item.source)){previous.source=item.source;updated++;}continue;}
+        if(previous){const wasRetired=previous.retired;if(wasRetired){delete previous.retired;restored++;}if(canonical(previous.source)!==canonical(item.source)){previous.source=item.source;updated++;if(!wasRetired)changes.updated.push(record(previous));}if(wasRetired)changes.restored.push(record(previous));continue;}
         const imported=unbound.get(canonical([item.note_uid,item.anki_notetype,item.anki_ordinal]));
-        if(imported){if(imported.length!==1)throw Error('Ambiguous imported card binding');previous=imported[0];Object.assign(previous,{group:item.group,template_key:item.template_key,source:item.source,...(item.cloze?{cloze:true}:{})});known.set(key,previous);updated++;continue;}
+        if(imported){if(imported.length!==1)throw Error('Ambiguous imported card binding');previous=imported[0];Object.assign(previous,{group:item.group,template_key:item.template_key,source:item.source,...(item.cloze?{cloze:true}:{})});known.set(key,previous);updated++;changes.updated.push(record(previous));continue;}
         if(item.cloze&&cards.some(c=>!c.retired&&c.group===item.group&&c.note_uid===item.note_uid&&c.anki_ordinal===item.anki_ordinal&&c.anki_notetype===item.anki_notetype))continue;
         const template=input.templates.groups[item.group].templates.find(t=>t.key===item.template_key),suffix=item.template_key+(item.anki_ordinal!==template.anki_ordinal?`:cloze:${item.anki_ordinal}`:'');
         const id=await maintenanceCardId(item.group,item.note_uid,suffix);if(ids.has(id))throw Error(`Card identity collision: ${id}`);
         const state={due:now,queue:0,state:0,stability:0,difficulty:0,reps:0,lapses:0,elapsed_days:0,scheduled_days:0,learning_steps:0};
         const card={...item,id,anki_card_id:null,active:true,supported:true,queue:0,card_type:0,due_ms:now,anki_due:0,baseline:state,scheduling:{queue:0},memory:{}};
-        cards.push(card);known.set(key,card);ids.add(id);added++;
+        cards.push(card);known.set(key,card);ids.add(id);added++;changes.added.push(record(card));
       }
       // Retire cards in scope that their sources no longer generate. An unreadable source
       // would look like deleted content, so any missing source in scope skips retirement.
-      const retiredCards=[];let retirementSkipped=false;
+      const retiredCards=conversions.retired.map(record);let retirementSkipped=false;
       const blocking=this.options.sourcePath?[]:discovered.issues.filter(issue=>!this.options.rule||issue.rule===this.options.rule);
       if(blocking.length)retirementSkipped=true;
       else{
@@ -332,10 +333,10 @@ class CardMaintenance {
           const liveIds=new Set([...live].map(key=>JSON.parse(key)[1]));
           if(absent.some(c=>liveIds.has(c.note_uid)))throw Error('A source identity moved to another file or type; run Sync all to reconcile it');
         }
-        for(const card of missing){card.retired=true;retiredCards.push({card_id:card.id,rule:card.group,template:card.template_key,source:card.source?.path||null});}
+        for(const card of missing){card.retired=true;retiredCards.push(record(card));}
       }
       const separated=await this.separate(cards);notes=separated.notes;stored=separated.cards;
-      result={added,updated,restored,retired:retiredCards.length,retired_cards:retiredCards,...(retirementSkipped?{retirement_skipped:blocking.map(i=>i.path)}:{}),cards:cards.length,issues:discovered.issues,skipped:discovered.skipped,type_conversions:conversions.batches,scan:this.stats};
+      result={added,updated,restored,retired:retiredCards.length,added_cards:changes.added,updated_cards:changes.updated,restored_cards:changes.restored,retired_cards:retiredCards,...(retirementSkipped?{retirement_skipped:blocking.map(i=>i.path)}:{}),cards:cards.length,issues:discovered.issues,skipped:discovered.skipped,type_conversions:conversions.batches,scan:this.stats};
     }
     this.check();for(const [path,stamp]of this.observed)if(canonical(this.io.stat(path))!==stamp)throw Error(`Source changed during scan: ${path}`);const after=await this.inputs(),finalSignature=await this.fingerprint(after,prune);
     // Only our own identity insertions may change input versions during discovery.
@@ -361,7 +362,7 @@ class CardMaintenance {
     const {catalog,input}=plan,stored=catalog.cards.filter(c=>!remove.has(c.id)),used=new Set(stored.map(c=>c.note_id));
     const affected=new Set(catalog.cards.filter(c=>remove.has(c.id)).map(c=>c.note_id)),notes=catalog.notes.filter(n=>!affected.has(n.id)||used.has(n.id));
     const published=this.publication(catalog,notes,stored,input);
-    return {...plan,...published,result:{...plan.result,deleted_cards:remove.size,deleted_notes:catalog.notes.length-notes.length,revision:published.manifest.revision}};
+    return {...plan,...published,result:{...plan.result,deleted:plan.result.candidates.filter(c=>remove.has(c.card_id)),deleted_cards:remove.size,deleted_notes:catalog.notes.length-notes.length,revision:published.manifest.revision}};
   }
   async separate(cards){
     const existing=new Map();for(const card of cards)if(card.note_id){const key=canonical([card.group??null,card.note_uid??null]);if(existing.has(key)&&existing.get(key)!==card.note_id)throw Error('Conflicting persistent note identities');existing.set(key,card.note_id);}

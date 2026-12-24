@@ -247,3 +247,8 @@
 /* Limits take the count's own blue/green; inherited ones are a paler shade. */
 .ankobs-srs .srs-limit-own { color: inherit; }
 .ankobs-srs .srs-limit-inherited { color: color-mix(in srgb, currentColor 55%, var(--background-primary, transparent)); }
+.ankobs-srs .srs-maintenance-dialog { position: fixed; z-index: 50; top: 50%; left: 50%; transform: translate(-50%,-50%); width: min(40rem, calc(100vw - 2rem)); max-height: calc(100vh - 4rem); overflow-y: auto; padding: 1rem 1.25rem; background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 8px; box-shadow: 0 0 0 100vmax rgba(0,0,0,.35), 0 8px 24px rgba(0,0,0,.3); }
+.ankobs-srs .srs-maintenance-dialog h3 { margin-top: 0; }
+.ankobs-srs .srs-maintenance-dialog details { margin: .3rem 0; }
+.ankobs-srs .srs-maintenance-dialog details details { margin-left: 1rem; }
+.ankobs-srs .srs-maintenance-dialog button { margin: .75rem .5rem 0 0; }

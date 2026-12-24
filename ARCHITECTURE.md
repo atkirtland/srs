@@ -160,7 +160,7 @@ templates, retires cards in scope that their notes no longer generate (a `when`
 filter now excludes the note, a template was disabled or removed, or the note was
 deleted), and restores retired cards that are generated again. Retiring sets
 `retired: true` on the card record and keeps its ID, schedule and history. The
-reviewer asks before a sync retires cards. A missing identity is looked up across
+reviewer asks before a sync retires cards, then lists every added, updated, restored and retired card. A missing identity is looked up across
 all configured sources first, so a note that moved is not retired. If any source
 location in scope is unavailable, sync still adds and updates but skips
 retirement, so an incomplete mount cannot look like deleted notes. Cards whose

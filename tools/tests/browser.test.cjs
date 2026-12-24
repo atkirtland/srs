@@ -1291,7 +1291,7 @@ test('delete retired lists only retired cards, flags deleted notes and history, 
   assert.deepEqual([...by.values()].map(c=>[c.gone,c.history]),[[true,true],[true,false],[false,false]]);
   await assert.rejects(e.apply(plan),/Choose which/);
   await assert.rejects(Promise.resolve().then(()=>e.selectDeletion(plan,['not-listed'])),/Only listed/);
-  const chosen=e.selectDeletion(plan,[cards[1].id]);assert.equal(chosen.result.deleted_cards,1);assert.equal(chosen.result.deleted_notes,1);
+  const chosen=e.selectDeletion(plan,[cards[1].id]);assert.equal(chosen.result.deleted_cards,1);assert.deepEqual(chosen.result.deleted.map(c=>c.card_id),[cards[1].id]);assert.equal(chosen.result.deleted_notes,1);
   await e.apply(chosen);assert.deepEqual(f.json('srs/data/cards/cards-00000.json').map(c=>c.id),[cards[0].id,cards[2].id]);
   assert.equal(f.json('srs/data/notes/notes-00000.json').length,2);
   f.files.delete('words.csv');await assert.rejects(f.engine().plan('delete'),/Source unavailable/);
@@ -1305,7 +1305,8 @@ test('sync all retires and restores across sources, keeping card identity and hi
   e=f.engine();let plan=await e.plan();assert.equal(plan.result.retired,1);assert.deepEqual(plan.result.retired_cards.map(c=>c.card_id),[card.id]);await e.apply(plan);
   assert.equal(f.json('srs/data/cards/cards-00000.json')[0].retired,true);
   f.put('words.csv','anki_note_id,word\n1,one\n');
-  e=f.engine();plan=await e.plan();assert.equal(plan.result.restored,1);assert.equal(plan.result.added,0,'a returning note restores its card instead of adding one');await e.apply(plan);
+  e=f.engine();plan=await e.plan();assert.equal(plan.result.restored,1);assert.equal(plan.result.added,0,'a returning note restores its card instead of adding one');
+  assert.deepEqual(plan.result.restored_cards.map(c=>[c.card_id,c.rule,c.source]),[[card.id,'words','words.csv']]);assert.deepEqual([plan.result.added_cards,plan.result.updated_cards,plan.result.retired_cards],[[],[],[]]);await e.apply(plan);
   const cards=f.json('srs/data/cards/cards-00000.json');assert.equal(cards.length,1);assert.equal(cards[0].retired,undefined);assert.deepEqual(cards[0].baseline,card.baseline);
 });
 
@@ -1348,7 +1349,7 @@ test('maintenance batches type changes and preserves card IDs, note IDs, history
   const f=maintenanceFixture();let e=f.engine();await e.apply(await e.plan());const before=f.json('srs/data/cards/cards-00000.json')[0];
   const sources=f.json('srs/config/sources.json');sources.rules.other={...f.rule,sources:['other.csv']};f.put('srs/config/sources.json',sources);
   const config=f.json('srs/config/cards.json');config.rules.other={profile:'p',templates:['read']};config.groups.other={templates:[{...f.template,anki_notetype:'Other'}]};f.put('srs/config/cards.json',config);f.put('other.csv',f.files.get('words.csv').text);f.put('words.csv','anki_note_id,word\n');
-  let calls=0;e=f.engine({chooseMapping:async plan=>{calls++;assert.equal(plan.notes,1);return {read:'read'};}});const plan=await e.plan();assert.equal(plan.result.added,0);await e.apply(plan);assert.equal(calls,1);
+  let calls=0;e=f.engine({chooseMapping:async plan=>{calls++;assert.equal(plan.notes,1);return {read:'read'};}});const plan=await e.plan();assert.equal(plan.result.added,0);assert.equal(plan.result.updated_cards.length,plan.result.updated,'converted cards are listed as updated');await e.apply(plan);assert.equal(calls,1);
   const after=f.json('srs/data/cards/cards-00000.json')[0];assert.equal(after.id,before.id);assert.equal(after.note_id,before.note_id);assert.equal(after.added_at,before.added_at);assert.deepEqual(after.baseline,before.baseline);assert.equal(f.json('srs/data/notes/notes-00000.json')[0].rule_id,'other');
 });
 
@@ -1375,7 +1376,7 @@ test('mapping cancellation and retirement retain history; retired cards are list
   const f=maintenanceFixture();let e=f.engine();await e.apply(await e.plan());const before=f.files.get('srs/data/cards/cards-00000.json').text;
   const sources=f.json('srs/config/sources.json');sources.rules.other={...f.rule,sources:['other.csv']};f.put('srs/config/sources.json',sources);const cfg=f.json('srs/config/cards.json');cfg.rules.other={profile:'p',templates:['read']};cfg.groups.other={templates:[f.template]};f.put('srs/config/cards.json',cfg);f.put('other.csv',f.files.get('words.csv').text);f.put('words.csv','anki_note_id,word\n');
   await assert.rejects(f.engine({chooseMapping:()=>null}).plan(),/cancelled/);assert.equal(f.files.get('srs/data/cards/cards-00000.json').text,before);
-  e=f.engine({chooseMapping:()=>({read:null})});await e.apply(await e.plan());const cards=f.json('srs/data/cards/cards-00000.json');assert.equal(cards.length,2);assert.equal(cards[0].retired,true);f.put('other.csv','anki_note_id,word\n');const retired=await f.engine().plan('delete');assert.deepEqual(retired.result.candidates.map(c=>[c.card_id,c.gone]),[[cards[0].id,true]]);
+  e=f.engine({chooseMapping:()=>({read:null})});const mapped=await e.plan();assert.equal(mapped.result.retired_cards.length,1,'cards retired in the mapping dialog are listed');await e.apply(mapped);const cards=f.json('srs/data/cards/cards-00000.json');assert.equal(cards.length,2);assert.equal(cards[0].retired,true);f.put('other.csv','anki_note_id,word\n');const retired=await f.engine().plan('delete');assert.deepEqual(retired.result.candidates.map(c=>[c.card_id,c.gone]),[[cards[0].id,true]]);
 });
 
 test('maintenance parses real YAML without require or Obsidian module access',async()=>{

@@ -60,7 +60,7 @@ use one search language; [QUERY.md](QUERY.md) lists its terms.
 - **Sources → Sync all / Sync** (per source rule or file, also in the card menu):
   match cards to your notes and templates. Sync adds new cards, retires cards
   that are no longer generated, and restores retired cards that are generated
-  again, keeping schedules and history. It asks before retiring.
+  again, keeping schedules and history. It asks before retiring, then a popup lists what changed.
 - **Sources → Delete retired…** (all, or per source rule): permanently delete
   retired cards after a preview. Cards whose notes were deleted from the vault are
   selected by default; notes still in the vault and cards with review history are
