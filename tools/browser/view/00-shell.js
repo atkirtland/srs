@@ -37,7 +37,7 @@
     const actions = host.createDiv({cls:"srs-actions"});
     const answerFeedback=host.createDiv({cls:"srs-answer-feedback",attr:{role:"status","aria-live":"polite","aria-atomic":"true"}});
     const secondaryActions=host.createDiv({cls:"srs-secondary-actions"});
-    let swipeAction=null,swipeStart=null;
+    let swipeAction=null,swipeStart=null,keyAction=null;
     const interactive="button,a,input,textarea,select,summary,details,[contenteditable],audio,video";
     content.addEventListener("touchstart",event=>{
       swipeStart=null;
@@ -58,6 +58,16 @@
       const direction=reviewSwipe(t.clientX-start.x,t.clientY-start.y,Date.now()-start.time);
       if(direction)start.action(direction);
     },{passive:true});
+    // Review keys act only on the reviewer in the active tab, so another open note
+    // or a second reviewer never receives them.
+    const onReviewKey=event=>{
+      if(!keyAction||busy||!host.isConnected||host.getAttribute("data-reviewing")!=="true")return;
+      const leaf=api.workspace?.activeLeaf?.view?.containerEl;
+      if(leaf&&!leaf.contains(host))return;
+      const action=keyAction(event);
+      if(action){event.preventDefault();event.stopPropagation();action();}
+    };
+    globalThis.document?.addEventListener?.("keydown",onReviewKey,true);
     const cardName=cardHeader.createEl("h3",{cls:"srs-card-name"});
     const cardMenu=cardHeader.createEl("details",{cls:"srs-tools srs-card-menu"});
     cardMenu.createEl("summary",{text:"⋯",attr:{"aria-label":"Card actions"}});
@@ -149,5 +159,6 @@
     function removeSizeListeners(){
       globalThis.removeEventListener?.("resize",sizeReviewer);globalThis.visualViewport?.removeEventListener("resize",sizeReviewer);
       globalThis.document?.removeEventListener?.("visibilitychange",onVisible);
+      globalThis.document?.removeEventListener?.("keydown",onReviewKey,true);
       unlockScroller();insetProbe?.remove?.();insetProbe=null;
     }

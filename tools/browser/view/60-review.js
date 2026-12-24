@@ -130,6 +130,7 @@
       catch(e){message(e);actions.createEl("button",{text:"Rating unavailable"}).disabled=true;return;}
       const reveal=actions.createEl("button",{text:"Show answer",cls:"mod-cta"});
       swipeAction=direction=>{if(direction==="left")reveal.onclick();};
+      keyAction=event=>reviewKey(event,false)==="reveal"?()=>reveal.onclick():null;
       reveal.onclick=()=>{
         if(busy||shown!==card)return;
         try {
@@ -138,12 +139,13 @@
             back.createEl("button",{text:"Open source"}).onclick=()=>api.workspace.openLinkText(card.source.path,"","tab");
           }
           swipeAction=direction=>answer(card,direction==="left"?3:1);
+          keyAction=event=>{const rating=reviewKey(event,true);return rating?()=>answer(card,rating):null;};
           for(const [i,label]of RATING_LABELS.entries()) {
             const now=Date.now();
             const preview=adapter.nextState({card,state:states.get(card.id).state,manifest,now,rating:i+1});
-            actions.createEl("button",{text:`${label} (${reviewIntervalLabel(preview,now,manifest.timing)})`}).onclick=()=>answer(card,i+1);
+            actions.createEl("button",{text:`${label} (${reviewIntervalLabel(preview,now,manifest.timing)})`,attr:{title:`Shortcut: ${i+1}${i===2?" or Space":""}`}}).onclick=()=>answer(card,i+1);
           }
-        }catch(e){swipeAction=null;message(e);actions.empty();}
+        }catch(e){swipeAction=null;keyAction=null;message(e);actions.empty();}
       };
     }
     async function answer(card,rating) {

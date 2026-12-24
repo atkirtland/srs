@@ -283,6 +283,20 @@ class ContentCheckProgress {
 function reviewSwipe(dx,dy,elapsed){
   return elapsed<=700&&Math.abs(dx)>=80&&Math.abs(dx)>Math.abs(dy)*2.5?(dx<0?"left":"right"):null;
 }
+// Anki-style review keys: Space/Enter shows the answer, then 1-4 rate it
+// (Space/Enter = Good). Typing in a field, modified keys and held keys are ignored;
+// Space/Enter on a focused control keep their native click.
+function reviewKey(event,revealed){
+  if(event.repeat||event.ctrlKey||event.metaKey||event.altKey||event.isComposing)return null;
+  const target=event.target;
+  if(target?.closest?.("input,textarea,select,[contenteditable]:not([contenteditable=false])"))return null;
+  const key=event.key;
+  if(key===" "||key==="Enter"){
+    if(target?.closest?.("button,a,summary,audio,video"))return null;
+    return revealed?3:"reveal";
+  }
+  return revealed&&/^[1-4]$/.test(key)?Number(key):null;
+}
 function compactReviewAnswer(front,back,includesFront){
   if(includesFront){front.hidden=true;return;}
   // Hide repeated question blocks, retaining the full answer and changed clozes.

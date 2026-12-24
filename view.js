@@ -2944,6 +2944,20 @@ class ContentCheckProgress {
 function reviewSwipe(dx,dy,elapsed){
   return elapsed<=700&&Math.abs(dx)>=80&&Math.abs(dx)>Math.abs(dy)*2.5?(dx<0?"left":"right"):null;
 }
+// Anki-style review keys: Space/Enter shows the answer, then 1-4 rate it
+// (Space/Enter = Good). Typing in a field, modified keys and held keys are ignored;
+// Space/Enter on a focused control keep their native click.
+function reviewKey(event,revealed){
+  if(event.repeat||event.ctrlKey||event.metaKey||event.altKey||event.isComposing)return null;
+  const target=event.target;
+  if(target?.closest?.("input,textarea,select,[contenteditable]:not([contenteditable=false])"))return null;
+  const key=event.key;
+  if(key===" "||key==="Enter"){
+    if(target?.closest?.("button,a,summary,audio,video"))return null;
+    return revealed?3:"reveal";
+  }
+  return revealed&&/^[1-4]$/.test(key)?Number(key):null;
+}
 function compactReviewAnswer(front,back,includesFront){
   if(includesFront){front.hidden=true;return;}
   // Hide repeated question blocks, retaining the full answer and changed clozes.
@@ -4787,7 +4801,7 @@ function maintenanceFileChoices(rules,io){
 }
 
   if (globalThis.__SRS_TEST__) {
-    globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, splitProfiles, joinProfiles, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserCardTags, browserSearchFields, cardDueDay, compareBrowserCards, browserRowStatus, planBrowserSession, tokenizeQuery, parseQuery, queryToFilter, filterToQuery, queryPredicate, queryDeckProblem, queryNeedsReport, queryDeckScope, metricQuery, toggleQueryTerm, querySuggestions, queryDeckRef, resolveQueryDeck, QUERY_HELP, cardSettingsChanges, cardStatsText, reviewHistoryLine, browserRowText, cardSnippet, cardTitle, answerIsEmpty, skippedByTemplate, templatesSkippedByFilter, State, RATING_LABELS, reviewCardName, catalogProjection, emptyQueueMessage, cardSettingsEvent, answerEvent, withoutLastLogEvent, changedPathEffects, cardDependsOnPath, noteBody, sourceNoteUid, sourceTagList, blockMetadata, templateFields, metadataFilters, contentScanSignature, isTodaysAnswer, activeCountKind, maintenanceSummary, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
+    globalThis.SRS = {createScheduler,reviewAnalytics,reviewAudit,AUDIT,AUDIT_REASONS, reviewObservation,reviewSwipe,reviewKey, compactReviewAnswer,maintenanceFileChoices,maintenanceMetadata,CardMaintenance, MaintenanceCache, maintenanceIdentity, maintenanceCardId, maintenanceQuestion, CatalogPublisher,ReviewerSessionCache, CatalogCache, ContentCheckProgress, preparePresidents, groupContentErrors, SchedulingIndex, SchedulingOrder, readCatalogPartitions, studyMemberships, composeStudyDocuments, splitProfiles, joinProfiles, hydrateCatalog, sourceBlocks, validateStudy, validateStudyFilter, matchesStudyFilter, browserCardTags, browserSearchFields, cardDueDay, compareBrowserCards, browserRowStatus, planBrowserSession, tokenizeQuery, parseQuery, queryToFilter, filterToQuery, queryPredicate, queryDeckProblem, queryNeedsReport, queryDeckScope, metricQuery, toggleQueryTerm, querySuggestions, queryDeckRef, resolveQueryDeck, QUERY_HELP, cardSettingsChanges, cardStatsText, reviewHistoryLine, browserRowText, cardSnippet, cardTitle, answerIsEmpty, skippedByTemplate, templatesSkippedByFilter, State, RATING_LABELS, reviewCardName, catalogProjection, emptyQueueMessage, cardSettingsEvent, answerEvent, withoutLastLogEvent, changedPathEffects, cardDependsOnPath, noteBody, sourceNoteUid, sourceTagList, blockMetadata, templateFields, metadataFilters, contentScanSignature, isTodaysAnswer, activeCountKind, maintenanceSummary, studyDayOfDate, dateOfStudyDay, studyProfileId, studyRuntimeManifest, studyDeckTree, studyDeckMatches, studyFilterNeedsMetadata, schedulerV2, effectiveSettings, renderV2, templateScriptParts, runTemplateScripts, resolveImageEmbeds, transformField, fieldsFromNote,
       queueKind, reviewQueueV2, reviewIntervalLabel, nextStateV2, studyDay, studyDayStart, dayNumber, cardSuspended,
       ReviewIndex, appendReview, validateEvent, saveSchedulerConfig, verifySchedulerConfig, parseCSV, indexRows, csvRowUid, searchableText, noteSearchText, csvField, csvLine, csvLayout, csvAddRow, csvReplaceRow, csvFormFields, csvMissingFields, csvDuplicateColumns, csvKeyText, csvDuplicates, csvRowSummary, configuredCards, initialState, prepareTaxonomy, US_STATES};
     return;
@@ -4831,7 +4845,7 @@ function maintenanceFileChoices(rules,io){
     const actions = host.createDiv({cls:"srs-actions"});
     const answerFeedback=host.createDiv({cls:"srs-answer-feedback",attr:{role:"status","aria-live":"polite","aria-atomic":"true"}});
     const secondaryActions=host.createDiv({cls:"srs-secondary-actions"});
-    let swipeAction=null,swipeStart=null;
+    let swipeAction=null,swipeStart=null,keyAction=null;
     const interactive="button,a,input,textarea,select,summary,details,[contenteditable],audio,video";
     content.addEventListener("touchstart",event=>{
       swipeStart=null;
@@ -4852,6 +4866,16 @@ function maintenanceFileChoices(rules,io){
       const direction=reviewSwipe(t.clientX-start.x,t.clientY-start.y,Date.now()-start.time);
       if(direction)start.action(direction);
     },{passive:true});
+    // Review keys act only on the reviewer in the active tab, so another open note
+    // or a second reviewer never receives them.
+    const onReviewKey=event=>{
+      if(!keyAction||busy||!host.isConnected||host.getAttribute("data-reviewing")!=="true")return;
+      const leaf=api.workspace?.activeLeaf?.view?.containerEl;
+      if(leaf&&!leaf.contains(host))return;
+      const action=keyAction(event);
+      if(action){event.preventDefault();event.stopPropagation();action();}
+    };
+    globalThis.document?.addEventListener?.("keydown",onReviewKey,true);
     const cardName=cardHeader.createEl("h3",{cls:"srs-card-name"});
     const cardMenu=cardHeader.createEl("details",{cls:"srs-tools srs-card-menu"});
     cardMenu.createEl("summary",{text:"⋯",attr:{"aria-label":"Card actions"}});
@@ -4943,6 +4967,7 @@ function maintenanceFileChoices(rules,io){
     function removeSizeListeners(){
       globalThis.removeEventListener?.("resize",sizeReviewer);globalThis.visualViewport?.removeEventListener("resize",sizeReviewer);
       globalThis.document?.removeEventListener?.("visibilitychange",onVisible);
+      globalThis.document?.removeEventListener?.("keydown",onReviewKey,true);
       unlockScroller();insetProbe?.remove?.();insetProbe=null;
     }
     const sessionCache=ReviewerSessionCache.forVault(api.vault,api.metadataCache);
@@ -5416,7 +5441,7 @@ function maintenanceFileChoices(rules,io){
       return state;
     }
     function message(e) {notice.textContent=String(e.message||e);}
-    function clearCard() {swipeAction=null;swipeStart=null;context.empty();front.hidden=false;front.empty();back.empty();actions.empty();secondaryActions.empty();source.empty();cardHeader.hidden=true;cardMenu.hidden=true;cardMenu.open=false;homepage.empty();shown=null;}
+    function clearCard() {swipeAction=null;keyAction=null;swipeStart=null;context.empty();front.hidden=false;front.empty();back.empty();actions.empty();secondaryActions.empty();source.empty();cardHeader.hidden=true;cardMenu.hidden=true;cardMenu.open=false;homepage.empty();shown=null;}
     // `answer` marks the side so template classes like srs-question-only can apply.
     function displayCardContent(container,text,answer=false) {
       const {html,scripts}=templateScriptParts(text,config.allow_javascript);
@@ -6429,6 +6454,7 @@ function maintenanceFileChoices(rules,io){
       catch(e){message(e);actions.createEl("button",{text:"Rating unavailable"}).disabled=true;return;}
       const reveal=actions.createEl("button",{text:"Show answer",cls:"mod-cta"});
       swipeAction=direction=>{if(direction==="left")reveal.onclick();};
+      keyAction=event=>reviewKey(event,false)==="reveal"?()=>reveal.onclick():null;
       reveal.onclick=()=>{
         if(busy||shown!==card)return;
         try {
@@ -6437,12 +6463,13 @@ function maintenanceFileChoices(rules,io){
             back.createEl("button",{text:"Open source"}).onclick=()=>api.workspace.openLinkText(card.source.path,"","tab");
           }
           swipeAction=direction=>answer(card,direction==="left"?3:1);
+          keyAction=event=>{const rating=reviewKey(event,true);return rating?()=>answer(card,rating):null;};
           for(const [i,label]of RATING_LABELS.entries()) {
             const now=Date.now();
             const preview=adapter.nextState({card,state:states.get(card.id).state,manifest,now,rating:i+1});
-            actions.createEl("button",{text:`${label} (${reviewIntervalLabel(preview,now,manifest.timing)})`}).onclick=()=>answer(card,i+1);
+            actions.createEl("button",{text:`${label} (${reviewIntervalLabel(preview,now,manifest.timing)})`,attr:{title:`Shortcut: ${i+1}${i===2?" or Space":""}`}}).onclick=()=>answer(card,i+1);
           }
-        }catch(e){swipeAction=null;message(e);actions.empty();}
+        }catch(e){swipeAction=null;keyAction=null;message(e);actions.empty();}
       };
     }
     async function answer(card,rating) {

@@ -1565,6 +1565,21 @@ test('source row sync publishes multiple selected files together and leaves othe
   assert.ok(!f.reads.includes('third.csv'));
 });
 
+test('review keys follow Anki: Space reveals, then 1-4 or Space rate',()=>{
+  const el=sel=>({closest:q=>q.split(',').some(part=>part.trim().startsWith(sel))?{}:null});
+  const key=(k,extra={})=>({key:k,target:el('div'),...extra});
+  assert.equal(SRS.reviewKey(key(' '),false),'reveal');
+  assert.equal(SRS.reviewKey(key('Enter'),false),'reveal');
+  assert.equal(SRS.reviewKey(key('1'),false),null);
+  for(const n of [1,2,3,4])assert.equal(SRS.reviewKey(key(String(n)),true),n);
+  assert.equal(SRS.reviewKey(key(' '),true),3);
+  assert.equal(SRS.reviewKey(key('5'),true),null);
+  assert.equal(SRS.reviewKey(key('1',{ctrlKey:true}),true),null);
+  assert.equal(SRS.reviewKey(key(' ',{repeat:true}),false),null);
+  assert.equal(SRS.reviewKey(key('2',{target:el('input')}),true),null);
+  assert.equal(SRS.reviewKey(key(' ',{target:el('button')}),false),null);
+  assert.equal(SRS.reviewKey(key('2',{target:el('button')}),true),2);
+});
 test('review swipes require a deliberate horizontal gesture',()=>{
   assert.equal(SRS.reviewSwipe(-100,10,300),'left');
   assert.equal(SRS.reviewSwipe(100,-10,300),'right');
