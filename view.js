@@ -4999,7 +4999,28 @@ function maintenanceFileChoices(rules,io){
       if(!lockedScroller)return;
       lockedScroller.style.overflowY=lockedOverflow;scrollerObserver?.disconnect();lockedScroller=null;
     }
+    // Keeps the screen on while the review screen is showing in the active tab.
+    // Android releases the lock whenever the app is hidden, so it is taken again
+    // each time the reviewer becomes visible.
+    let wakeLock=null,wakeLockPending=false;
+    function wantsWakeLock(){
+      if(disposed||!host.isConnected||host.getAttribute?.("data-reviewing")!=="true"||globalThis.document?.visibilityState==="hidden")return false;
+      const leaf=api.workspace?.activeLeaf?.view?.containerEl;
+      return !leaf||leaf.contains(host);
+    }
+    async function syncWakeLock(){
+      const wanted=wantsWakeLock();
+      if(!wanted){const lock=wakeLock;wakeLock=null;try{await lock?.release();}catch{}return;}
+      if(wakeLockPending||(wakeLock&&!wakeLock.released)||!globalThis.navigator?.wakeLock?.request)return;
+      wakeLockPending=true;
+      try{
+        const lock=await globalThis.navigator.wakeLock.request("screen");
+        if(wantsWakeLock()&&!wakeLock)wakeLock=lock;else await lock.release();
+      }catch{}
+      finally{wakeLockPending=false;}
+    }
     function sizeReviewer(){
+      syncWakeLock();
       if(disposed||host.isConnected===false||!host.getBoundingClientRect)return;
       const top=Math.max(0,host.getBoundingClientRect().top);
       host.style?.setProperty("--srs-top",`${top}px`);
@@ -5068,12 +5089,14 @@ function maintenanceFileChoices(rules,io){
     globalThis.visualViewport?.addEventListener("resize",sizeReviewer);
     globalThis.document?.addEventListener?.("visibilitychange",onVisible);
     if(api.workspace?.on)component.registerEvent(api.workspace.on("resize",sizeReviewer));
+    if(api.workspace?.on)component.registerEvent(api.workspace.on("active-leaf-change",()=>syncWakeLock()));
     function removeSizeListeners(){
       globalThis.removeEventListener?.("resize",sizeReviewer);globalThis.visualViewport?.removeEventListener("resize",sizeReviewer);
       globalThis.document?.removeEventListener?.("visibilitychange",onVisible);
       globalThis.document?.removeEventListener?.("keydown",onReviewKey,true);
       globalThis.removeEventListener?.("gamepadconnected",startPads);if(padFrame)globalThis.cancelAnimationFrame?.(padFrame);padFrame=0;learnInput=null;
       unlockScroller();insetProbe?.remove?.();insetProbe=null;
+      const lock=wakeLock;wakeLock=null;lock?.release?.().catch?.(()=>{});
     }
     const sessionCache=ReviewerSessionCache.forVault(api.vault,api.metadataCache);
     let readyEpoch=-1;
