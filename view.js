@@ -5723,7 +5723,8 @@ function maintenanceFileChoices(rules,io){
         const build=(nodes,container,inherited=null)=>{for(const n of nodes) {
           const limits=effective(n,inherited);
           if(query && !matches(n))continue;
-          const details=container.createEl("details",{cls:"srs-deck"});
+          // Decks with nothing left today are drawn compact and muted, so the ones with work stand out.
+          const details=container.createEl("details",{cls:due(n)?"srs-deck":"srs-deck srs-deck-done"});
           // Opening or closing a deck yourself overrides the default until reload.
           let shown=n.children.length>0&&(Boolean(query)||(deckOpen.get(n.id)??n.children.some(due)));
           details.open=shown;

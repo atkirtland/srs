@@ -45,6 +45,11 @@
 .ankobs-srs .srs-deck:not(:has(.srs-subdecks > details)) > summary .srs-deck-name::before { content: "·"; }
 .ankobs-srs .srs-deck-counts { font-size: .9em; font-variant-numeric: tabular-nums; }
 .ankobs-srs .srs-deck-actions { display: flex; gap: .4rem; }
+.ankobs-srs .srs-deck-done > summary { padding-block: .3rem; font-size: .9em; }
+.ankobs-srs .srs-deck-done > summary .srs-deck-name { font-weight: 400; color: var(--text-muted); }
+.ankobs-srs .srs-deck-done > summary .srs-deck-counts :is(.srs-new, .srs-learning, .srs-review) { color: var(--text-muted); }
+.ankobs-srs .srs-deck-done > summary .srs-deck-actions { opacity: .45; }
+.ankobs-srs .srs-deck-done > summary:is(:hover, :focus-within) .srs-deck-actions { opacity: 1; }
 .ankobs-srs .srs-subdecks { padding-left: 1.25rem; border-left: 2px solid var(--srs-border); margin-left: 1rem; }
 .ankobs-srs .srs-card-summary { color: var(--text-muted); margin-bottom: .6rem; }
 .ankobs-srs .srs-on-demand { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-bottom: .8rem; }
