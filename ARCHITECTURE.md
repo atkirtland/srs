@@ -12,9 +12,9 @@ for record fields and event formats.
 
 | Location | Responsibility |
 | --- | --- |
-| `view.js`, `view.css` | Built reviewer loaded by Dataview. |
-| `tools/browser/` | Rendering, scheduling, indexing, analytics, and card maintenance. `tools/build.py` joins these files into `view.js`: `browser-core.js` (event validation, CSV sources, study days, review logs) and `browser-review-index.js` (the IndexedDB review index) come first, after the vendored ts-fsrs bundle in `vendor/`. |
-| `tools/browser/view/` | The reviewer view: one closure split into a file per screen (shell, decks, analytics, card browser, configuration, review, card editor) plus the plumbing around them (view state and lifecycle, content check, maintenance, source reading, review-index sync, card display, runtime preparation and hand-over, undo, vault change tracking, startup), joined in filename order. Screens keep their testable logic in plain functions in `tools/browser/`: `browser-card-browser.js` for the card browser and its card editor, `browser-query.js` for the query language shared by the card browser and deck editor, `browser-review.js` for answer and settings events, undo and change tracking, `browser-sources.js` for note identities, tags, template fields and data-loading summaries. `browser-csv-notes.js` holds the row edits, form fields and duplicate checks behind the Add note form and the card editor's Note fields (view: `view/47-note-form.js`). `view/16-search-text.js` supplies the note text plain search reads besides rendered card text, behind a three-function source (`prepare`, `text`, `covers`) so another one, such as a cache kept across restarts, can replace raw field reading. |
+| `view.js`, `view.css` | Dataview entry point and styles. `view.js` imports `tools/browser/reviewer.js` and starts it; there is no build step. |
+| `tools/browser/` | Rendering, scheduling, indexing, analytics, and card maintenance, as ES modules loaded directly by Obsidian on desktop and Android. Each `browser-*.js` module imports what it uses: `browser-core.js` (event validation, CSV sources, study days, review logs), `browser-review-index.js` (the IndexedDB review index), and so on; `vendor/` holds the ES-module builds of ts-fsrs and js-yaml, and `us-states.js` mirrors `srs_tools.configuration.US_STATES_BY_SLUG`. `index.js` re-exports the library for tests and scripts (`require('./index.js')` works from CommonJS under Node 22.12+). Obsidian caches loaded modules, so edits take effect after reloading it. |
+| `tools/browser/view/` | The reviewer view: a module per screen (shell, decks, analytics, card browser, configuration, review, card editor) plus the plumbing around them (view state and lifecycle, content check, maintenance, source reading, review-index sync, card display, runtime preparation and hand-over, undo, vault change tracking, startup). Each exports `install(ctx)`; `reviewer.js` runs them in filename order with one `ctx` per open reviewer. Mutable view state is read and written as `ctx.name`; a module takes constants and functions installed before it by name (`const {api, message} = ctx`) and reaches ones installed after it as `ctx.name`. Screens keep their testable logic in plain functions in `tools/browser/`: `browser-card-browser.js` for the card browser and its card editor, `browser-query.js` for the query language shared by the card browser and deck editor, `browser-review.js` for answer and settings events, undo and change tracking, `browser-sources.js` for note identities, tags, template fields and data-loading summaries. `browser-csv-notes.js` holds the row edits, form fields and duplicate checks behind the Add note form and the card editor's Note fields (view: `view/47-note-form.js`). `view/16-search-text.js` supplies the note text plain search reads besides rendered card text, behind a three-function source (`prepare`, `text`, `covers`) so another one, such as a cache kept across restarts, can replace raw field reading. |
 | `tools/srs_tools/` | Configuration, vault parsing, training, and deck audits. |
 | `migration/lib/` | Anki snapshot import, review bridge, native verification, and legacy conversion. |
 | `schemas/` | Configuration and store schemas. |
@@ -211,8 +211,8 @@ interval previews, and answers. Answer submission creates an adapter from curren
 effective settings inside the existing store lock, after configuration and remote
 review checks. Configuration archives use its version and settings, excluding
 daily allowances and preset labels. Canonical archive bytes, hashes, event
-formats, and state schemas are unchanged; no stored data is migrated. The build
-includes this module in standalone `view.js`. Alternate algorithms, model loading,
+formats, and state schemas are unchanged; no stored data is migrated. The module is
+`tools/browser/browser-scheduler.js`. Alternate algorithms, model loading,
 asynchronous inference, and switching schedulers are deferred.
 
 ## Profile training
@@ -233,7 +233,7 @@ estimate held-out performance.
 
 ```text
 srs/
-  view.js, view.css          standalone browser reviewer
+  view.js, view.css          Dataview entry point for the browser reviewer
   config/
     sources.json            vault → SRS note rules
     cards.json              SRS note → card rules and templates
@@ -254,8 +254,8 @@ srs/
       computer-2026-11.jsonl
       android-2026-11.jsonl
       computer-2026-11-002.jsonl
-  tools/                    ongoing CLI, parsers, training, browser build/tests
-    srs.py, build.py
+  tools/                    ongoing CLI, parsers, training, browser reviewer modules/tests
+    srs.py
     srs_tools/, browser/, tests/
     pyproject.toml, uv.lock
   migration/                optional Anki import, verification, initial setup
@@ -298,7 +298,7 @@ Without Web Locks use one active reviewer window per device.
 The importer preserves saved Anki state and reconstructs missing memory through
 the matching native backend. The reviewer uses deterministic intervals with rating
 ordering and bounds; native Anki fuzz and load balancing can produce different
-future intervals. Verification checks deck counts, memory/learning steps, and
+future intervals. Verification checks import coverage, memory/learning steps, and
 deterministic scheduling separately from final native interval differences.
 Study decks are filters, so Anki filtered decks are not imported. A card that sits
 in one is imported into its home deck with its original due date, as if the filtered

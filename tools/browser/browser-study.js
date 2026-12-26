@@ -1,8 +1,12 @@
+import { State } from "./vendor/ts-fsrs-5.2.3.js";
+import { SCHEDULER_VERSION, canonical, validateOptions, validateSchedulerConfig } from "./browser-core.js";
+import { reviewQueueV2 } from "./browser-v2.js";
+
 // One unowned runtime per vault/root, kept only for this app session. Ownership is
 // transferred on reopen so two reviewer views never mutate the same indexes.
 // Vault changes made while no view owns the runtime are recorded, not treated as
 // invalidation: the next owner replays them through its own incremental checks.
-class ReviewerSessionCache {
+export class ReviewerSessionCache {
   static forVault(vault,metadataCache) {
     const stores=globalThis.__srsReviewerSessionsV2||(globalThis.__srsReviewerSessionsV2=new WeakMap());
     if(!stores.has(vault)){
@@ -25,7 +29,7 @@ class ReviewerSessionCache {
   take(key){const entry=this.entries.get(key);this.entries.delete(key);return entry;}
 }
 // Disposable device-local metadata cache. Vault files remain authoritative.
-class CatalogCache {
+export class CatalogCache {
   static async open(name,factory=globalThis.indexedDB) {
     try {
       const db=await new Promise((resolve,reject)=>{
@@ -55,7 +59,7 @@ class CatalogCache {
   async clear(){try{await this.transaction("readwrite",s=>s.clear());}catch{}}
   close(){this.db?.close();}
 }
-async function readCatalogPartitions(paths,read){
+export async function readCatalogPartitions(paths,read){
   const results=new Array(paths.length);let next=0;
   await Promise.all(Array.from({length:Math.min(4,paths.length)},async()=>{
     while(next<paths.length){const i=next++;results[i]=await read(paths[i]);}
@@ -66,7 +70,7 @@ async function readCatalogPartitions(paths,read){
 // where they came from. They live in data/weights.json, the rest in config/profiles.json.
 const TRAINED_SETTINGS=["weights","parameter_field","parameter_policy","source_anki_version"];
 // Runtime profiles back into the two documents (srs_tools/layout.py split_profiles).
-function splitProfiles(profiles,default_profile){
+export function splitProfiles(profiles,default_profile){
   const chosen={},trained={};
   for(const [id,profile] of Object.entries(profiles)){
     const settings=profile.settings||{};
@@ -76,23 +80,23 @@ function splitProfiles(profiles,default_profile){
   return {profiles:{format_version:1,profiles:chosen,default_profile},weights:{format_version:1,profiles:trained}};
 }
 // Each configured profile's settings plus its trained weights.
-function joinProfiles(profilesDoc,weightsDoc){
+export function joinProfiles(profilesDoc,weightsDoc){
   const missing=Object.keys(profilesDoc.profiles).find(id=>!Object.hasOwn(weightsDoc.profiles,id));
   if(missing)throw Error(`No FSRS weights for profile ${missing} in data/weights.json`);
   return Object.fromEntries(Object.entries(profilesDoc.profiles).map(([id,p])=>[id,{...p,settings:{...p.settings,...weightsDoc.profiles[id]}}]));
 }
 // Where each configuration document is stored, relative to the SRS folder.
-const CONFIGURATION_FILES={sources:"config/sources.json",cards:"config/cards.json",decks:"config/decks.json",
+export const CONFIGURATION_FILES={sources:"config/sources.json",cards:"config/cards.json",decks:"config/decks.json",
   assignments:"config/profile-rules.json",profiles:"config/profiles.json",weights:"data/weights.json"};
 // Editable study configuration is independent of imported scheduling baselines.
 // Templates in a card's rule whose `when` filter excludes the card's note, so Refresh
 // cards generates no card from them for this note. Needs the note's resolved properties.
-function templatesSkippedByFilter(card,templates,rule,manifest){
+export function templatesSkippedByFilter(card,templates,rule,manifest){
   if(!card.properties||!rule)return [];
   return (templates?.groups?.[card.group]?.templates||[]).filter(t=>rule.templates.includes(t.key)&&t.enabled!==false&&t.when
     &&!matchesStudyFilter({...card,template_key:t.key},t.when,manifest)).map(t=>t.key);
 }
-function composeStudyDocuments(parts) {
+export function composeStudyDocuments(parts) {
   for(const doc of Object.values(parts))if(doc?.format_version!==1)throw Error("Unsupported configuration layout");
   const source_rules={};
   for(const [id,rule] of Object.entries(parts.sources.rules))source_rules[id]={...rule,
@@ -100,7 +104,7 @@ function composeStudyDocuments(parts) {
   return validateStudy({format_version:1,profiles:joinProfiles(parts.profiles,parts.weights),default_profile:parts.profiles.default_profile,
     source_rules,decks:parts.decks.decks,profile_rules:parts.assignments.rules});
 }
-function hydrateCatalog(cards,notes,study) {
+export function hydrateCatalog(cards,notes,study) {
   const bindings=new Map(notes.map(n=>[n.id,n]));
   if(bindings.size!==notes.length)throw Error("Duplicate SRS note binding");
   return cards.map(card=>{
@@ -112,7 +116,7 @@ function hydrateCatalog(cards,notes,study) {
     return {...card,group:note.rule_id,note_uid:note.uid,source};
   });
 }
-function validateStudyFilter(query) {
+export function validateStudyFilter(query) {
   if(!query || typeof query!=="object" || Array.isArray(query))throw Error("Filter must be an object");
   const allowed=["all","any","not","paths","groups","templates","tags","tag_prefixes","properties","card_ids"];
   for(const key of Object.keys(query))if(!allowed.includes(key))throw Error(`Unknown filter field: ${key}`);
@@ -124,7 +128,7 @@ function validateStudyFilter(query) {
     for(const value of Object.values(query.properties))if(value && typeof value==="object" && !Array.isArray(value) && (Object.keys(value).join()!=="exists"||typeof value.exists!=="boolean"))throw Error("Unknown property filter operator");
   }
 }
-function matchesStudyFilter(card,query,manifest) {
+export function matchesStudyFilter(card,query,manifest) {
   if(query.all && !query.all.every(q=>matchesStudyFilter(card,q,manifest)))return false;
   if(query.any && !query.any.some(q=>matchesStudyFilter(card,q,manifest)))return false;
   if(query.not && matchesStudyFilter(card,query.not,manifest))return false;
@@ -148,7 +152,7 @@ function matchesStudyFilter(card,query,manifest) {
 }
 // Three-valued matching: null means source tags/properties can change the result.
 // Evaluate catalog-only constraints first, including within nested boolean filters.
-function studyFilterNeedsMetadata(card,query,manifest) {
+export function studyFilterNeedsMetadata(card,query,manifest) {
   function evaluate(q) {
     const {all,any,not,tags,tag_prefixes,properties,...catalog}=q;
     if(!matchesStudyFilter(card,catalog,manifest))return false;
@@ -165,7 +169,7 @@ function studyFilterNeedsMetadata(card,query,manifest) {
   }
   return evaluate(query)===null;
 }
-function validateStudy(config) {
+export function validateStudy(config) {
   if(config?.format_version!==1||!config.profiles||!Object.keys(config.profiles).length||!config.profiles[config.default_profile])throw Error("Invalid study configuration");
   for(const [id,profile] of Object.entries(config.profiles)){
     if(!id)throw Error("Empty profile ID");
@@ -186,19 +190,19 @@ function validateStudy(config) {
   }
   return config;
 }
-function studyProfileId(card,config,manifest) {
+export function studyProfileId(card,config,manifest) {
   const id=card.card_settings?.profile || (config.profile_rules||[]).find(r=>matchesStudyFilter(card,r.filter,manifest))?.profile || config.source_rules?.[card.group]?.profile || card.profile_id || config.default_profile;
   if(!config.profiles[id])throw Error(`Unknown scheduling profile: ${id}`);
   return id;
 }
-function studyDeckMatches(card,id,config,manifest) {
+export function studyDeckMatches(card,id,config,manifest) {
   if(card.retired)return false;
   const deck=config.decks[id];if(!deck)throw Error(`Unknown study deck: ${id}`);
   if(matchesStudyFilter(card,deck.filter,manifest))return true;
   return Object.entries(config.decks).some(([child,d])=>d.parent_id===id && studyDeckMatches(card,child,config,manifest));
 }
 // The imported catalog metadata plus the editable study configuration.
-function studyRuntimeManifest(original,config) {
+export function studyRuntimeManifest(original,config) {
   return {...original,study:config};
 }
 // Daily limits on study decks. Every answer counts against each limited deck holding the
@@ -207,31 +211,31 @@ function studyRuntimeManifest(original,config) {
 // subdeck holding the card is out of allowance (an unlimited sibling still shows it).
 // Reviews and interday learning use review_limit; new cards use new_limit and,
 // unless newCardsIgnoreReviewLimit, also review_limit. Intraday learning is free.
-function studyLimitedDecks(study){
+export function studyLimitedDecks(study){
   return new Map(Object.entries(study?.decks||{}).filter(([,d])=>d.review_limit!=null||d.new_limit!=null));
 }
 // Limited deck ids per card id, from study memberships.
-function studyLimitCardDecks(limited,memberships){
+export function studyLimitCardDecks(limited,memberships){
   const result=new Map();
   for(const id of limited.keys())for(const cid of memberships.get(id)||[]){if(!result.has(cid))result.set(cid,[]);result.get(cid).push(id);}
   return result;
 }
 // What one of today's answers consumed, after the caller drops repeat introductions.
-function studyLimitKind(event){
+export function studyLimitKind(event){
   return event.was_new?"new":!event.early&&(event.was_review??event.state?.state===State.Review)?"review":null;
 }
-function addStudyLimitActivity(studied,decks,kind){
+export function addStudyLimitActivity(studied,decks,kind){
   for(const id of decks||[]){const value=studied.get(id)||{new:0,review:0};value[kind]++;studied.set(id,value);}
 }
 // Remaining allowance per limited deck; a missing limit is unlimited.
-function studyLimitBudgets(limited,studied,ignoreReviewLimit){
+export function studyLimitBudgets(limited,studied,ignoreReviewLimit){
   return new Map([...limited].map(([id,deck])=>{
     const done=studied.get(id)||{new:0,review:0};
     return [id,{review:deck.review_limit==null?Infinity:Math.max(0,deck.review_limit-done.review-(ignoreReviewLimit?0:done.new)),
       new:deck.new_limit==null?Infinity:Math.max(0,deck.new_limit-done.new)}];
   }));
 }
-const studyLimitFields=(kind,ignoreReviewLimit)=>kind==="intraday"?[]:kind==="new"?(ignoreReviewLimit?["new"]:["new","review"]):["review"];
+export const studyLimitFields=(kind,ignoreReviewLimit)=>kind==="intraday"?[]:kind==="new"?(ignoreReviewLimit?["new"]:["new","review"]):["review"];
 const studyChildrenCache=new WeakMap();
 // Child deck ids by parent id (null for top-level decks).
 function studyDeckChildren(study){
@@ -244,7 +248,7 @@ function studyDeckChildren(study){
   return children;
 }
 // Whether a study deck or any deck above or below it has a daily limit.
-function studyScopeLimited(study,limited,scope){
+export function studyScopeLimited(study,limited,scope){
   if(!limited.size)return false;
   for(let id=scope;id!=null;id=study.decks[id]?.parent_id)if(limited.has(id))return true;
   const children=studyDeckChildren(study),below=id=>(children.get(id)||[]).some(c=>limited.has(c)||below(c));
@@ -252,7 +256,7 @@ function studyScopeLimited(study,limited,scope){
 }
 // Whether studying `scope` (a study deck id, or null for all cards) may show a card now.
 // `holds` answers has(deckId) for the study decks containing the card.
-function studyLimitAllows(budgets,study,scope,holds,kind,ignoreReviewLimit){
+export function studyLimitAllows(budgets,study,scope,holds,kind,ignoreReviewLimit){
   const fields=studyLimitFields(kind,ignoreReviewLimit);if(!fields.length)return true;
   const open=id=>{const b=budgets.get(id);return !b||fields.every(f=>b[f]>0);};
   for(let id=scope;id!=null;id=study.decks[id]?.parent_id)if(!open(id))return false;
@@ -261,12 +265,12 @@ function studyLimitAllows(budgets,study,scope,holds,kind,ignoreReviewLimit){
   return below(scope??null);
 }
 // A shown card uses allowance from every limited deck holding it.
-function chargeStudyLimit(budgets,decks,kind,ignoreReviewLimit){
+export function chargeStudyLimit(budgets,decks,kind,ignoreReviewLimit){
   const fields=studyLimitFields(kind,ignoreReviewLimit);
   for(const id of decks||[]){const b=budgets.get(id);if(b)for(const f of fields)b[f]--;}
 }
 // Resolve direct filters once, then union children without counting a card twice.
-function studyMemberships(cards,config,manifest){
+export function studyMemberships(cards,config,manifest){
   const result=new Map(),children=new Map();
   for(const [id,deck] of Object.entries(config.decks)){
     result.set(id,new Set());
@@ -285,7 +289,7 @@ function studyMemberships(cards,config,manifest){
   for(const id of children.get(undefined)||[])merge(id);
   return result;
 }
-function studyDeckTree(cards,states,manifest,now,activity,skipped,group,memberships) {
+export function studyDeckTree(cards,states,manifest,now,activity,skipped,group,memberships) {
   memberships=memberships||studyMemberships(cards,manifest.study,manifest);
   const kinds=new Map(),nodes=new Map();
   for(const [id,deck] of Object.entries(manifest.study.decks)){
@@ -297,7 +301,7 @@ function studyDeckTree(cards,states,manifest,now,activity,skipped,group,membersh
   const roots=[];for(const node of nodes.values())(nodes.get(node.parent_id)?.children||roots).push(node);
   const sort=nodes=>{nodes.sort((a,b)=>a.name.localeCompare(b.name));nodes.forEach(n=>sort(n.children));};sort(roots);return roots;
 }
-function sourceBlocks(text) {
+export function sourceBlocks(text) {
   const pattern=/^[ \t]{0,3}>[ \t]*\[!(?:anki|srs)\](?:-[ \t]*|[ \t]+)([^\r\n]*)\r?\n((?:^[ \t]{0,3}>[ \t]?(?!\[!(?:anki|srs)\](?:-|[ \t]))[^\r\n]*(?:\r?\n|$))+)((?:^[ \t]*(?:<!--[ \t]*(?:ID|SRS-ID)[ \t]*:[ \t]*[^\r\n]+?[ \t]*-->[ \t]*)?(?:\r?\n|$))*)/gmi;
   return [...text.matchAll(pattern)].flatMap(m=>{
     const markers=[...m[3].matchAll(/<!--[ \t]*(ID|SRS-ID)[ \t]*:[ \t]*([^\r\n]+?)[ \t]*-->/gi)];

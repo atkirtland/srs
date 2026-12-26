@@ -1,5 +1,12 @@
+import * as SRSYaml from "./vendor/js-yaml-5.5.0.js";
+import { canonical, hash, parseCSV } from "./browser-core.js";
+import { preparePresidents, prepareTaxonomy, transformField } from "./browser-v2.js";
+import { CONFIGURATION_FILES, CatalogCache, composeStudyDocuments, hydrateCatalog, matchesStudyFilter, readCatalogPartitions, sourceBlocks } from "./browser-study.js";
+import { noteBody, sourceTagList } from "./browser-sources.js";
+import { csvField, csvLine } from "./browser-csv-notes.js";
+
 // Parse the exact source bytes; no Obsidian module lookup or stale metadata cache.
-function maintenanceMetadata(path,text) {
+export function maintenanceMetadata(path,text) {
   const match=text.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
   if(!match)return {};
   let value;
@@ -11,7 +18,7 @@ function maintenanceMetadata(path,text) {
 }
 
 // Catalog writes use the same roll-forward format as desktop maintenance.
-class CatalogPublisher {
+export class CatalogPublisher {
   constructor(storage, root) { this.storage=storage; this.root=root; }
   path(relative) { return `${this.root}/${relative}`; }
   async read(relative) { const text=await this.storage.read(this.path(relative));return text===null?null:JSON.parse(text); }
@@ -41,21 +48,21 @@ class CatalogPublisher {
   }
 }
 
-function maintenanceIdentity(metadata) {
+export function maintenanceIdentity(metadata) {
   const anki=String(metadata.anki_note_id||'').trim();
   if(anki){if(!/^[0-9]+$/.test(anki)||BigInt(anki)<=0n)throw Error('Invalid anki_note_id');return `anki:${BigInt(anki)}`;}
   const local=String(metadata.srs_note_id||metadata.srs_uid||'').trim().toLowerCase();
   if(local&&!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(local))throw Error('Invalid srs_note_id');
   return local?`local:${local}`:null;
 }
-async function maintenanceCardId(group,identity,template) {
+export async function maintenanceCardId(group,identity,template) {
   const namespace='6ba7b8119dad11d180b400c04fd430c8';
   const name=new TextEncoder().encode(`ankobs:srs:${group}/${identity}/${template}`);
   const bytes=new Uint8Array(16+name.length);bytes.set(namespace.match(/../g).map(x=>parseInt(x,16)));bytes.set(name,16);
   const result=new Uint8Array(await crypto.subtle.digest('SHA-1',bytes)).slice(0,16);result[6]=(result[6]&15)|80;result[8]=(result[8]&63)|128;
   const h=[...result].map(x=>x.toString(16).padStart(2,'0')).join('');return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;
 }
-function maintenanceQuestion(template,note,rule) {
+export function maintenanceQuestion(template,note,rule) {
   if(!/{{[#^]/.test(template.front))return true;
   const specs=new Map(rule.fields.map(f=>[f.anki,f])),stack=[],visible=[];let offset=0;
   for(const match of template.front.matchAll(/{{([#^/])([^{}]+)}}/g)){
@@ -74,14 +81,14 @@ function maintenanceQuestion(template,note,rule) {
   const question=visible.join('').replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi,'');
   return /<(img|audio|video|svg)\b|\[sound:/i.test(question)||!!question.replace(/<[^>]*>/g,'').trim();
 }
-class MaintenanceCache {
+export class MaintenanceCache {
   static async open(identity,factory=globalThis.indexedDB){return new MaintenanceCache(await CatalogCache.open(identity+':maintenance-v2',factory));}
   constructor(cache){this.cache=cache;this.memory=new Map();}
   async get(key){if(this.memory.has(key))return this.memory.get(key);try{return await this.cache.transaction('readonly',s=>s.get(key));}catch{return null;}}
   async put(key,value){this.memory.set(key,value);try{await this.cache.transaction('readwrite',s=>s.put(value,key));}catch{}}
   close(){this.cache.close();}
 }
-class CardMaintenance {
+export class CardMaintenance {
   constructor(io,root,cache,options={}){this.io=io;this.root=root;this.data=`${root}/data`;this.cache=cache;this.options=options;this.stats={parsed_files:0,reused_files:0,hashed_files:0};this.observed=new Map();this.seeded=new Map();this.parsedHashes=new Map();this.needsSeed=new Set();}
   inScope(path){const scope=this.options.sourcePath;return !scope||(Array.isArray(scope)?scope.includes(path):scope===path);}
   check(){if(this.options.cancelled?.())throw Error('Maintenance cancelled; catalog unchanged');}
@@ -400,7 +407,7 @@ class CardMaintenance {
 }
 
 // Enumerate configured source files without reading or parsing their contents.
-function maintenanceFileChoices(rules,io){
+export function maintenanceFileChoices(rules,io){
   const engine=new CardMaintenance(io,'',null),choices=new Map();
   for(const [id,rule]of Object.entries(rules))for(const file of engine.files(rule,false,[],id)){
     if(!choices.has(file.path))choices.set(file.path,{path:file.path,rules:[]});

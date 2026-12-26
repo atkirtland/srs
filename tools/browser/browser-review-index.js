@@ -1,4 +1,7 @@
-  var ReviewIndex = class _ReviewIndex {
+import { canonical, compare, hash, request, studyDay, transaction, validateEvent, verifySchedulerConfig } from "./browser-core.js";
+import { reviewObservation } from "./browser-v2.js";
+
+  export var ReviewIndex = class _ReviewIndex {
     constructor(database, importId, timing) {
       this.database = database;
       this.importId = importId;

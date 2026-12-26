@@ -1,59 +1,63 @@
-  (async () => {
-    const api = dv.app, component = dv.component;
-    const root = input?.root || "ankobs-srs", dataRoot = `${root}/data`;
-    const identity = `ankobs-srs:${api.vault.getName()}:${root}`;
+import { REVIEW_INPUT_ACTIONS, bindReviewInput, reviewInputAction, reviewInputId, reviewInputName, reviewKey, reviewSwipe } from "../browser-v2.js";
+
+export function install(ctx) {
+    const {dv, input} = ctx;
+    Object.assign(ctx, {sizeReviewer, removeSizeListeners});
+    const api = dv.app, component = dv.component;Object.assign(ctx,{api,component});
+    const root = input?.root || "ankobs-srs", dataRoot = `${root}/data`;Object.assign(ctx,{root,dataRoot});
+    const identity = `ankobs-srs:${api.vault.getName()}:${root}`;Object.assign(ctx,{identity});
     // Dataview re-runs this script on the same component when a hidden view is shown
     // after any indexed file changed, after emptying the container but without
     // unloading the previous run. Reattach that live reviewer instead of loading a
     // second copy; only a run that failed to start is replaced.
-    const liveViews=component.__srsLiveViews||(component.__srsLiveViews=new Map());
-    const liveKey=`${identity}:${input?.group||""}`;
+    const liveViews=component.__srsLiveViews||(component.__srsLiveViews=new Map());Object.assign(ctx,{liveViews});
+    const liveKey=`${identity}:${input?.group||""}`;Object.assign(ctx,{liveKey});
     const previousView=liveViews.get(liveKey);
-    if(previousView?.reusable()){dv.container.appendChild(previousView.host);previousView.resume();return;}
+    if(previousView?.reusable()){dv.container.appendChild(previousView.host);previousView.resume();return false;}
     previousView?.dispose();
-    const host = dv.container.createDiv({cls:"ankobs-srs"});
-    const notice = host.createDiv({cls:"srs-notice",attr:{role:"status","aria-live":"polite"}}), controls = host.createDiv({cls:"srs-toolbar"});
-    const home = controls.createEl("button",{text:"Decks"});
+    const host = dv.container.createDiv({cls:"ankobs-srs"});Object.assign(ctx,{host});
+    const notice = host.createDiv({cls:"srs-notice",attr:{role:"status","aria-live":"polite"}}), controls = host.createDiv({cls:"srs-toolbar"});Object.assign(ctx,{notice});
+    const home = controls.createEl("button",{text:"Decks"});Object.assign(ctx,{home});
     // Answers this session can still take back, newest last. Each undo removes the
     // newest log line, so they come off strictly in reverse order.
-    const undoStack=[],UNDO_LIMIT=50;
-    const undoReview=()=>undoStack[undoStack.length-1];
-    const addNoteButton=controls.createEl("button",{text:"Add note",attr:{title:"Add a note to a CSV source file"}});
-    const manage = controls.createEl("button",{text:"Cards"});
-    const analyticsButton=controls.createEl("button",{text:"Analytics"});
-    const profilesButton=controls.createEl("button",{text:"Profiles"});
-    const sourcesButton=controls.createEl("button",{text:"Sources"});
+    const undoStack=[],UNDO_LIMIT=50;Object.assign(ctx,{undoStack,UNDO_LIMIT});
+    const undoReview=()=>undoStack[undoStack.length-1];Object.assign(ctx,{undoReview});
+    const addNoteButton=controls.createEl("button",{text:"Add note",attr:{title:"Add a note to a CSV source file"}});Object.assign(ctx,{addNoteButton});
+    const manage = controls.createEl("button",{text:"Cards"});Object.assign(ctx,{manage});
+    const analyticsButton=controls.createEl("button",{text:"Analytics"});Object.assign(ctx,{analyticsButton});
+    const profilesButton=controls.createEl("button",{text:"Profiles"});Object.assign(ctx,{profilesButton});
+    const sourcesButton=controls.createEl("button",{text:"Sources"});Object.assign(ctx,{sourcesButton});
     const tools = controls.createEl("details",{cls:"srs-tools"});
     tools.createEl("summary",{text:"Tools"});
-    const toolBody = tools.createDiv();
-    const deviceSelect = toolBody.createEl("select",{attr:{"aria-label":"This device"}});
-    const refresh = toolBody.createEl("button",{text:"Reload reviewer"});
-    const rebuild = toolBody.createEl("button",{text:"Rebuild local index"});
-    const content = host.createDiv({cls:"srs-content"});
-    const context = content.createDiv({cls:"srs-context"});
-    const counts = content.createDiv({cls:"srs-counts"}), homepage = content.createDiv();
-    const cardHeader=content.createDiv({cls:"srs-card-header"});
-    const front=content.createDiv({cls:"srs-front"}), back=content.createDiv({cls:"srs-back"});
-    const actions = host.createDiv({cls:"srs-actions"});
-    const answerFeedback=host.createDiv({cls:"srs-answer-feedback",attr:{role:"status","aria-live":"polite","aria-atomic":"true"}});
-    const secondaryActions=host.createDiv({cls:"srs-secondary-actions"});
-    let swipeAction=null,swipeStart=null,reviewInput=null;
+    const toolBody = tools.createDiv();Object.assign(ctx,{toolBody});
+    const deviceSelect = toolBody.createEl("select",{attr:{"aria-label":"This device"}});Object.assign(ctx,{deviceSelect});
+    const refresh = toolBody.createEl("button",{text:"Reload reviewer"});Object.assign(ctx,{refresh});
+    const rebuild = toolBody.createEl("button",{text:"Rebuild local index"});Object.assign(ctx,{rebuild});
+    const content = host.createDiv({cls:"srs-content"});Object.assign(ctx,{content});
+    const context = content.createDiv({cls:"srs-context"});Object.assign(ctx,{context});
+    const counts = content.createDiv({cls:"srs-counts"}), homepage = content.createDiv();Object.assign(ctx,{counts,homepage});
+    const cardHeader=content.createDiv({cls:"srs-card-header"});Object.assign(ctx,{cardHeader});
+    const front=content.createDiv({cls:"srs-front"}), back=content.createDiv({cls:"srs-back"});Object.assign(ctx,{front,back});
+    const actions = host.createDiv({cls:"srs-actions"});Object.assign(ctx,{actions});
+    const answerFeedback=host.createDiv({cls:"srs-answer-feedback",attr:{role:"status","aria-live":"polite","aria-atomic":"true"}});Object.assign(ctx,{answerFeedback});
+    const secondaryActions=host.createDiv({cls:"srs-secondary-actions"});Object.assign(ctx,{secondaryActions});
+    ctx.swipeAction=null,ctx.swipeStart=null,ctx.reviewInput=null;
     const interactive="button,a,input,textarea,select,summary,details,[contenteditable],audio,video";
     content.addEventListener("touchstart",event=>{
-      swipeStart=null;
+      ctx.swipeStart=null;
       if(event.touches.length!==1||event.target.closest(interactive)||globalThis.getSelection?.()?.toString())return;
-      const t=event.touches[0];swipeStart={x:t.clientX,y:t.clientY,time:Date.now(),action:swipeAction};
+      const t=event.touches[0];ctx.swipeStart={x:t.clientX,y:t.clientY,time:Date.now(),action:ctx.swipeAction};
     },{passive:true});
     content.addEventListener("touchmove",event=>{
-      if(!swipeStart)return;
-      if(event.touches.length!==1){swipeStart=null;return;}
+      if(!ctx.swipeStart)return;
+      if(event.touches.length!==1){ctx.swipeStart=null;return;}
       const t=event.touches[0];
-      if(Math.abs(t.clientY-swipeStart.y)>24&&Math.abs(t.clientY-swipeStart.y)>Math.abs(t.clientX-swipeStart.x))swipeStart=null;
+      if(Math.abs(t.clientY-ctx.swipeStart.y)>24&&Math.abs(t.clientY-ctx.swipeStart.y)>Math.abs(t.clientX-ctx.swipeStart.x))ctx.swipeStart=null;
     },{passive:true});
-    content.addEventListener("touchcancel",()=>{swipeStart=null;},{passive:true});
+    content.addEventListener("touchcancel",()=>{ctx.swipeStart=null;},{passive:true});
     content.addEventListener("touchend",event=>{
-      const start=swipeStart;swipeStart=null;
-      if(!start||busy||!start.action||start.action!==swipeAction||globalThis.getSelection?.()?.toString())return;
+      const start=ctx.swipeStart;ctx.swipeStart=null;
+      if(!start||ctx.busy||!start.action||start.action!==ctx.swipeAction||globalThis.getSelection?.()?.toString())return;
       const t=event.changedTouches[0];
       const direction=reviewSwipe(t.clientX-start.x,t.clientY-start.y,Date.now()-start.time);
       if(direction)start.action(direction);
@@ -66,7 +70,7 @@
     try{const saved=JSON.parse(localStorage.getItem(reviewBindingsKey)||"null");if(saved&&typeof saved==="object"&&!Array.isArray(saved))reviewBindings=saved;}catch{}
     function saveReviewBindings(next){reviewBindings=next;try{localStorage.setItem(reviewBindingsKey,JSON.stringify(next));}catch{}}
     function reviewInputReady(){
-      if(!reviewInput||busy||!host.isConnected||host.getAttribute("data-reviewing")!=="true"||globalThis.document?.visibilityState==="hidden")return false;
+      if(!ctx.reviewInput||ctx.busy||!host.isConnected||host.getAttribute("data-reviewing")!=="true"||globalThis.document?.visibilityState==="hidden")return false;
       const leaf=api.workspace?.activeLeaf?.view?.containerEl;
       return !leaf||leaf.contains(host);
     }
@@ -77,8 +81,8 @@
         event.preventDefault();event.stopPropagation();learnInput(id);return;
       }
       if(!reviewInputReady())return;
-      const action=reviewKey(event,reviewInput.revealed,reviewBindings);
-      if(action){event.preventDefault();event.stopPropagation();reviewInput.run(action);}
+      const action=reviewKey(event,ctx.reviewInput.revealed,reviewBindings);
+      if(action){event.preventDefault();event.stopPropagation();ctx.reviewInput.run(action);}
     };
     globalThis.document?.addEventListener?.("keydown",onReviewKey,true);
     // Gamepads have no button events, so poll while one is connected and act on presses.
@@ -87,12 +91,12 @@
       const id=`pad:${index}`;
       if(learnInput&&host.isConnected){learnInput(id);return;}
       if(!reviewInputReady())return;
-      const action=reviewInputAction(id,reviewInput.revealed,reviewBindings);
-      if(action)reviewInput.run(action);
+      const action=reviewInputAction(id,ctx.reviewInput.revealed,reviewBindings);
+      if(action)ctx.reviewInput.run(action);
     }
     function pollPads(){
       padFrame=0;
-      if(disposed)return;
+      if(ctx.disposed)return;
       const pads=[...(globalThis.navigator?.getGamepads?.()||[])].filter(Boolean);
       for(const pad of pads){
         const before=padButtons.get(pad.index)||[],now=pad.buttons.map(b=>b.pressed);
@@ -101,7 +105,7 @@
       }
       if(pads.length)padFrame=globalThis.requestAnimationFrame(pollPads);
     }
-    const startPads=()=>{if(!padFrame&&!disposed&&globalThis.requestAnimationFrame)padFrame=globalThis.requestAnimationFrame(pollPads);};
+    const startPads=()=>{if(!padFrame&&!ctx.disposed&&globalThis.requestAnimationFrame)padFrame=globalThis.requestAnimationFrame(pollPads);};
     globalThis.addEventListener?.("gamepadconnected",startPads);
     try{if([...(globalThis.navigator?.getGamepads?.()||[])].some(Boolean))startPads();}catch{}
     const reviewButtonsButton=toolBody.createEl("button",{text:"Review buttons",attr:{title:"Set keys or controller buttons for reviewing on this device"}});
@@ -133,12 +137,12 @@
       };
       render();
     }
-    const cardName=cardHeader.createEl("h3",{cls:"srs-card-name"});
-    const cardMenu=cardHeader.createEl("details",{cls:"srs-tools srs-card-menu"});
+    const cardName=cardHeader.createEl("h3",{cls:"srs-card-name"});Object.assign(ctx,{cardName});
+    const cardMenu=cardHeader.createEl("details",{cls:"srs-tools srs-card-menu"});Object.assign(ctx,{cardMenu});
     cardMenu.createEl("summary",{text:"⋯",attr:{"aria-label":"Card actions"}});
     const cardMenuBody=cardMenu.createDiv();
-    const source=cardMenuBody.createDiv();
-    const undoButton=cardMenuBody.createEl("button",{text:"Undo review"});
+    const source=cardMenuBody.createDiv();Object.assign(ctx,{source});
+    const undoButton=cardMenuBody.createEl("button",{text:"Undo review"});Object.assign(ctx,{undoButton});
     undoButton.disabled=true;
     cardMenu.hidden=true;
     cardHeader.hidden=true;
@@ -157,7 +161,7 @@
     // each time the reviewer becomes visible.
     let wakeLock=null,wakeLockPending=false;
     function wantsWakeLock(){
-      if(disposed||!host.isConnected||host.getAttribute?.("data-reviewing")!=="true"||globalThis.document?.visibilityState==="hidden")return false;
+      if(ctx.disposed||!host.isConnected||host.getAttribute?.("data-reviewing")!=="true"||globalThis.document?.visibilityState==="hidden")return false;
       const leaf=api.workspace?.activeLeaf?.view?.containerEl;
       return !leaf||leaf.contains(host);
     }
@@ -174,7 +178,7 @@
     }
     function sizeReviewer(){
       syncWakeLock();
-      if(disposed||host.isConnected===false||!host.getBoundingClientRect)return;
+      if(ctx.disposed||host.isConnected===false||!host.getBoundingClientRect)return;
       const top=Math.max(0,host.getBoundingClientRect().top);
       host.style?.setProperty("--srs-top",`${top}px`);
       if(host.getAttribute?.("data-reviewing")!=="true"){
@@ -251,3 +255,4 @@
       unlockScroller();insetProbe?.remove?.();insetProbe=null;
       const lock=wakeLock;wakeLock=null;lock?.release?.().catch?.(()=>{});
     }
+}

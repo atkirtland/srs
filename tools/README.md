@@ -25,15 +25,16 @@ ignored `../config/local.json`, `SRS_VAULT`, or `--vault`. Use `--config` and
 
 ```sh
 uv sync --locked --extra test
-uv run --extra test python build.py
 uv run --extra test python -m unittest discover -s tests -v
 uv run --extra test npm ci
 uv run --extra test npm test
 uv run --extra test node tests/benchmark-reviewer.cjs
 ```
 
-`build.py` combines browser sources into `../view.js`. The test extra supplies
-Node; the benchmark uses a synthetic 30,000-card store and does not measure vault
+The reviewer runs straight from the ES modules in `browser/`; there is nothing to
+build. After changing `srs_tools.configuration.US_STATES_BY_SLUG`, regenerate
+`browser/us-states.js` with `uv run --extra test python -m tests.test_us_states`.
+The test extra supplies Node; the benchmark uses a synthetic 30,000-card store and does not measure vault
 I/O. Browser tests mock Obsidian and IndexedDB; check desktop/Android behavior on
 real devices as well.
 

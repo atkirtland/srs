@@ -1,6 +1,18 @@
+import { AUDIT_REASONS, dayNumber } from "../browser-v2.js";
+import { browserCardTags, browserRowStatus, browserRowText, browserSearchFields, cardAnswerPart, cardDueDay, cardTitle, compareBrowserCards, planBrowserSession } from "../browser-card-browser.js";
+import { QUERY_HELP, parseQuery, queryDeckProblem, queryDeckRef, queryDeckScope, queryNeedsReport, queryPredicate, querySuggestions, queryValue, resolveQueryDeck, toggleQueryTerm } from "../browser-query.js";
+import { sourceTagList } from "../browser-sources.js";
+
+export function install(ctx) {
+    const {
+      dv, api, homepage, deckMatches, inScope, ON_DEMAND_CONFIRM, reviewInclude, skipped, checkContent,
+      rendered, noteTextSource, leaveEditor, startOnDemand, analyticsCurrent, auditCards,
+      loadAnalytics
+    } = ctx;
+    Object.assign(ctx, {browserStudyCard, deckTerm, managerScope, queryHelp, queryInput, showCardManager});
     // Deck matching in the browser and the deck editor sees source tags and properties
     // even before content is checked: Markdown frontmatter stands in for them.
-    const frontmatterCache=new Map();
+    const frontmatterCache=new Map();Object.assign(ctx,{frontmatterCache});
     function sourceFrontmatter(card){
       const path=card.source?.path;if(!path?.endsWith(".md")||card.source?.kind==="block")return null;
       if(!frontmatterCache.has(path)){const file=api.vault.getAbstractFileByPath(path);frontmatterCache.set(path,(file&&api.metadataCache.getFileCache(file)?.frontmatter)||null);}
@@ -11,8 +23,8 @@
       const metadata=sourceFrontmatter(card);
       return {...card,source_tags:card.source_tags??sourceTagList(metadata?.tags),properties:card.properties??metadata??{}};
     }
-    function deckTerm(id){return id?`deck:${queryValue(queryDeckRef(configuration.decks,id))}`:"";}
-    function managerScope(){try{return queryDeckScope(parseQuery(managerQuery),value=>resolveQueryDeck(configuration.decks,value));}catch{return "";}}
+    function deckTerm(id){return id?`deck:${queryValue(queryDeckRef(ctx.configuration.decks,id))}`:"";}
+    function managerScope(){try{return queryDeckScope(parseQuery(ctx.managerQuery),value=>resolveQueryDeck(ctx.configuration.decks,value));}catch{return "";}}
     function queryHelp(parent,deckOnly){
       const help=parent.createEl("details",{cls:"srs-query-help"});
       help.createEl("summary",{text:deckOnly?"Search terms for decks":"Search terms"});
@@ -83,17 +95,17 @@
         for(const card of available)if(!card.retired){for(const tag of cardTags(card))count(tagCounts,tag);count(groups,card.group);count(templates,card.template_key);}
         const counted=map=>[...map].sort(([a],[b])=>a.localeCompare(b)).map(([v,n])=>[v,`${n.toLocaleString()} card${n===1?"":"s"}`]);
         return {tag:counted(tagCounts),group:counted(groups),rule:counted(groups),template:counted(templates),path:[...notePaths].sort(),
-          deck:Object.keys(configuration.decks).map(id=>queryDeckRef(configuration.decks,id)).sort()};
+          deck:Object.keys(ctx.configuration.decks).map(id=>queryDeckRef(ctx.configuration.decks,id)).sort()};
       };
       const searchRow=filters.createDiv({cls:"srs-query-row"});
       // Searching every card is slow, so typing only marks the search pending; Enter or Search runs it.
-      const runSearch=()=>{managerQuery=search.value;renderList();};
-      const search=queryInput(searchRow,{value:managerQuery,label:"Search cards",placeholder:'Search: tag:bio -is:suspended due:<=7 "cell"',vocab,
-        onInput:value=>showQueryStatus(value!==managerQuery),onSubmit:runSearch});
+      const runSearch=()=>{ctx.managerQuery=search.value;renderList();};
+      const search=queryInput(searchRow,{value:ctx.managerQuery,label:"Search cards",placeholder:'Search: tag:bio -is:suspended due:<=7 "cell"',vocab,
+        onInput:value=>showQueryStatus(value!==ctx.managerQuery),onSubmit:runSearch});
       searchRow.createEl("button",{text:"Search",cls:"mod-cta"}).onclick=runSearch;
       const sort=searchRow.createEl("select",{attr:{"aria-label":"Sort cards"}});
       for(const [value,text] of [["again","Most Again answers"],["due","Due date (soonest first)"],["duration","Most time spent"],["attempts","Most attempts"],["lapses","Most lifetime lapses"],["name","Card name"]])sort.createEl("option",{value,text:`Sort: ${text}`});
-      sort.value=managerSort;
+      sort.value=ctx.managerSort;
       const quick=filters.createDiv({cls:"srs-quick-filters"});
       const quickButtons=[];
       for(const [term,text] of [["is:due","Due"],["is:new","New"],["is:suspended","Suspended"],["is:attention","Needs attention"],["is:error","Content errors"]]){
@@ -114,7 +126,7 @@
       let report=analyticsCurrent(),audit=auditCards(available,report),reportError=null,editorStats=null;
       const statsStatus=filters.createEl("span",{cls:"srs-muted srs-stats-status"});
       const showStatsStatus=()=>{statsStatus.textContent=reportError?`Review statistics unavailable: ${reportError.message}`:
-        report?`Review statistics: last ${analyticsDays} study days`:`Loading review statistics for the last ${analyticsDays} study days…`;};
+        report?`Review statistics: last ${ctx.analyticsDays} study days`:`Loading review statistics for the last ${ctx.analyticsDays} study days…`;};
       showStatsStatus();
       const summary=homepage.createDiv({cls:"srs-card-summary",attr:{role:"status","aria-live":"polite"}});
       const browser=homepage.createDiv({cls:"srs-card-browser"});
@@ -127,17 +139,17 @@
       searchContent.onclick=()=>checkContent(managerScope(),true);
       // Free words always search note fields where the note text source has them; other cards
       // need their rendered text, which Search card content produces.
-      const unchecked=available.filter(c=>inScope(c,scope)&&!contentCache.has(c.id)&&!noteTextSource.covers(c)).length;
+      const unchecked=available.filter(c=>inScope(c,scope)&&!ctx.contentCache.has(c.id)&&!noteTextSource.covers(c)).length;
       if(unchecked)homepage.createEl("p",{text:`${unchecked.toLocaleString()} cards are searched by their properties only. Search card content to search their full text; front:, back: and content errors always need it.`,cls:"srs-muted"});
       const rowButtons=new Map();
-      const dueDay=card=>cardDueDay(card,states.get(card.id),manifest.timing);
+      const dueDay=card=>cardDueDay(card,ctx.states.get(card.id),ctx.manifest.timing);
       const label=cardTitle;
       // Cards an on-demand session can never answer, and why.
       const unavailable=card=>card.retired?"retired":card.content_error?"with content errors":skipped.has(card.id)?"buried":null;
       const reviewable=card=>!unavailable(card);
       function updateReview(shown){
         confirmLarge=false;
-        const plan=planBrowserSession(shown,{include:reviewInclude,unavailable,valueOf:card=>states.get(card.id),manifest,now:Date.now()});
+        const plan=planBrowserSession(shown,{include:reviewInclude,unavailable,valueOf:card=>ctx.states.get(card.id),manifest:ctx.manifest,now:Date.now()});
         sessionCards=plan.ids;sessionSuspended=plan.suspended;
         const waiting=!report&&queryNeedsReport(tree);
         reviewMatches.disabled=waiting||!sessionCards.length;
@@ -151,16 +163,16 @@
           confirmLarge=true;reviewMatches.textContent=`Confirm: review ${sessionCards.length.toLocaleString()} cards`;
           sessionInfo.textContent="Answers reschedule these cards. Cards answered early gain less memory stability than on-time reviews.";return;
         }
-        startOnDemand([...sessionCards],managerQuery.trim()||"Card browser results",sessionSuspended);
+        startOnDemand([...sessionCards],ctx.managerQuery.trim()||"Card browser results",sessionSuspended);
       };
       async function edit(card) {
-        const token=operation;editedCardId=card.id;card=await rendered(card);if(disposed||token!==operation||editedCardId!==card.id)return;
+        const token=ctx.operation;ctx.editedCardId=card.id;card=await rendered(card);if(ctx.disposed||token!==ctx.operation||ctx.editedCardId!==card.id)return;
         if(!leaveEditor())return;
         for(const [id,button] of rowButtons)button.setAttribute("aria-pressed",String(id===card.id));
-        editedCardId=card.id;managerDirty=false;
-        editorStats=showCardEditor(editor,card,{title:label(card),reviewable:reviewable(card),stats:()=>({report,audit}),
+        ctx.editedCardId=card.id;ctx.managerDirty=false;
+        editorStats=ctx.showCardEditor(editor,card,{title:label(card),reviewable:reviewable(card),stats:()=>({report,audit}),
           browseNote:path=>{search.value=`${search.value.replace(/(^|\s)-?path:("(?:[^"\\]|\\.)*"|\S+)/g,"$1").trim()} path:${queryValue(path)}`.trim();runSearch();},
-          close:()=>{emptyEditor();editedCardId=null;managerDirty=false;for(const button of rowButtons.values())button.setAttribute("aria-pressed","false");}});
+          close:()=>{emptyEditor();ctx.editedCardId=null;ctx.managerDirty=false;for(const button of rowButtons.values())button.setAttribute("aria-pressed","false");}});
       }
       // The last query that parsed stays in force while the box holds a broken one.
       let tree=null;
@@ -173,8 +185,8 @@
       let rowToken=0;
       async function fillRows(items,token){
         for(const [i,{card,button,answer}] of items.entries()){
-          const cached=contentCache.has(card.id),result=await rendered(card);
-          if(disposed||token!==rowToken)return;
+          const cached=ctx.contentCache.has(card.id),result=await rendered(card);
+          if(ctx.disposed||token!==rowToken)return;
           answer.empty();
           if(result.content_error){answer.textContent=`Content error: ${result.content_error}`;answer.className="srs-row-answer srs-error-badge";}
           else{button.textContent=label(result);button.setAttribute("aria-label",`Edit ${label(result)}`);
@@ -184,23 +196,23 @@
       }
       function renderList() {
         const token=++rowToken;
-        const today=dayNumber(Date.now(),manifest.timing);
+        const today=dayNumber(Date.now(),ctx.manifest.timing);
         let predicate;
         try{
-          const parsed=parseQuery(managerQuery);
-          predicate=queryPredicate(parsed,{manifest,timing:manifest.timing,today,report,audit,studyCard,fields:card=>fieldsById.get(card.id),
-            value:card=>states.get(card.id),inDeck:deckMatches,resolveDeck:value=>resolveQueryDeck(configuration.decks,value)});
+          const parsed=parseQuery(ctx.managerQuery);
+          predicate=queryPredicate(parsed,{manifest:ctx.manifest,timing:ctx.manifest.timing,today,report,audit,studyCard,fields:card=>fieldsById.get(card.id),
+            value:card=>ctx.states.get(card.id),inDeck:deckMatches,resolveDeck:value=>resolveQueryDeck(ctx.configuration.decks,value)});
           tree=parsed;
         }catch(e){queryError=e.message;showQueryStatus(false);return;}
         const problem=tree&&queryDeckProblem(tree);
         queryError="";showQueryStatus(false);
         saveDeck.disabled=!tree||Boolean(problem);
         saveDeck.title=!tree?"Type a search to save it as a deck":problem?`Can't save as a deck: ${problem}`:"Create a study deck that selects these cards";
-        for(const [term,button] of quickButtons)button.setAttribute("aria-pressed",String(new RegExp(`(^|\\s)${term}(?=\\s|$)`).test(managerQuery)));
+        for(const [term,button] of quickButtons)button.setAttribute("aria-pressed",String(new RegExp(`(^|\\s)${term}(?=\\s|$)`).test(ctx.managerQuery)));
         list.empty();rowButtons.clear();const rowCards=new Map();
         const matches=entries.filter(({card})=>!card.retired&&predicate(card));
-        const sortBy={label,dueDay,lapses:card=>states.get(card.id)?.state?.lapses,stats:card=>report?.cards.get(card.id)};
-        matches.sort((a,b)=>compareBrowserCards(managerSort,a.card,b.card,sortBy));
+        const sortBy={label,dueDay,lapses:card=>ctx.states.get(card.id)?.state?.lapses,stats:card=>report?.cards.get(card.id)};
+        matches.sort((a,b)=>compareBrowserCards(ctx.managerSort,a.card,b.card,sortBy));
         summary.textContent=!report&&queryNeedsReport(tree)?"Loading review statistics…":`${matches.length.toLocaleString()} matching cards`;
         updateReview(matches.map(m=>m.card));
         if(!matches.length&&(report||!queryNeedsReport(tree)))list.createEl("p",{text:"No cards match this search.",cls:"srs-empty"});
@@ -209,9 +221,9 @@
           if(more)more.remove();
           const now=Date.now(),items=[];
           for(const {card} of matches.slice(offset,offset+50)) {
-            const {kind,suspended,day}=browserRowStatus(card,states.get(card.id),manifest,now);
+            const {kind,suspended,day}=browserRowStatus(card,ctx.states.get(card.id),ctx.manifest,now);
             const row=list.createDiv({cls:`srs-card-row srs-row-${kind}${suspended?" srs-row-suspended":""}`});
-            const button=row.createEl("button",{text:label(card),attr:{"aria-label":`Edit ${label(card)}`,"aria-pressed":String(editedCardId===card.id)}});
+            const button=row.createEl("button",{text:label(card),attr:{"aria-label":`Edit ${label(card)}`,"aria-pressed":String(ctx.editedCardId===card.id)}});
             rowButtons.set(card.id,button);rowCards.set(card.id,card);
             // The whole row selects the card; the title button keeps it reachable by keyboard.
             button.onclick=e=>{e?.stopPropagation?.();edit(card);};row.onclick=()=>edit(card);
@@ -222,7 +234,7 @@
             const reasons=audit?.get(card.id);
             if(reasons)row.createEl("small",{text:reasons.map(key=>AUDIT_REASONS[key].label).join(" · "),cls:"srs-attention-badge"});
             if(card.content_error)row.createEl("small",{text:"Content error",cls:"srs-error-badge"});
-            row.createEl("span",{text:browserRowText(card,{suspended,day},manifest)});
+            row.createEl("span",{text:browserRowText(card,{suspended,day},ctx.manifest)});
           }
           offset+=50;
           if(offset<matches.length){more=list.createEl("button",{text:"Show more cards"});more.onclick=page;}else more=null;
@@ -233,21 +245,22 @@
           if(e.key!=="ArrowDown"&&e.key!=="ArrowUp")return;
           let ids=[...rowButtons.keys()];if(!ids.length)return;
           e.preventDefault?.();
-          const at=ids.indexOf(editedCardId),next=at<0?0:at+(e.key==="ArrowDown"?1:-1);
+          const at=ids.indexOf(ctx.editedCardId),next=at<0?0:at+(e.key==="ArrowDown"?1:-1);
           if(next<0)return;
           if(next>=ids.length){if(!more)return;page();ids=[...rowButtons.keys()];}
           const id=ids[next],button=rowButtons.get(id);
           button.focus?.();button.scrollIntoView?.({block:"nearest"});edit(rowCards.get(id));
         };
       }
-      sort.onchange=()=>{managerSort=sort.value;renderList();};
-      saveDeck.onclick=()=>{if(search.value!==managerQuery)runSearch();if(saveDeck.disabled||!leaveEditor())return;pendingDeckQuery=managerQuery.trim();editingDeckId=null;managing=false;panel="deck";guardedDraw();};
+      sort.onchange=()=>{ctx.managerSort=sort.value;renderList();};
+      saveDeck.onclick=()=>{if(search.value!==ctx.managerQuery)runSearch();if(saveDeck.disabled||!leaveEditor())return;ctx.pendingDeckQuery=ctx.managerQuery.trim();ctx.editingDeckId=null;ctx.managing=false;ctx.panel="deck";ctx.guardedDraw();};
       // Clearing keeps the sort.
-      clear.onclick=()=>{managerQuery="";editedCardId=null;guardedDraw();};
+      clear.onclick=()=>{ctx.managerQuery="";ctx.editedCardId=null;ctx.guardedDraw();};
       renderList();
-      const selected=available.find(card=>card.id===editedCardId);if(selected)edit(selected);
+      const selected=available.find(card=>card.id===ctx.editedCardId);if(selected)edit(selected);
       if(!report)loadAnalytics({quiet:true}).then(loaded=>{
         if(!list.isConnected)return;
         report=loaded;audit=auditCards(available,report);showStatsStatus();renderList();editorStats?.();
       },error=>{if(list.isConnected){reportError=error;showStatsStatus();}});
     }
+}

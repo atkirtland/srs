@@ -44,9 +44,9 @@ uv run --extra anki python migrate.py verify \
 ```
 
 Verification uses a disposable snapshot copy and desktop Node. `--node` selects
-another Node executable. `--at` fixes the time for count comparisons; answer
-transitions use Anki's wall clock. The report checks deck counts, memory, learning
-steps, and deterministic intervals. Native fuzz/load-balancing differences are
+another Node executable. Answer transitions use Anki's wall clock. The report checks
+that every snapshot card was imported, then memory, learning steps, and
+deterministic intervals for representative cards of each preset. Native fuzz/load-balancing differences are
 reported separately and do not alone fail verification. Exit status 2 indicates
 failed checks. Check your own collection and devices before switching reviewers.
 

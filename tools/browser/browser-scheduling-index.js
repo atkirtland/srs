@@ -1,3 +1,7 @@
+import { studyDay } from "./browser-core.js";
+import { dayNumber, queueKind } from "./browser-v2.js";
+import { addStudyLimitActivity, chargeStudyLimit, studyLimitAllows, studyLimitBudgets, studyLimitFields, studyLimitKind, studyLimitedDecks, studyMemberships, studyScopeLimited } from "./browser-study.js";
+
 // In-memory scheduling index. Catalog scans belong to construction, not navigation.
 const INDEX_KINDS = ["new", "review", "intraday", "interday"];
 const indexZeros = () => ({new:0,review:0,intraday:0,interday:0,total:0,errors:0});
@@ -7,7 +11,7 @@ const dueDayOf = (card,states) => states?.get(card.id)?.state?.anki_due ?? card.
 const indexOrder = (a,b) => (a.anki_due??0)-(b.anki_due??0)||a.id.localeCompare(b.id);
 // `compare` picks the best card; `order` is the tree key and must stay fixed
 // while a card is in the tree, so SchedulingIndex caches each card's due day.
-class SchedulingOrder {
+export class SchedulingOrder {
   constructor(compare=indexOrder,order=indexOrder){this.root=null;this.compare=compare;this.order=order;}
   priority(id){let h=2166136261;for(let i=0;i<id.length;i++)h=Math.imul(h^id.charCodeAt(i),16777619);return h>>>0;}
   fix(n){if(!n)return n;n.size=1+(n.left?.size||0)+(n.right?.size||0);n.best=n.card;for(const child of [n.left,n.right])if(child&&this.compare(child.best,n.best)<0)n.best=child.best;return n;}
@@ -37,7 +41,7 @@ class SchedulingOrder {
 // Scopes are (study deck or null for all cards, group). Each keeps per-kind orders of
 // its cards; counts without a daily limit in play are the order counters, and counts
 // under study-deck limits come from a greedy allocation in reviewQueueV2's order.
-class SchedulingIndex {
+export class SchedulingIndex {
   constructor(cards,states,manifest,activity,now,memberships){
     this.cards=new Map(cards.map(c=>[c.id,c]));this.states=states;this.manifest=manifest;this.now=now;this.today=dayNumber(now,manifest.timing);
     this.scopes=new Map();this.reverse=new Map();this.introduced=new Set();this.kinds=new Map();this.wakes=[];this.versions=new Map();

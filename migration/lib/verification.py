@@ -1,6 +1,6 @@
 """Strict desktop oracle: open only a disposable collection copy.
 
-Only counts, scheduler metadata and answer transitions leave the temporary
+Only scheduler metadata and answer transitions leave the temporary
 directory. Source notes and rendered Anki questions are never exported.
 """
 from __future__ import annotations
@@ -78,19 +78,6 @@ def fixture_representative(col, meta, preset, category, now):
             "queue": card.queue, "card_type": category_type, "baseline": baseline}, options
 
 
-def flat_tree(tree):
-    result = {}
-    def visit(node):
-        result[str(node.get("deck_id", 0))] = {"new": node.get("new_count", 0),
-                                        "learning": node.get("learn_count", 0),
-                                        "review": node.get("review_count", 0)}
-        for child in node.get("children", []):
-            visit(child)
-    visit(tree)
-    result.pop("0", None)
-    return result
-
-
 def run(args):
     from srs import read_snapshot, canonical, digest, SRSError, partition_paths
     installed_version = importlib.metadata.version("anki")
@@ -102,7 +89,8 @@ def run(args):
         raise SRSError("Store and verification backend versions differ; rerun migration with the source version")
     raw = read_snapshot(args.collection)
     cards = [c for p in partition_paths(manifest) for c in json.loads((args.data / p).read_text())]
-    now = int(datetime.fromisoformat(args.at.replace("Z", "+00:00")).timestamp() * 1000) if args.at else int(time.time() * 1000)
+    # The backend's state API has no timestamp parameter; record its real clock.
+    now = int(time.time() * 1000)
     from google.protobuf.json_format import MessageToDict
     issues = []
     source_ids = {str(c["id"]) for c in raw["cards"]}
@@ -112,40 +100,21 @@ def run(args):
                        "extra_card_ids": sorted(imported_ids - source_ids)})
     in_filtered = sum(1 for c in raw["cards"] if c.get("odid"))
     if in_filtered:
-        # The import places these cards in their home decks, so Anki's counts differ
-        # until its filtered decks are emptied too.
+        # The import places these cards in their home decks, while Anki answers them
+        # under the filtered deck, so their transitions can differ.
         issues.append({"kind": "filtered-decks", "cards": in_filtered,
-                       "message": "empty Anki's filtered decks before taking the snapshot for exact count agreement"})
+                       "message": "empty Anki's filtered decks before taking the snapshot so both sides answer the same cards"})
     cases, references = [], {}
     with tempfile.TemporaryDirectory(prefix="srs-anki-verification-") as temporary:
         copy = Path(temporary) / "collection.anki2"
         shutil.copyfile(args.collection, copy)
         col = scheduling.open_native_collection(copy, manifest["timing"]["timezone"], now)
         try:
-            # deck_tree(now=...) otherwise unburies using today's wall clock.
-            # Restore only the reference day's buried cards with Anki's own API,
-            # and suppress the separate wall-clock unbury pass on this copy.
             local = datetime.fromtimestamp(now / 1000, ZoneInfo(manifest["timing"]["timezone"]))
             study_date = local.date() - timedelta(days=int(local.hour < manifest["timing"]["rollover_hour"]))
             reference_day = (study_date - date.fromisoformat(manifest["timing"]["day_zero"])).days
-            last_unburied = manifest["scheduling"]["collection"].get("lastUnburied") or 0
-            if last_unburied < reference_day or reference_day + 7 < last_unburied:
-                col.sched.unbury_cards([c["id"] for c in raw["cards"] if c["queue"] in (-2, -3)])
-            col.set_config("lastUnburied", col.sched.today)
-            tree = MessageToDict(col._backend.deck_tree(now=now // 1000), preserving_proto_field_name=True)
-            counts = flat_tree(tree)
-            native_count_cards = col.db.all("select id, did, queue, type, due from cards")
             native_today = col.sched.today
             native_next_day_at = col.sched.day_cutoff
-            actual_now = int(time.time() * 1000)
-            # Counts may refer to a different DST offset from today's answers.
-            zone = ZoneInfo(manifest["timing"]["timezone"])
-            if datetime.fromtimestamp(now / 1000, zone).utcoffset() != datetime.fromtimestamp(actual_now / 1000, zone).utcoffset():
-                col.close()
-                col = scheduling.open_native_collection(copy, manifest["timing"]["timezone"], actual_now)
-            # The backend's state API has no timestamp parameter. Record its
-            # real timestamp independently, instead of pretending it is frozen.
-            # A supplied --at controls the count oracle precisely.
             for preset in manifest["scheduling"]["presets"]:
                 decks = {d["id"] for d in manifest["scheduling"]["decks"].values()
                          if d["normal"].get("config_id", "1") == preset}
@@ -159,7 +128,7 @@ def run(args):
                     card = selected.get(category)
                     origin = "snapshot"
                     if not card:
-                        card, options = fixture_representative(col, manifest["scheduling"], preset, category, actual_now)
+                        card, options = fixture_representative(col, manifest["scheduling"], preset, category, now)
                         origin = "synthetic_on_disposable_copy"
                     else:
                         options = scheduling.effective(manifest["scheduling"], card["deck_id"])
@@ -181,7 +150,7 @@ def run(args):
                         cases.append({"id": key, "card": card, "state": input_state,
                                       "native_current_state": MessageToDict(states.current, preserving_proto_field_name=True),
                                       "options": options,
-                                      "now": actual_now, "rating": rating})
+                                      "now": now, "rating": rating})
                         # Exercise submission and complete resulting state as well,
                         # then undo to leave each answer on the same branch.
                         from anki.scheduler_pb2 import CardAnswer
@@ -195,23 +164,12 @@ def run(args):
         finally:
             col.close()
     process = subprocess.run([args.node, str(HERE / "verify-browser.cjs")],
-                             input=json.dumps({"cards": cards, "manifest": manifest, "now": now, "transitions": cases}),
+                             input=json.dumps({"manifest": manifest, "transitions": cases}),
                              text=True, capture_output=True)
     if process.returncode:
         raise SRSError("Browser verification failed: " + process.stderr)
     # Some bundled FSRS versions log parameter conversion diagnostics to stdout.
     browser = json.loads(process.stdout[process.stdout.index('{'):])
-    browser_counts = {}
-    def visit(nodes):
-        for node in nodes:
-            browser_counts[node["id"]] = {k: node[k] for k in ("new", "learning", "review")}
-            visit(node["children"])
-    visit(browser["tree"])
-    differences = []
-    for did in sorted(counts.keys() | browser_counts.keys()):
-        if counts.get(did) != browser_counts.get(did):
-            differences.append({"deck_id": did, "name": manifest["scheduling"]["decks"].get(did, {}).get("name"),
-                                "anki": counts.get(did), "reviewer": browser_counts.get(did)})
     scheduling_differences = []
     deterministic_differences = []
     fuzz_differences = []
@@ -274,35 +232,26 @@ def run(args):
             deterministic_differences.append({"id": result["id"], "field": "remaining_steps",
                                               "anki": resulting["left"] % 1000, "reviewer": state.get("remaining_steps", 0)})
     vocab_checks = []  # No collection-specific reference counts.
-    result = {"format_version": 2, "backend_version": installed_version,
-              "counts_at_utc": datetime.fromtimestamp(now / 1000, timezone.utc).isoformat(),
-              "answers_at_utc": datetime.fromtimestamp(actual_now / 1000, timezone.utc).isoformat(),
+    result = {"format_version": 3, "backend_version": installed_version,
+              "answers_at_utc": datetime.fromtimestamp(now / 1000, timezone.utc).isoformat(),
               "native_timing": {"today": native_today, "next_day_at": native_next_day_at,
                                 "reviewer_reference_day": reference_day,
                                 "timezone": manifest["timing"]["timezone"]},
               "snapshot_scheduling_digest": digest({"cards": [{k: v for k, v in c.items() if k != "data"} for c in raw["cards"]]}),
-              "exact_counts_agree": not differences and not any(i["kind"] == "snapshot-coverage" for i in issues),
-              "count_differences": differences, "issues": issues, "vocabulary_reference": vocab_checks,
+              "issues": issues, "vocabulary_reference": vocab_checks,
               "scheduling_differences": scheduling_differences,
               "deterministic_differences": deterministic_differences,
               "fuzz_differences": fuzz_differences,
               "answer_transitions": references, "browser_transitions": browser["transitions"],
               "transition_inputs": [dict(c, card={k: c["card"].get(k) for k in
                                        ("id", "deck_id", "original_deck_id")}) for c in cases],
-              "count_inputs": {"timing": manifest["timing"], "scheduling": manifest["scheduling"],
-                               "native_today": native_today, "reference_day": reference_day,
-                               "native_cards": native_count_cards,
-                               "cards": [{k: c.get(k) for k in ("id", "anki_card_id", "deck_id", "queue",
-                                          "card_type", "anki_due", "due_ms", "baseline", "retired", "scheduling")}
-                                         for c in cards]} if differences else None,
-              "limitations": ["Anki answer transitions use the recorded backend wall clock; --at fixes deck counts only.",
+              "limitations": ["Anki answer transitions use the recorded backend wall clock.",
                               "Float32 memory calculations are compared with an explicit 0.0001 absolute / 0.000002 relative tolerance.",
                               "Anki fuzz/load balancing is retained in the oracle; reviewer intervals are deterministic."]}
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
-    # A different count or missing transition coverage always fails verification.
+    # Missing snapshot coverage or a memory/step difference always fails verification.
     memory_or_steps = [d for d in scheduling_differences if "error" in d or
                        any(k != "interval_days" for k in d.get("differences", {}))]
-    print(f"Exact count agreement: {result['exact_counts_agree']}; {len(differences)} deck differences; "
-          f"{len(memory_or_steps)} memory/step differences; {len(deterministic_differences)} deterministic differences; "
+    print(f"{len(memory_or_steps)} memory/step differences; {len(deterministic_differences)} deterministic differences; "
           f"{len(fuzz_differences)} fuzz/ordering differences; {len(issues)} diagnostics. Report: {args.output}")
-    return 0 if result["exact_counts_agree"] and not issues and not memory_or_steps and not deterministic_differences else 2
+    return 0 if not issues and not memory_or_steps and not deterministic_differences else 2

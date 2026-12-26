@@ -1,14 +1,17 @@
+import { State } from "./vendor/ts-fsrs-5.2.3.js";
+import { archiveFSRSSettings, hydrate, serialize, validateState } from "./browser-scheduler.js";
 
   // obsidian/srs/core.js
-  var SCHEDULER_VERSION = "ts-fsrs@5.2.3/FSRS-6";
+
+  export var SCHEDULER_VERSION = "ts-fsrs@5.2.3/FSRS-6";
   var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   var DEVICE = /^(?:anki|computer|android|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
   var SCHEDULER_CONFIG_ID = /^[0-9a-f]{64}$/;
-  function validateOptions(options, requireDailyLimit = true) {
+  export function validateOptions(options, requireDailyLimit = true) {
     if (!options || options.algorithm !== "FSRS-6" || options.enable_fuzz !== false || !Number.isFinite(options.desired_retention) || options.desired_retention <= 0 || options.desired_retention >= 1 || !Number.isInteger(options.maximum_interval) || options.maximum_interval < 1 || options.maximum_interval > 36500 ||
         (requireDailyLimit || options.new_cards_per_day !== undefined) && (!Number.isInteger(options.new_cards_per_day) || options.new_cards_per_day < 0)) throw Error("Unsupported scheduler configuration");
   }
-  function validateEvent(event, importId) {
+  export function validateEvent(event, importId) {
     if (event?.format_version === 2 && event.kind === "card_settings") {
       if (!UUID.test(event.id) || !DEVICE.test(event.device_id) || typeof event.card_id !== "string" || !event.card_id ||
           !Number.isSafeInteger(event.time_ms) || event.time_ms < 0 || !event.changes || typeof event.changes !== "object" || Array.isArray(event.changes) ||
@@ -93,7 +96,7 @@
     output += template.slice(offset);
     return output;
   }
-  function parseCSV(input2) {
+  export function parseCSV(input2) {
     const rows = [];
     let row = [], field = "", quoted = false, closed = false;
     input2 = input2.replace(/^\uFEFF/, "");
@@ -145,7 +148,7 @@
     if (matches.length !== 1) throw Error(`Duplicate source identity ${card.note_uid}`);
     return Object.fromEntries(Object.entries(card.source.field_map).map(([target, source]) => [target, matches[0][source] ?? ""]));
   }
-  function indexRows(rows) {
+  export function indexRows(rows) {
     const result = /* @__PURE__ */ new Map();
     for (const row of rows) {
       const nid = (row.anki_note_id || "").trim();
@@ -156,7 +159,7 @@
     }
     return result;
   }
-  function configuredCards(cards, config) {
+  export function configuredCards(cards, config) {
     if (config.format_version !== 1 || !config.groups || typeof config.groups !== "object") throw Error("Unsupported card configuration");
     const templates = /* @__PURE__ */ new Map();
     for (const [group, definition] of Object.entries(config.groups)) {
@@ -174,7 +177,7 @@
       return { ...card, template, active: true };
     });
   }
-  function studyDay(timestamp, timing) {
+  export function studyDay(timestamp, timing) {
     const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
       timeZone: timing.timezone,
       year: "numeric",
@@ -187,7 +190,7 @@
     if (+parts.hour < timing.rollover_hour) day.setUTCDate(day.getUTCDate() - 1);
     return day.toISOString().slice(0, 10);
   }
-  function reviewQueue(cards, states, events, manifest, now, group, introducedCount) {
+  export function reviewQueue(cards, states, events, manifest, now, group, introducedCount) {
     const count = introducedCount ?? new Set(events.filter((e) => e.was_new && studyDay(e.review_time_ms, manifest.timing) === studyDay(now, manifest.timing)).map((e) => e.card_id)).size;
     const remaining = Math.max(0, manifest.scheduler.new_cards_per_day - count);
     const eligible = cards.filter((c) => c.active && (!group || c.group === group) && states.has(c.id));
@@ -198,25 +201,25 @@
 
   // obsidian/srs/logs.js
   var LOG_LIMIT = 32 * 1024 * 1024;
-  var LOG_PATTERN = /^(?:anki|computer|android|[0-9a-f-]{36})-\d{4}-\d{2}(?:-\d{3,})?(?:\.sync-conflict-[^.]+)?\.jsonl$/;
+  export var LOG_PATTERN = /^(?:anki|computer|android|[0-9a-f-]{36})-\d{4}-\d{2}(?:-\d{3,})?(?:\.sync-conflict-[^.]+)?\.jsonl$/;
   var encoder = new TextEncoder();
   var bytes = (text) => encoder.encode(text).byteLength;
-  function canonical(value) {
+  export function canonical(value) {
     if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
     if (value && typeof value === "object") return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
     return JSON.stringify(value);
   }
-  async function hash(text) {
+  export async function hash(text) {
     const data = await crypto.subtle.digest("SHA-256", encoder.encode(text));
     return Array.from(new Uint8Array(data), (byte) => byte.toString(16).padStart(2, "0")).join("");
   }
-  function validateSchedulerConfig(document) {
+  export function validateSchedulerConfig(document) {
     if(!document || document.scheduler_version!==SCHEDULER_VERSION)throw Error("Unsupported scheduler version");
     validateOptions(document.settings,false);
     const weights=document.settings.weights;
     if(weights!==undefined && (!Array.isArray(weights) || ![17,19,21].includes(weights.length) || weights.some(value=>!Number.isFinite(value)) || !document.settings.parameter_policy))throw Error("Unsupported trained scheduler parameters");
   }
-  async function verifySchedulerConfig(id,text) {
+  export async function verifySchedulerConfig(id,text) {
     if(typeof id!=="string" || !SCHEDULER_CONFIG_ID.test(id))throw Error("Invalid scheduler configuration reference");
     if(text===null || text===undefined)throw Error(`Missing scheduler configuration: ${id}`);
     let document;
@@ -225,7 +228,7 @@
     validateSchedulerConfig(document);
     return document;
   }
-  async function saveSchedulerConfig(store,directory,settings,schedulerVersion=SCHEDULER_VERSION) {
+  export async function saveSchedulerConfig(store,directory,settings,schedulerVersion=SCHEDULER_VERSION) {
     const adapter = typeof settings?.archiveSettings === "function" ? settings : null;
     const parameters = adapter ? adapter.archiveSettings() : archiveFSRSSettings(settings);
     if (adapter) schedulerVersion = adapter.version;
@@ -241,10 +244,10 @@
     await verifySchedulerConfig(id,await store.read(path));
     return id;
   }
-  function compare(a, b) {
+  export function compare(a, b) {
     return a.review_time_ms - b.review_time_ms || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   }
-  async function withStoreLock(key, operation) {
+  export async function withStoreLock(key, operation) {
     if (globalThis.navigator?.locks) return navigator.locks.request(key, operation);
     const locks = globalThis.__ankobsSRSLocks || (globalThis.__ankobsSRSLocks = /* @__PURE__ */ new Map());
     const previous = locks.get(key) || Promise.resolve();
@@ -257,7 +260,7 @@
       if (locks.get(key) === current) locks.delete(key);
     }
   }
-  async function appendReview(store, directory, event, limit = LOG_LIMIT) {
+  export async function appendReview(store, directory, event, limit = LOG_LIMIT) {
     const line = JSON.stringify(event) + "\n";
     if (bytes(line) > limit) throw Error("Review record exceeds log size limit");
     const month = new Date(event.kind === "card_settings" ? event.time_ms : event.review_time_ms).toISOString().slice(0, 7);
@@ -296,13 +299,13 @@
       return path;
     }
   }
-  function request(operation) {
+  export function request(operation) {
     return new Promise((resolve, reject) => {
       operation.onsuccess = () => resolve(operation.result);
       operation.onerror = () => reject(operation.error);
     });
   }
-  async function transaction(database, stores, mode, operation) {
+  export async function transaction(database, stores, mode, operation) {
     const tx = database.transaction(stores, mode);
     const completed = new Promise((resolve, reject) => {
       tx.oncomplete = resolve;

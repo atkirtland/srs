@@ -14,7 +14,8 @@ await dv.view("srs", { root: "srs" });
 ```
 ````
 
-Use your folder name for both paths. Select a deck to study.
+Use your folder name for both paths. The reviewer's code lives in `tools/browser/`, so keep
+that folder alongside `view.js` on every device. Select a deck to study.
 **Bury** skips a card for the session; **Suspend** removes it from review until
 unsuspended in **Cards** (Undo appears right after); **Undo review** reverses the latest answer
 when it is still the card's latest state and the last event in that device's log.

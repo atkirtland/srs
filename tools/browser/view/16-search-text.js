@@ -1,3 +1,7 @@
+import { noteSearchText } from "../browser-card-browser.js";
+
+export function install(ctx) {
+    const {api, noteAt} = ctx;
     // Note text for plain-text search in Cards. Rendered card text (contentCache) is only
     // there for cards reviewed, previewed or content-checked this session, so search also
     // reads each note's own field values from a "note text" source.
@@ -39,4 +43,5 @@
         covers(card){const path=csvPath(card);return Boolean(path&&rows.get(path)?.has(card.note_uid));}
       };
     }
-    const noteTextSource=rawFieldTextSource();
+    const noteTextSource=rawFieldTextSource();Object.assign(ctx,{noteTextSource});
+}

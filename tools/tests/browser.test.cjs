@@ -3,9 +3,21 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const {indexedDB}=require('fake-indexeddb');
-globalThis.__SRS_TEST__=true;
-vm.runInThisContext(fs.readFileSync(require('node:path').join(__dirname,'../../view.js'),'utf8'));
-const {SRS}=globalThis;
+const SRS=require('../browser/index.js');
+const {run:runReviewer}=require('../browser/reviewer.js');
+// Start a reviewer as ../../view.js does. Globals the context stands in for (Date,
+// localStorage, indexedDB, ...) stay replaced until the test ends. The view context
+// throws when a module reads a name no module has set yet, which catches install order.
+function startReviewer(t,{dv,input,...globals}){
+  for(const [name,value] of Object.entries(globals)){
+    if(globalThis[name]===value)continue;
+    const saved=Object.getOwnPropertyDescriptor(globalThis,name);
+    Object.defineProperty(globalThis,name,{value,configurable:true,writable:true});
+    t.after(()=>{if(saved)Object.defineProperty(globalThis,name,saved);else delete globalThis[name];});
+  }
+  const ctx=new Proxy({},{get(target,name){if(typeof name==='string'&&!(name in target))throw Error(`ctx.${name} read before it was set`);return target[name];}});
+  return runReviewer(dv,input,ctx);
+}
 const viewDir=require('node:path').join(__dirname,'../browser/view');
 const viewSource=()=>fs.readdirSync(viewDir).filter(f=>f.endsWith('.js')).sort().map(f=>fs.readFileSync(require('node:path').join(viewDir,f),'utf8')).join('');
 const timing={timezone:'America/Chicago',rollover_hour:3,day_zero:'2000-01-01'};
@@ -291,7 +303,7 @@ test('adding card settings upgrades the local database without rebuilding histor
   assert.equal((await upgraded.cardSettings()).size,0);
   upgraded.close();
 });
-test('reviewer scopes content errors, reuses resolved content, and Bury writes nothing; live edits preserve identity',async()=>{
+test('reviewer scopes content errors, reuses resolved content, and Bury writes nothing; live edits preserve identity',async t=>{
   class Element {
     addEventListener(){}
     constructor(tag='div',options={}) {this.style={setProperty(){}};this.tag=tag;this.children=[];this.textContent=options.text||'';this.value=options.value||'';this.type=options.type;this.attr=options.attr||{};this.className=options.cls||'';}
@@ -334,7 +346,7 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   const context={dv:{app:{vault,metadataCache:{getFileCache:()=>({}),on:()=>()=>{}},workspace:{openLinkText:()=>{}}},component,container:root,
     el:(tag,text,{container})=>container.createEl(tag,{text})},input:{root:'srs'},localStorage:{getItem:()=>device,setItem:()=>{}},
     indexedDB,crypto,TextEncoder,console,Date:FixedDate,setTimeout,clearTimeout,setInterval:()=>0};
-  vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname,'../../view.js'),'utf8'),context);
+  startReviewer(t,context);
   const tick=()=>new Promise(resolve=>setTimeout(resolve,5));
   const button=text=>root.querySelectorAll('button').find(b=>b.textContent===text);
   for(let i=0;i<100&&!button('Review');i++)await tick();
@@ -342,7 +354,7 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.equal(reads.filter(p=>p==='vocab.csv').length,0,'homepage does not read or render source content');
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent.includes('3 unchecked')));
   for(const cleanup of cleanups.splice(0))cleanup();root.empty();
-  vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname,'../../view.js'),'utf8'),context);
+  startReviewer(t,context);
   for(let i=0;i<100&&!button('Review');i++)await tick();
   button('Performance details').onclick();
   const restored=JSON.parse(root.querySelectorAll('div').find(e=>e.textContent.startsWith('{"fileReads"')).textContent.split(' · ')[0]);
@@ -471,7 +483,7 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.equal(logs[0].text,logBeforeRefusedUndo,'undo preserves a log with a subsequent event');
   assert.equal(button('Undo review').disabled,true,'a refused undo drops older answers too, since they are no longer at the end of the log');
   const liveHost=root.children[0],restoresBefore=performanceCounts().sessionRestores;root.empty();
-  vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname,'../../view.js'),'utf8'),context);
+  startReviewer(t,context);
   assert.deepEqual(root.children,[liveHost],'a Dataview re-run on the same component reattaches the live reviewer');
   assert.equal(performanceCounts().sessionRestores,restoresBefore,'reattaching does not reload the runtime');
   button('Analytics').onclick();
@@ -965,19 +977,20 @@ test('background redraws wait for content checking to finish without cancelling 
   const draw=source.slice(source.indexOf('    async function guardedDraw()'),source.indexOf('\n',source.indexOf('    async function guardedDraw()')));
   const sandbox={setTimeout,checked:[],draws:0};
   vm.createContext(sandbox);
-  vm.runInContext(`let checking=false,busy=false,managerDirty=false,disposed=false,operation=0,pending=false,activeGroup=null;
-    let selectedDeck=null,readyEpoch=-1;const sessionCache={epoch:0};const managing=false,managerDeck=null,notice={},select={value:""};
+  vm.runInContext(`const ctx={checking:false,busy:false,managerDirty:false,disposed:false,operation:0,pending:false,selectedDeck:null,managing:false,
+      async readSources(){return Array.from({length:80},(_,id)=>({id}));},
+      message(e){throw e;},scheduleRefresh(){throw Error('Unexpected repeated redraw');}};
+    const activeGroup=null,notice={};
     const scanProgress={active:false,results:new Map(),save(){}};function bindScanProgress(){}
-    async function readSources(){return Array.from({length:80},(_,id)=>({id}));}
     function inScope(){return true;}
     async function rendered(card){checked.push(card.id);await guardedDraw();return card;}
     async function draw(){draws++;}
-    function message(e){throw e;}function clearCard(){}function scheduleRefresh(){throw Error('Unexpected repeated redraw');}
-    ${scan}\n${draw}\n globalThis.run=checkContent;`,sandbox);
+    function message(e){throw e;}function clearCard(){}
+    ${scan}\n${draw}\n ctx.guardedDraw=guardedDraw;globalThis.run=checkContent;`,sandbox);
   await sandbox.run();
   assert.equal(sandbox.checked.length,80);
   assert.equal(sandbox.draws,1);
-  assert.equal(vm.runInContext('checking',sandbox),false);
+  assert.equal(vm.runInContext('ctx.checking',sandbox),false);
 });
 
 test('scheduled wakeups preserve a running scan and unsaved edits, then refresh when idle',()=>{
@@ -985,12 +998,12 @@ test('scheduled wakeups preserve a running scan and unsaved edits, then refresh 
   const timer=source.split('\n').find(line=>line.includes('component.registerInterval(setInterval('));
   const sandbox={Date,callbacks:[],draws:0,setInterval:fn=>{sandbox.callbacks.push(fn);},component:{registerInterval(){}},dayNumber:()=>1};
   vm.createContext(sandbox);
-  vm.runInContext(`let manifest={timing:{}},shown=null,checking=true,busy=false,managerDirty=false,nextWake=0,timeKey='1';function guardedDraw(){draws++;}${timer.slice(0,timer.indexOf('await guardedDraw();'))}`,sandbox);
+  vm.runInContext(`const ctx={manifest:{timing:{}},shown:null,checking:true,busy:false,managerDirty:false,nextWake:0,timeKey:'1'};function guardedDraw(){draws++;}${timer.slice(0,timer.indexOf('await guardedDraw();'))}`,sandbox);
   sandbox.callbacks[0]();assert.equal(sandbox.draws,0);
-  assert.equal(vm.runInContext('nextWake',sandbox),0);
-  vm.runInContext('checking=false;managerDirty=true',sandbox);
+  assert.equal(vm.runInContext('ctx.nextWake',sandbox),0);
+  vm.runInContext('ctx.checking=false;ctx.managerDirty=true',sandbox);
   sandbox.callbacks[0]();assert.equal(sandbox.draws,0);
-  vm.runInContext('managerDirty=false',sandbox);
+  vm.runInContext('ctx.managerDirty=false',sandbox);
   sandbox.callbacks[0]();assert.equal(sandbox.draws,1);
   sandbox.callbacks[0]();assert.equal(sandbox.draws,1);
 });
@@ -1059,15 +1072,15 @@ test('an interrupted content scan resumes from completed cards after the view is
  async function run(interrupt){
   const progress=new SRS.ContentCheckProgress(storage,'resume');progress.bind('same-sources');
   const sandbox={setTimeout,scanProgress:progress,checked,interrupt};vm.createContext(sandbox);
-  vm.runInContext(`let checking=false,busy=false,managerDirty=false,disposed=false,operation=0,pending=false,selectedDeck=null,activeGroup=null;
-    const managing=false,managerDeck=null,notice={},select={value:'vocab'};
+  vm.runInContext(`const ctx={checking:false,busy:false,managerDirty:false,disposed:false,operation:0,pending:false,selectedDeck:null,managing:false,
+      async readSources(){return Array.from({length:60},(_,id)=>({id}));},
+      message(e){throw e;},async guardedDraw(){}};
+    const activeGroup=null,notice={};
     function bindScanProgress(){}function inScope(){return true;}
-    async function readSources(){return Array.from({length:60},(_,id)=>({id}));}
     async function rendered(card){
-      if(interrupt&&card.id===20){scanProgress.save();disposed=true;operation++;return card;}
+      if(interrupt&&card.id===20){scanProgress.save();ctx.disposed=true;ctx.operation++;return card;}
       checked.push(card.id);return card.id===5?{...card,content_error:'Missing field'}:card;
     }
-    function message(e){throw e;}async function guardedDraw(){}
     ${scan}\nglobalThis.run=checkContent;`,sandbox);
   await sandbox.run();return progress;
  }
@@ -1085,11 +1098,11 @@ test('content search re-renders cards whose text was dropped even when the scan 
  for(let id=0;id<10;id++)progress.results.set(id,null);
  const checked=[],contentCache=new Map([[3,{frontText:'cached'}]]);
  const sandbox={setTimeout,scanProgress:progress,checked,contentCache};vm.createContext(sandbox);
- vm.runInContext(`let checking=false,busy=false,managerDirty=false,disposed=false,operation=0,pending=false,selectedDeck=null,activeGroup=null;
-   const notice={};function bindScanProgress(){}function inScope(){return true;}
-   async function readSources(){return Array.from({length:10},(_,id)=>({id}));}
+ vm.runInContext(`const ctx={checking:false,busy:false,managerDirty:false,disposed:false,operation:0,pending:false,selectedDeck:null,contentCache,
+     async readSources(){return Array.from({length:10},(_,id)=>({id}));},
+     message(e){throw e;},async guardedDraw(){}};
+   const activeGroup=null,notice={};function bindScanProgress(){}function inScope(){return true;}
    async function rendered(card){checked.push(card.id);contentCache.set(card.id,{frontText:'x'});return card;}
-   function message(e){throw e;}async function guardedDraw(){}
    ${scan}\nglobalThis.run=checkContent;`,sandbox);
  await sandbox.run(null);assert.equal(checked.length,0);
  await sandbox.run(null,true);assert.deepEqual(checked,[0,1,2,4,5,6,7,8,9]);
@@ -1380,8 +1393,9 @@ test('mapping cancellation and retirement retain history; retired cards are list
 });
 
 test('maintenance parses real YAML without require or Obsidian module access',async()=>{
-  const context={TextEncoder,__SRS_TEST__:true,require:()=>{throw Error("Cannot find module 'obsidian'");}};
-  vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname,'../../view.js'),'utf8'),context);
+  // The library is ES modules, which have no require; js-yaml is imported as a module.
+  const source=fs.readFileSync(require('node:path').join(__dirname,'../browser/browser-maintenance.js'),'utf8');
+  assert.doesNotMatch(source,/\brequire\s*\(/);
   const text=`---
 anki_note_id: 1001
 aliases:
@@ -1397,12 +1411,12 @@ text: |-
 ---
 Body
 `;
-  const metadata=context.SRS.maintenanceMetadata('note.md',text);
+  const metadata=SRS.maintenanceMetadata('note.md',text);
   assert.equal(metadata.anki_note_id,1001);assert.equal(metadata.aliases[0],'示例別名');assert.equal(metadata.srs_note_id,null);assert.equal(metadata.terms[0].order,2);assert.equal(metadata.text,'First line\nSecond line');assert.equal(metadata.map,'![[attachments/map.svg]]');
-  assert.equal(Object.keys(context.SRS.maintenanceMetadata('ordinary.md','No frontmatter')).length,0);
-  assert.throws(()=>context.SRS.maintenanceMetadata('bad.md','---\nkey: [broken\n---\n'),/Invalid frontmatter: bad.md/);
-  assert.throws(()=>context.SRS.maintenanceMetadata('list.md','---\n- value\n---\n'),/expected a mapping/);
-  const f=maintenanceFixture();f.io.metadata=async(path,text)=>context.SRS.maintenanceMetadata(path,text);
+  assert.equal(Object.keys(SRS.maintenanceMetadata('ordinary.md','No frontmatter')).length,0);
+  assert.throws(()=>SRS.maintenanceMetadata('bad.md','---\nkey: [broken\n---\n'),/Invalid frontmatter: bad.md/);
+  assert.throws(()=>SRS.maintenanceMetadata('list.md','---\n- value\n---\n'),/expected a mapping/);
+  const f=maintenanceFixture();f.io.metadata=async(path,text)=>SRS.maintenanceMetadata(path,text);
   f.put('note.md','---\nsrs_note_id:\nword: one\n---\nBody\n');
   const result=await f.engine().source('note.md',f.rule,true);assert.equal(result.length,1);assert.match(result[0].identity,/^local:/);
 });

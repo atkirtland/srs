@@ -1,17 +1,28 @@
+import { withStoreLock } from "../browser-core.js";
+import { cardDependsOnPath } from "../browser-review.js";
+import { maintenanceSummary, skippedByTemplate } from "../browser-sources.js";
+import { CardMaintenance, MaintenanceCache, maintenanceMetadata } from "../browser-maintenance.js";
+
+export function install(ctx) {
+    const {
+      api, host, identity, notice, root, toolBody, cache, candidateSources, invalidateScanProgress,
+      resetQueues, sessionCache, store
+    } = ctx;
+    Object.assign(ctx, {runMaintenance});
     const maintenanceVersions=globalThis.__srsMaintenanceVersions||(globalThis.__srsMaintenanceVersions=new WeakMap());
     if(!maintenanceVersions.has(api.vault)){
       const versions=new Map();maintenanceVersions.set(api.vault,versions);
       for(const name of ['create','modify','delete','rename'])api.vault.on(name,(file,oldPath)=>{if(file?.path)versions.set(file.path,(versions.get(file.path)||0)+1);if(oldPath)versions.set(oldPath,(versions.get(oldPath)||0)+1);});
     }
     const sourceVersions=maintenanceVersions.get(api.vault);
-    let maintenanceActive=false,maintenanceCancelled=false,maintenanceDialogCancel=null;
+    ctx.maintenanceActive=false,ctx.maintenanceCancelled=false,ctx.maintenanceDialogCancel=null;
     const cancelMaintenanceButton=toolBody.createEl('button',{text:'Cancel maintenance'});cancelMaintenanceButton.hidden=true;
-    cancelMaintenanceButton.onclick=()=>{maintenanceCancelled=true;maintenanceDialogCancel?.();};
+    cancelMaintenanceButton.onclick=()=>{ctx.maintenanceCancelled=true;ctx.maintenanceDialogCancel?.();};
     async function maintenanceDialog(title,render){
-      if(disposed||maintenanceCancelled)return null;
+      if(ctx.disposed||ctx.maintenanceCancelled)return null;
       const dialog=host.createDiv({cls:'srs-maintenance-dialog',attr:{role:'dialog','aria-modal':'true','aria-label':title}});
       dialog.createEl('h3',{text:title});
-      return new Promise(resolve=>{let finished=false;const finish=value=>{if(finished)return;finished=true;maintenanceDialogCancel=null;dialog.remove();resolve(value);};maintenanceDialogCancel=()=>finish(null);render(dialog,finish);});
+      return new Promise(resolve=>{let finished=false;const finish=value=>{if(finished)return;finished=true;ctx.maintenanceDialogCancel=null;dialog.remove();resolve(value);};ctx.maintenanceDialogCancel=()=>finish(null);render(dialog,finish);});
     }
     // Lists records in a collapsed section, each with a link to its source note.
     function maintenanceRecords(container,label,records,describe){
@@ -75,8 +86,8 @@
     // mode 'sync' (scope: {sourcePath} for files, {rule}, or {} for all sources) or 'delete'
     // (scope: {rule} or {}).
     async function runMaintenance(mode,{sourcePath=null,rule=null}={}){
-      if(busy||checking||managerDirty||maintenanceActive)return;
-      maintenanceActive=true;maintenanceCancelled=false;busy=true;let maintenanceCache,finished=null;
+      if(ctx.busy||ctx.checking||ctx.managerDirty||ctx.maintenanceActive)return;
+      ctx.maintenanceActive=true;ctx.maintenanceCancelled=false;ctx.busy=true;let maintenanceCache,finished=null;
       const buttons=[...host.querySelectorAll('button,select,input,textarea')],disabled=buttons.map(b=>b.disabled);
       buttons.forEach(b=>b.disabled=true);cancelMaintenanceButton.disabled=false;cancelMaintenanceButton.hidden=false;
       try{
@@ -87,7 +98,7 @@
             stat:path=>{const f=api.vault.getAbstractFileByPath(path);return f?{path,file:!!f.stat,mtime:f.stat?.mtime,size:f.stat?.size,version:sourceVersions.get(path)||0}:null;},
             metadata:async(path,text)=>maintenanceMetadata(path,text),
             replace:async(path,expected,replacement)=>{
-              if(disposed||maintenanceCancelled)throw Error('Maintenance cancelled');
+              if(ctx.disposed||ctx.maintenanceCancelled)throw Error('Maintenance cancelled');
               const file=api.vault.getAbstractFileByPath(path);if(!file)throw Error(`Source unavailable: ${path}`);
               if(!api.vault.process)throw Error('This Obsidian version does not support safe source updates');
               await api.vault.process(file,current=>{if(current!==expected)throw Error(`Source changed: ${path}`);return replacement;});
@@ -95,7 +106,7 @@
           };
           const engine=new CardMaintenance(io,root,maintenanceCache,{
             sourcePath,rule,
-            cancelled:()=>disposed||maintenanceCancelled,
+            cancelled:()=>ctx.disposed||ctx.maintenanceCancelled,
             progress:stats=>{notice.textContent=`Scanning ${stats.path} · ${stats.parsed_files} parsed · ${stats.reused_files} reused`;},
             chooseMapping:plan=>maintenanceDialog(`${plan.old_type} → ${plan.new_type}`, (dialog,finish)=>{
               dialog.createEl('p',{text:`${plan.notes} notes, ${plan.cards} existing cards. Unmapped destination templates create new cards.`});
@@ -109,17 +120,18 @@
           if(mode==='delete'){const ids=await chooseDeletion(plan);if(!ids)return;plan=engine.selectDeletion(plan,ids);}
           else if(!await confirmRetirement(plan))return;
           const result=await engine.apply(plan);
-          sessionCache.invalidate();reviewFiles=null;cache.clear();
+          sessionCache.invalidate();ctx.reviewFiles=null;cache.clear();
           // Syncing one file keeps other cards' rendered content, so content search still covers them.
-          if(sourcePath){for(const [id,card] of contentCache)if(cardDependsOnPath(card,sourcePath)){contentCache.delete(id);metadataCache.delete(id);}}
-          else{contentCache.clear();metadataCache.clear();}
-          candidateSources.clear();taxonomy=null;presidents=null;runtimeDirty=true;catalogDirty=true;indexDirty=true;invalidateScanProgress();sourceGeneration++;resetQueues();
+          if(sourcePath){for(const [id,card] of ctx.contentCache)if(cardDependsOnPath(card,sourcePath)){ctx.contentCache.delete(id);ctx.metadataCache.delete(id);}}
+          else{ctx.contentCache.clear();ctx.metadataCache.clear();}
+          candidateSources.clear();ctx.taxonomy=null;ctx.presidents=null;ctx.runtimeDirty=true;ctx.catalogDirty=true;ctx.indexDirty=true;invalidateScanProgress();ctx.sourceGeneration++;resetQueues();
           maintenanceResult=maintenanceSummary(result,{sourcePath,rule,mode});
           finished=result;
         });
       }catch(error){maintenanceResult=error.message;}
-      finally{maintenanceCache?.close();maintenanceActive=false;busy=false;cancelMaintenanceButton.hidden=true;buttons.forEach((b,i)=>b.disabled=disabled[i]);pending=false;
+      finally{maintenanceCache?.close();ctx.maintenanceActive=false;ctx.busy=false;cancelMaintenanceButton.hidden=true;buttons.forEach((b,i)=>b.disabled=disabled[i]);ctx.pending=false;
         const summary=maintenanceResult;maintenanceResult='';
-        if(!disposed){await guardedDraw();notice.textContent=summary||'Maintenance closed.';if(finished)await showMaintenanceResults(summary,finished,mode);}}
+        if(!ctx.disposed){await ctx.guardedDraw();notice.textContent=summary||'Maintenance closed.';if(finished)await showMaintenanceResults(summary,finished,mode);}}
     }
     let maintenanceResult='';
+}

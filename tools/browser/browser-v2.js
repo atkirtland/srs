@@ -1,11 +1,14 @@
-// Browser implementation bundled into ../view.js by build.py. No runtime tooling.
+import { State } from "./vendor/ts-fsrs-5.2.3.js";
+import { reviewQueue, studyDay } from "./browser-core.js";
+import { addStudyLimitActivity, chargeStudyLimit, studyLimitAllows, studyLimitBudgets, studyLimitCardDecks, studyLimitKind, studyLimitedDecks, studyMemberships, studyProfileId, studyScopeLimited } from "./browser-study.js";
+
 // A card's scheduler settings come from its study profile.
-function effectiveSettings(card, manifest) {
+export function effectiveSettings(card, manifest) {
   if (!manifest.study) return manifest.scheduler;
   const id = studyProfileId(card, manifest.study, manifest);
   return {...manifest.study.profiles[id].settings, preset_id: id};
 }
-function renderV2(template, fields, ordinal = 0, answer = false, options = {}) {
+export function renderV2(template, fields, ordinal = 0, answer = false, options = {}) {
   if (options.allow_javascript !== true && /<script\b|\bon\w+\s*=|javascript:/i.test(template)) throw Error("Unsupported template operation: JavaScript (enable allow_javascript in config/cards.json)");
   const token = /{{([#/^]?)([^{}]+)}}/g;
   const stack = [{visible: true, name: null}];
@@ -37,7 +40,7 @@ function renderV2(template, fields, ordinal = 0, answer = false, options = {}) {
   if (stack.length !== 1 || /{{|}}/.test(template.replace(token, ""))) throw Error("Unsupported template syntax");
   return output + template.slice(offset);
 }
-function templateScriptParts(content, allowJavascript = false) {
+export function templateScriptParts(content, allowJavascript = false) {
   const scripts=[];
   const html=content.replace(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi,(_,attributes,code)=>{
     if(allowJavascript!==true)throw Error("Template JavaScript is disabled");
@@ -47,7 +50,7 @@ function templateScriptParts(content, allowJavascript = false) {
   });
   return {html,scripts};
 }
-function runTemplateScripts(container, scripts, documentRoot = globalThis.document) {
+export function runTemplateScripts(container, scripts, documentRoot = globalThis.document) {
   if(!scripts.length)return;
   // Scope common Anki DOM lookups to the displayed side, including duplicate
   // question/answer IDs. This is a convenience, not an execution sandbox.
@@ -59,7 +62,7 @@ function runTemplateScripts(container, scripts, documentRoot = globalThis.docume
   for(const code of scripts)new Function("document",code).call(container,scopedDocument);
 }
 // Markdown renderers do not expand wikilink embeds inside HTML template blocks.
-function resolveImageEmbeds(content, sourcePath, resolveFile, resourcePath) {
+export function resolveImageEmbeds(content, sourcePath, resolveFile, resourcePath) {
   const escape = value => String(value).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   return content.replace(/!\[\[([^\]\n]+)\]\]/g, (embed, reference) => {
     const [target, size] = reference.split("|");
@@ -71,7 +74,7 @@ function resolveImageEmbeds(content, sourcePath, resolveFile, resourcePath) {
     return `<img src="${escape(resourcePath(file))}" alt="${escape(path.split("/").at(-1))}"${dimensions ? ` width="${dimensions[1]}"${dimensions[2] ? ` height="${dimensions[2]}"` : ""}` : ""}>`;
   });
 }
-function transformField(name, value, note) {
+export function transformField(name, value, note) {
   const text = v => v == null ? "" : String(v).trim();
   const list = v => Array.isArray(v) ? v : [v];
   const label = v => text(v).replace(/^!?\[\[([^\]|#]+)(?:[|#]([^\]]*))?\]\]$/, (_, p, l) => l || p.split("/").at(-1).replace(/\.md$/, ""));
@@ -102,7 +105,7 @@ function transformField(name, value, note) {
     default: throw Error(`Unsupported source transformation: ${name}`);
   }
 }
-function fieldsFromNote(card, note) {
+export function fieldsFromNote(card, note) {
   const specs = card.source.fields || Object.entries(card.source.field_map || {}).map(([anki, source]) => ({anki, source, transform: "text", required: false}));
   const fields = {};
   for (const spec of specs) {
@@ -114,7 +117,7 @@ function fieldsFromNote(card, note) {
   for (const key of card.template.required_fields) if (!String(fields[key] ?? "").trim()) throw Error(`Missing required field: ${key}`);
   return fields;
 }
-function prepareTaxonomy(notes) {
+export function prepareTaxonomy(notes) {
   const normalized = s => s.normalize("NFC").toLowerCase().replace(/\.md$/i, "");
   const exact = new Map(), stems = new Map(), parents = new Map();
   for (const note of notes) {
@@ -149,13 +152,13 @@ function prepareTaxonomy(notes) {
   }
   return output;
 }
-function dayNumber(now, timing) {
+export function dayNumber(now, timing) {
   return Math.round((Date.parse(studyDay(now, timing)) - Date.parse(timing.day_zero)) / 86400000);
 }
-function cardSuspended(card, value) {
+export function cardSuspended(card, value) {
   return card.card_settings?.suspended ?? ((value?.state?.queue ?? card.queue) === -1);
 }
-function queueKind(card, value, manifest, now, today = dayNumber(now, manifest.timing)) {
+export function queueKind(card, value, manifest, now, today = dayNumber(now, manifest.timing)) {
   if (card.retired || card.card_settings?.suspended === true) return null;
   const state = value?.state;
   let q = state?.queue ?? card.queue;
@@ -178,7 +181,7 @@ function queueKind(card, value, manifest, now, today = dayNumber(now, manifest.t
 // Cards to study now in `deckId` (a study deck id, or null for all cards), best first,
 // under the study-deck daily limits. The reference for SchedulingIndex, which keeps the
 // same result current. `kinds` caches queue kinds across calls with one `now`.
-function reviewQueueV2(cards, states, events, manifest, now, {group = "", deckId = null, skipped = new Set(), memberships = null, kinds = new Map()} = {}) {
+export function reviewQueueV2(cards, states, events, manifest, now, {group = "", deckId = null, skipped = new Set(), memberships = null, kinds = new Map()} = {}) {
   if (!manifest.scheduling) return reviewQueue(cards, states, events, manifest, now, group);
   const today = dayNumber(now, manifest.timing), study = manifest.study;
   const kindOf = c => {
@@ -221,13 +224,13 @@ function reviewQueueV2(cards, states, events, manifest, now, {group = "", deckId
     learning:chosen.filter(c => ["intraday","interday"].includes(kindOf(c))).length,
     review:chosen.filter(c => kindOf(c) === "review").length};
 }
-function reviewIntervalLabel(state, now, timing) {
+export function reviewIntervalLabel(state, now, timing) {
   if (state.queue === 2) return `${state.scheduled_days}d`;
   if (state.queue === 3) return `${state.anki_due - dayNumber(now, timing)}d`;
   const minutes = Math.max(0, Math.round((state.due - now) / 60000));
   return minutes < 1440 ? `${minutes}m` : `${Math.round(minutes / 1440)}d`;
 }
-function studyDayStart(day, timing) {
+export function studyDayStart(day, timing) {
   const target = Date.parse(timing.day_zero) + day * 86400000 + timing.rollover_hour * 3600000;
   let guess = target;
   for (let i = 0; i < 3; i++) {
@@ -237,7 +240,7 @@ function studyDayStart(day, timing) {
   return guess;
 }
 
-function groupContentErrors(cards) {
+export function groupContentErrors(cards) {
   const categories=new Map();
   for(const card of cards){
     const category=card.group||"Other",type=card.anki_notetype||"Card",error=card.content_error;
@@ -252,7 +255,7 @@ function groupContentErrors(cards) {
       cards:group.cards.sort((a,b)=>(a.note_uid||a.id).localeCompare(b.note_uid||b.id)||a.id.localeCompare(b.id))}))}));
 }
 
-function preparePresidents(notes) {
+export function preparePresidents(notes) {
   const orders=new Map();
   for(const note of notes)for(const term of note.metadata.terms||[]){
     const order=Number(term.order);if(!Number.isInteger(order)||order<1)throw Error("Invalid president term order");
@@ -269,7 +272,7 @@ function preparePresidents(notes) {
 }
 
 // Checkpoints contain validation outcomes only, never rendered note content.
-class ContentCheckProgress {
+export class ContentCheckProgress {
   constructor(storage,key){
     this.storage=storage;this.key=key;this.signature=null;this.results=new Map();this.active=false;this.deck=null;this.group="";
     try{const saved=JSON.parse(storage.getItem(key)||"null");if(saved?.version===2){this.signature=saved.signature;this.results=new Map(saved.results);this.active=saved.active===true;this.deck=saved.deck;this.group=saved.group||"";}}catch{}
@@ -280,23 +283,23 @@ class ContentCheckProgress {
 }
 
 // Deliberate horizontal swipes only; scrolling and slow drags do not rate cards.
-function reviewSwipe(dx,dy,elapsed){
+export function reviewSwipe(dx,dy,elapsed){
   return elapsed<=700&&Math.abs(dx)>=80&&Math.abs(dx)>Math.abs(dy)*2.5?(dx<0?"left":"right"):null;
 }
 // Review inputs: keyboard keys ("key:<code>") and gamepad buttons ("pad:<index>")
 // map to these actions. Each device can learn its own; a learned input replaces
 // any built-in meaning it had.
-const REVIEW_INPUT_ACTIONS=[["reveal","Show answer"],["again","Again"],["hard","Hard"],["good","Good"],["easy","Easy"],["undo","Undo review"]];
-const REVIEW_RATINGS=["again","hard","good","easy"];
+export const REVIEW_INPUT_ACTIONS=[["reveal","Show answer"],["again","Again"],["hard","Hard"],["good","Good"],["easy","Easy"],["undo","Undo review"]];
+export const REVIEW_RATINGS=["again","hard","good","easy"];
 const REVIEW_PHASES={front:["reveal","undo"],back:["again","hard","good","easy","undo"]};
 // Standard-mapping gamepads: A shows the answer then rates Good, B Again, X Hard, Y Easy.
 const DEFAULT_PAD_BINDINGS={reveal:["pad:0"],good:["pad:0"],again:["pad:1"],hard:["pad:2"],easy:["pad:3"]};
 const PAD_BUTTON_NAMES=["A","B","X","Y","LB","RB","LT","RT","Back","Start","Left stick","Right stick","D-pad up","D-pad down","D-pad left","D-pad right"];
-function reviewInputId(event){
+export function reviewInputId(event){
   if(["Shift","Control","Alt","Meta","CapsLock"].includes(event.key))return null;
   return event.code?`key:${event.code}`:event.key&&event.key!=="Unidentified"?`key:${event.key}`:null;
 }
-function reviewInputName(id){
+export function reviewInputName(id){
   if(id.startsWith("pad:")){const i=Number(id.slice(4));return `Controller ${PAD_BUTTON_NAMES[i]?`${PAD_BUTTON_NAMES[i]} (button ${i})`:`button ${i}`}`;}
   return id.slice(4).replace(/^Key(?=[A-Z]$)|^Digit(?=\d$)/,"");
 }
@@ -305,14 +308,14 @@ function reviewBoundAction(id,revealed,bindings){
 }
 function reviewInputLearned(id,bindings){return Object.values(bindings).some(ids=>ids?.includes(id));}
 // The action an input triggers now; learned inputs, then gamepad defaults.
-function reviewInputAction(id,revealed,bindings={}){
+export function reviewInputAction(id,revealed,bindings={}){
   if(!id)return null;
   if(reviewInputLearned(id,bindings))return reviewBoundAction(id,revealed,bindings);
   return id.startsWith("pad:")?reviewBoundAction(id,revealed,DEFAULT_PAD_BINDINGS):null;
 }
 // Learning an input for an action frees it from actions that could fire in the same
 // phase, so one button can still show the answer and then rate Good.
-function bindReviewInput(bindings,action,id){
+export function bindReviewInput(bindings,action,id){
   const next={};
   for(const [other,ids]of Object.entries(bindings)){
     const clash=other!==action&&Object.values(REVIEW_PHASES).some(phase=>phase.includes(other)&&phase.includes(action));
@@ -325,7 +328,7 @@ function bindReviewInput(bindings,action,id){
 // Anki-style keys: Space/Enter shows the answer, then 1-4 rate it (Space/Enter = Good).
 // Typing in a field, modified keys and held keys are ignored; Space/Enter on a focused
 // control keep their native click.
-function reviewKey(event,revealed,bindings={}){
+export function reviewKey(event,revealed,bindings={}){
   if(event.repeat||event.ctrlKey||event.metaKey||event.altKey||event.isComposing)return null;
   const target=event.target;
   if(target?.closest?.("input,textarea,select,[contenteditable]:not([contenteditable=false])"))return null;
@@ -336,7 +339,7 @@ function reviewKey(event,revealed,bindings={}){
   if(activates)return revealed?"good":"reveal";
   return revealed&&/^[1-4]$/.test(key)?REVIEW_RATINGS[Number(key)-1]:null;
 }
-function compactReviewAnswer(front,back,includesFront){
+export function compactReviewAnswer(front,back,includesFront){
   if(includesFront){front.hidden=true;return;}
   // Hide repeated question blocks, retaining the full answer and changed clozes.
   const selector="p,li,h1,h2,h3,h4,h5,h6,pre,table,div";
@@ -352,14 +355,14 @@ function compactReviewAnswer(front,back,includesFront){
 }
 
 // Scheduling snapshots and manual/rescheduling Anki entries are not recall attempts.
-function reviewObservation(event){
+export function reviewObservation(event){
   return (event.kind==="answer" || event.kind==="historical_review" && [0,1,2].includes(event.review_type)) &&
     [1,2,3,4].includes(event.rating) && Number.isFinite(event.review_time_ms);
 }
 // Events are counted once by id, so a report built by a full scan can be kept current
 // with `add` (answers saved later the same study day) and `remove` (undone answers).
 // weekCards maps week -> card id -> attempt count; `.has(id)` and `.size` read as a set.
-function reviewAnalytics(now,days,timing){
+export function reviewAnalytics(now,days,timing){
   const cards=new Map(), daily=new Map(), weekCards=new Map(), ids=new Set(), today=dayNumber(now,timing), start=today-days+1;
   let limit=now;
   const apply=(event,sign)=>{
@@ -391,9 +394,9 @@ function reviewAnalytics(now,days,timing){
 // Thresholds for reviewAudit. Answer times above durationCap count as the cap, so a
 // card left open on screen does not look slow. Lapse and stability limits use the
 // card's current FSRS state; the other signals use the analytics period.
-const AUDIT={durationCap:60000,forgotten:4,leechLapses:8,leechStability:21,stuckReps:10,stuckStability:14,
+export const AUDIT={durationCap:60000,forgotten:4,leechLapses:8,leechStability:21,stuckReps:10,stuckStability:14,
   recallAttempts:5,recallShortfall:0.15,slowSamples:3,slowMinimum:15000,slowFactor:2.5,hardAttempts:5,hardShare:0.4};
-const AUDIT_REASONS={
+export const AUDIT_REASONS={
   forgotten:{label:"Forgotten often",description:`${AUDIT.forgotten}+ Again answers in the period`,
     advice:"Check that the question has one clear answer. Add context, an example, or a mnemonic, or split it into smaller cards."},
   leech:{label:"Leech",description:`${AUDIT.leechLapses}+ lifetime lapses and still under ${AUDIT.leechStability} days of stability`,
@@ -413,7 +416,7 @@ function auditText(html){return String(html||"").replace(/<[^>]*>/g," ").replace
 // Card id -> reason keys (in AUDIT_REASONS order) for cards that cost review time
 // without building memory. `retention(card)` gives the card's desired retention.
 // Duplicate questions are found only among cards with rendered `frontText`.
-function reviewAudit(cards,report,states,retention){
+export function reviewAudit(cards,report,states,retention){
   const found=new Map(),add=(id,key)=>{const reasons=found.get(id);if(reasons)reasons.add(key);else found.set(id,new Set([key]));};
   const source=card=>card.source_id||card.group||card.anki_notetype||"Other";
   const speed=m=>m?.correct>=AUDIT.slowSamples?m.correctDuration/m.correct:null;

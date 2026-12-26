@@ -1,13 +1,17 @@
+import { State, createEmptyCard, fsrs } from "./vendor/ts-fsrs-5.2.3.js";
+import { SCHEDULER_VERSION, validateOptions } from "./browser-core.js";
+import { dayNumber, studyDayStart } from "./browser-v2.js";
+
 // Synchronous scheduler boundary. State and archived settings retain their existing formats.
 const schedulerAlgorithms = new Map([
   ["FSRS-6", createFSRSScheduler]
 ]);
-function createScheduler(settings) {
+export function createScheduler(settings) {
   const factory = schedulerAlgorithms.get(settings?.algorithm);
   if (!factory) throw Error(`Unsupported scheduler algorithm: ${settings?.algorithm}`);
   return factory(settings);
 }
-function archiveFSRSSettings(settings) {
+export function archiveFSRSSettings(settings) {
   // Daily allowances and preset labels do not affect an answer's calculation.
   const {new_cards_per_day, preset_id, ...parameters} = settings;
   return JSON.parse(JSON.stringify(parameters));
@@ -124,25 +128,25 @@ function nextFSRSState(card, current, options, engine, manifest, now, rating) {
   return state;
 }
 // Compatibility helpers for existing tests, legacy consumers and desktop verification.
-function schedulerV2(options) { return createFSRSEngine(options); }
-function nextStateV2(card, state, options, manifest, now, rating) {
+export function schedulerV2(options) { return createFSRSEngine(options); }
+export function nextStateV2(card, state, options, manifest, now, rating) {
   return createScheduler(options).nextState({card, state, manifest, now, rating});
 }
   function scheduler(options) {
     validateOptions(options);
     return fsrs({ request_retention: options.desired_retention, maximum_interval: options.maximum_interval, enable_fuzz: false });
   }
-  function serialize(state) {
+  export function serialize(state) {
     const result = { ...state, due: state.due.getTime() };
     if (state.last_review) result.last_review = state.last_review.getTime();
     return result;
   }
-  function hydrate(state) {
+  export function hydrate(state) {
     const result = { ...state, due: new Date(state.due) };
     if (state.last_review !== void 0) result.last_review = new Date(state.last_review);
     return result;
   }
-  function initialState(card, engine, now = Date.now()) {
+  export function initialState(card, engine, now = Date.now()) {
     let state = createEmptyCard(new Date(now));
     if (card.queue === 0) return serialize(state);
     let count = 0;
@@ -156,7 +160,7 @@ function nextStateV2(card, state, options, manifest, now, rating) {
     state.state = card.card_type === 3 ? State.Relearning : card.queue === 2 ? State.Review : State.Learning;
     return serialize(state);
   }
-  function validateState(state) {
+  export function validateState(state) {
     if (!state || ![0, 1, 2, 3].includes(state.state)) throw Error("Invalid scheduler state");
     for (const key of ["due", "stability", "difficulty", "elapsed_days", "scheduled_days", "reps", "lapses", "learning_steps"]) {
       if (!Number.isFinite(state[key]) || key !== "due" && state[key] < 0) throw Error(`Invalid state field ${key}`);

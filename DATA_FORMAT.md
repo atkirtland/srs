@@ -140,7 +140,7 @@ profiles. Imported historical observations are not counted as new study activity
 
 New manifests omit native legacy blobs, unused preset options and labels,
 unused counters/offsets, duplicate global scheduler settings, snapshot timestamps,
-and import-device UUIDs. Static rendering lookups are bundled in `view.js`.
+and import-device UUIDs. Static rendering lookups ship with the reviewer modules in `tools/browser/`.
 Existing manifests with those extra fields remain readable; rerun migration to
 publish the smaller form.
 

@@ -1,7 +1,5 @@
 // Filesystem-free parity runner: only the JSON fixture supplied on stdin is used.
-const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-globalThis.__SRS_TEST__=true;
-vm.runInThisContext(fs.readFileSync(path.join(__dirname,'../../view.js'),'utf8'));
+const fs=require('node:fs'),SRS=require('../browser/index.js');
 (async()=>{
  const input=JSON.parse(fs.readFileSync(0,'utf8')),files=new Map(Object.entries(input.files).map(([p,text])=>[p,{text,mtime:1}]));let clock=2;
  const stat=p=>files.has(p)?{path:p,file:true,mtime:files.get(p).mtime,size:files.get(p).text.length}:[...files.keys()].some(k=>k.startsWith(p+'/'))?{path:p,file:false}:null;

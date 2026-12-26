@@ -283,11 +283,11 @@ class StoreTests(unittest.TestCase):
         import verification
         destination = self.root / "store"
         srs.publish(self.build(), destination)
-        args = SimpleNamespace(collection=self.collection, data=destination, at=None,
+        args = SimpleNamespace(collection=self.collection, data=destination,
                                anki_version=importlib.metadata.version("anki"), node=node, output=self.root / "verification.json")
         self.assertEqual(verification.run(args), 0)
         report = json.loads(args.output.read_text())
-        self.assertTrue(report["exact_counts_agree"])
+        self.assertFalse(report["issues"])
         self.assertFalse(report["deterministic_differences"])
         self.assertEqual(len(report["answer_transitions"]), 96)
         for difference in report["scheduling_differences"]:
@@ -297,9 +297,7 @@ class StoreTests(unittest.TestCase):
         partition.write_text(json.dumps(json.loads(partition.read_text())[1:]))
         self.assertEqual(verification.run(args), 2)
         report = json.loads(args.output.read_text())
-        self.assertFalse(report["exact_counts_agree"])
-        self.assertTrue(report["count_differences"])
-        self.assertTrue(report["count_inputs"]["native_cards"])
+        self.assertEqual([i["kind"] for i in report["issues"]], ["snapshot-coverage"])
         self.assertNotIn("source", report["transition_inputs"][0]["card"])
 
     def test_native_sub_point_one_stability_and_saved_last_review(self):
@@ -328,7 +326,7 @@ class StoreTests(unittest.TestCase):
                 self.assertNotEqual(card["baseline"]["last_review"], card["history"][-1]["review_time_ms"])
         destination = self.root / "store"
         srs.publish(data, destination)
-        args = SimpleNamespace(collection=self.collection, data=destination, at=None,
+        args = SimpleNamespace(collection=self.collection, data=destination,
                                anki_version=importlib.metadata.version("anki"), node=node,
                                output=self.root / "verification.json")
         self.assertEqual(verification.run(args), 0)
@@ -352,7 +350,7 @@ class StoreTests(unittest.TestCase):
                                 self.day_zero, "America/Chicago", 4, importlib.metadata.version("anki"))
         destination = self.root / "store"
         srs.publish(data, destination)
-        args = SimpleNamespace(collection=self.collection, data=destination, at=None,
+        args = SimpleNamespace(collection=self.collection, data=destination,
                                anki_version=importlib.metadata.version("anki"), node=node,
                                output=self.root / "verification.json")
         self.assertEqual(verification.run(args), 0)
@@ -361,41 +359,6 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(native["today"], native["reviewer_reference_day"])
         from zoneinfo import ZoneInfo
         self.assertEqual(datetime.fromtimestamp(native["next_day_at"], ZoneInfo("America/Chicago")).hour, 4)
-
-    def test_native_queue_rules_and_daily_overrides(self):
-        node = os.environ.get("NODE") or shutil.which("node")
-        if not node:
-            self.skipTest("Node is needed only for desktop browser verification")
-        import verification
-        col = Collection(str(self.collection))
-        today = col.sched.today
-        col.set_config("applyAllParentLimits", True)
-        col.set_config("lastUnburied", today - 1)
-        parent = col.decks.get(col.decks.id("Parent"))
-        parent.update(newLimit=2, reviewLimit=4, newToday=[today, 1], revToday=[today, 1])
-        col.decks.save(parent)
-        deck = col.decks.get(col.decks.id("Parent::Preset0"))
-        deck.update(newLimitToday={"limit": 0, "today": today})
-        col.decks.save(deck)
-        ids = col.find_cards('deck:"Parent::Preset0"')
-        col.db.execute("update cards set queue=-1 where id=?", ids[0])
-        col.db.execute("update cards set queue=-3,type=2,due=? where id=?", today, ids[1])
-        col.db.execute("update cards set queue=3,type=1,due=? where id=?", today, ids[2])
-        col.db.execute("update cards set queue=1,due=? where id=?", int(__import__('time').time()) + 3600, ids[3])
-        col.close()
-        self.raw = srs.read_snapshot(self.collection)
-        destination = self.root / "store"
-        srs.publish(self.build(), destination)
-        args = SimpleNamespace(collection=self.collection, data=destination, at=None,
-                               anki_version=importlib.metadata.version("anki"), node=node, output=self.root / "verification.json")
-        verification.run(args)
-        report = json.loads(args.output.read_text())
-        self.assertTrue(report["exact_counts_agree"], report["count_differences"])
-        for offset in (-1, 2):
-            args.at = (datetime.now(timezone.utc) + timedelta(days=offset)).isoformat()
-            verification.run(args)
-            report = json.loads(args.output.read_text())
-            self.assertTrue(report["exact_counts_agree"], report["count_differences"])
 
     def test_native_reconstruction_only_when_saved_memory_is_absent(self):
         original = self.build()

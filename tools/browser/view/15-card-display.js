@@ -1,8 +1,17 @@
+import { groupContentErrors, runTemplateScripts, templateScriptParts } from "../browser-v2.js";
+import { activeCountKind } from "../browser-sources.js";
+
+export function install(ctx) {
+    const {
+      dv, actions, api, back, cardHeader, cardMenu, context, front, homepage, notice, secondaryActions,
+      source, activeGroup, deckMatches
+    } = ctx;
+    Object.assign(ctx, {message, clearCard, displayCardContent, showCounts, contentProblems, showErrors});
     function message(e) {notice.textContent=String(e.message||e);}
-    function clearCard() {swipeAction=null;reviewInput=null;swipeStart=null;context.empty();front.hidden=false;front.empty();back.empty();actions.empty();secondaryActions.empty();source.empty();cardHeader.hidden=true;cardMenu.hidden=true;cardMenu.open=false;homepage.empty();shown=null;}
+    function clearCard() {ctx.swipeAction=null;ctx.reviewInput=null;ctx.swipeStart=null;context.empty();front.hidden=false;front.empty();back.empty();actions.empty();secondaryActions.empty();source.empty();cardHeader.hidden=true;cardMenu.hidden=true;cardMenu.open=false;homepage.empty();ctx.shown=null;}
     // `answer` marks the side so template classes like srs-question-only can apply.
     function displayCardContent(container,text,answer=false) {
-      const {html,scripts}=templateScriptParts(text,config.allow_javascript);
+      const {html,scripts}=templateScriptParts(text,ctx.config.allow_javascript);
       const side=container.createDiv({cls:answer?"srs-side-answer":"srs-side-question"});
       dv.el("div",html,{container:side});
       runTemplateScripts(side,scripts);
@@ -26,11 +35,11 @@
       if(n.errors)el.createEl("span",{text:` · ${n.errors} content errors`,cls:"srs-errors"});
     }
     function contentProblems(available) {
-      return [...knownErrors.values()].filter(c=>c.content_error && (!activeGroup || c.group===activeGroup) &&
-        (!selectedDeck || deckMatches(c,selectedDeck)));
+      return [...ctx.knownErrors.values()].filter(c=>c.content_error && (!activeGroup || c.group===activeGroup) &&
+        (!ctx.selectedDeck || deckMatches(c,ctx.selectedDeck)));
     }
     function showErrors(available) {
-      const count=schedulingIndex?.counts(selectedDeck,activeGroup).errors??contentProblems(available).length;
+      const count=ctx.schedulingIndex?.counts(ctx.selectedDeck,activeGroup).errors??contentProblems(available).length;
       if(!count)return;
       const details=homepage.createEl("details");details.createEl("summary",{text:`Inspect ${count} content errors`});
       let loaded=false;
@@ -55,4 +64,4 @@
         }
       };
     }
-
+}

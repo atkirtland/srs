@@ -1,3 +1,9 @@
+import { csvAddRow, csvDuplicateColumns, csvDuplicates, csvFormFields, csvLayout, csvMissingFields, csvReplaceRow, csvRowSummary, csvRowUid } from "../browser-csv-notes.js";
+import { maintenanceFileChoices } from "../browser-maintenance.js";
+
+export function install(ctx) {
+    const {api, homepage, dirty, runMaintenance, noteAt, leaveEditor} = ctx;
+    Object.assign(ctx, {showAddNotePanel, noteFieldsSection, addNoteTo});
     // Adding and editing notes kept as CSV rows (the row logic is in browser-csv-notes.js).
     // Saving writes the row, then syncs that one file so its cards appear or update at once.
     // noteFormPath: the CSV file the Add note screen adds to (the last one used). It survives
@@ -7,7 +13,7 @@
     function csvSourceFiles(){
       const files=api.vault.getFiles().map(f=>({path:f.path,file:true,mtime:f.stat?.mtime,size:f.stat?.size}));
       const byPath=new Map(files.map(f=>[f.path,f]));
-      return maintenanceFileChoices(configuration.source_rules,{files:()=>files,
+      return maintenanceFileChoices(ctx.configuration.source_rules,{files:()=>files,
         stat:path=>byPath.get(path)||(api.vault.getAbstractFileByPath(path)?{path,file:false}:null)}).filter(f=>f.path.toLowerCase().endsWith(".csv"));
     }
     // Rows anywhere in the CSV sources that match `values` on `columns`.
@@ -22,11 +28,11 @@
     // Writes the file through Obsidian (refusing to save over a concurrent change), then
     // syncs it. Returns false, writing nothing, while another operation is running.
     async function saveCsvNote(path,edit,status){
-      if(busy||checking||maintenanceActive)return false;
+      if(ctx.busy||ctx.checking||ctx.maintenanceActive)return false;
       const file=api.vault.getAbstractFileByPath(path);if(!file)throw Error(`Missing vault source: ${path}`);
       if(!api.vault.process)throw Error("This Obsidian version does not support safe source updates");
       await api.vault.process(file,edit);dirty.add(path);
-      managerDirty=false;noteFormStatus=status;
+      ctx.managerDirty=false;noteFormStatus=status;
       await runMaintenance('sync',{sourcePath:path});
       return true;
     }
@@ -42,9 +48,9 @@
       catch(e){container.createEl("p",{text:e.message,cls:"srs-errors"});return null;}
       const original=uid?layout.rows.find(r=>csvRowUid(r.row)===uid)?.row:{};
       if(!original){container.createEl("p",{text:`This note's row (${uid}) is no longer in ${path}. Sync this file to update the catalog.`,cls:"srs-errors"});return null;}
-      const rule=configuration.source_rules[ruleIds[0]];
+      const rule=ctx.configuration.source_rules[ruleIds[0]];
       const fields=csvFormFields(layout.columns,rule).filter(f=>!f.identity);
-      const keyColumns=[...new Set(ruleIds.flatMap(id=>csvDuplicateColumns(configuration.source_rules[id])))].filter(c=>layout.columns.includes(c));
+      const keyColumns=[...new Set(ruleIds.flatMap(id=>csvDuplicateColumns(ctx.configuration.source_rules[id])))].filter(c=>layout.columns.includes(c));
       if(noteFormStatus){container.createEl("p",{text:noteFormStatus,cls:"srs-muted",attr:{role:"status"}});noteFormStatus="";}
       const form=container.createDiv({cls:"srs-note-form"}),inputs=new Map();
       for(const field of fields){
@@ -59,7 +65,7 @@
       const buttons=container.createDiv();
       const save=buttons.createEl("button",{text:uid?"Save note":"Add note",cls:"mod-cta"});
       buttons.createEl("button",{text:uid?"Discard note changes":"Clear fields"}).onclick=()=>{
-        managerDirty=false;renderNoteForm(container,{path,ruleIds,uid});};
+        ctx.managerDirty=false;renderNoteForm(container,{path,ruleIds,uid});};
       // Duplicates are checked against every CSV source, so a word kept in another list shows too.
       let sourcePaths=null,checkTimer=null,checkToken=0,confirmed=false;
       const check=async()=>{
@@ -76,13 +82,13 @@
       };
       for(const [column,input] of inputs)input.oninput=()=>{
         // Erasing everything typed leaves nothing unsaved, so navigation is free again.
-        managerDirty=changed();confirmed=false;save.textContent=uid?"Save note":"Add note";status.textContent=managerDirty?"Unsaved changes":"";
+        ctx.managerDirty=changed();confirmed=false;save.textContent=uid?"Save note":"Add note";status.textContent=ctx.managerDirty?"Unsaved changes":"";
         if(keyColumns.includes(column)){clearTimeout(checkTimer);checkTimer=setTimeout(check,250);}
       };
       save.onclick=async()=>{
         const current=values(),missing=csvMissingFields(fields,current);
         if(missing.length){status.textContent=`Fill in: ${missing.join(", ")}`;return;}
-        if(uid&&fields.every(f=>current[f.column]===(original[f.column]??""))){managerDirty=false;status.textContent="No changes to save.";return;}
+        if(uid&&fields.every(f=>current[f.column]===(original[f.column]??""))){ctx.managerDirty=false;status.textContent="No changes to save.";return;}
         clearTimeout(checkTimer);const found=await check();
         if(found.length&&!confirmed){confirmed=true;save.textContent=uid?"Save anyway":"Add anyway";
           status.textContent="This note may already exist. Check the matches above, or save it anyway.";return;}
@@ -109,7 +115,7 @@
       // Switching files clears the form: at once when it's blank, else after confirming.
       const confirmSwitch=editor.createDiv({cls:"srs-attention",attr:{role:"alert"}});confirmSwitch.hidden=true;
       const body=editor.createDiv();let form=null;
-      const render=async()=>{managerDirty=false;confirmSwitch.hidden=true;confirmSwitch.empty();
+      const render=async()=>{ctx.managerDirty=false;confirmSwitch.hidden=true;confirmSwitch.empty();
         form=await renderNoteForm(body,{path:noteFormPath,ruleIds:files.find(f=>f.path===noteFormPath).rules});};
       picker.onchange=()=>{
         const target=picker.value;if(target===noteFormPath)return;
@@ -125,7 +131,7 @@
     // open for the next card.
     function noteFieldsSection(editor,card){
       const path=card.source?.path;
-      if(!path?.toLowerCase().endsWith(".csv")||!configuration.source_rules[card.group])return;
+      if(!path?.toLowerCase().endsWith(".csv")||!ctx.configuration.source_rules[card.group])return;
       const section=editor.createEl("details",{cls:"srs-note-fields"});section.createEl("summary",{text:"Note fields"});
       let filled=false;const fill=()=>{if(filled)return;filled=true;renderNoteForm(section.createDiv(),{path,ruleIds:[card.group],uid:card.note_uid});};
       section.open=noteFieldsOpen;if(section.open)fill();
@@ -134,5 +140,6 @@
     // Opens the Add note screen for `path` (from Sources).
     function addNoteTo(path){
       if(!leaveEditor())return;
-      noteFormPath=path;panel="add";managing=false;onDemand=null;guardedDraw();
+      noteFormPath=path;ctx.panel="add";ctx.managing=false;ctx.onDemand=null;ctx.guardedDraw();
     }
+}

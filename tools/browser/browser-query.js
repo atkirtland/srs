@@ -3,6 +3,10 @@
 // editing surface over them. Deck-legal terms compile to study filter fields, so
 // parseQuery → queryToFilter → filterToQuery round-trips every stored filter.
 // Browser-only terms read card text or review state and never appear in a deck.
+import { AUDIT_REASONS, cardSuspended } from "./browser-v2.js";
+import { matchesStudyFilter } from "./browser-study.js";
+import { cardDueDay, studyDayOfDate } from "./browser-card-browser.js";
+
 
 const QUERY_DECK_FIELDS=new Set(["path","group","template","tag","prop","id"]);
 const QUERY_BROWSER_FIELDS=new Set(["deck","front","back","is","due","again","attempts","time","lapses","attention","source","week"]);
@@ -16,7 +20,7 @@ function queryError(message,at){const error=Error(at===undefined?message:`${mess
 
 // Words are runs of plain and "quoted" parts; parentheses and whitespace separate them.
 // A leading - negates. Inside quotes, \" and \\ escape.
-function tokenizeQuery(text){
+export function tokenizeQuery(text){
   const tokens=[];let i=0;
   while(i<text.length){
     const ch=text[i];
@@ -45,7 +49,7 @@ const QUERY_NUMBER=/^-?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
 
 // Query text → syntax tree, or null for a blank query. Terms join with AND (implicit
 // or written); OR binds looser than AND; - negates; parentheses group.
-function parseQuery(text){
+export function parseQuery(text){
   const tokens=tokenizeQuery(String(text??""));let p=0;
   if(!tokens.length)return null;
   const peek=()=>tokens[p];
@@ -158,7 +162,7 @@ function queryWalk(tree,fn){
 }
 
 // Why a term can't be in a deck, or null when every term is deck-legal.
-function queryDeckProblem(tree){
+export function queryDeckProblem(tree){
   let problem=null;
   queryWalk(tree,term=>{
     if(problem||term.op==="everything"||QUERY_DECK_FIELDS.has(term.field))return;
@@ -171,14 +175,14 @@ function queryDeckProblem(tree){
 }
 
 // True when any term needs review statistics for the analytics period.
-function queryNeedsReport(tree){
+export function queryNeedsReport(tree){
   let needs=false;
   queryWalk(tree,term=>{if(QUERY_HISTORY.has(term.field)||term.field==="is"&&(term.value==="reviewed"||term.value==="attention"))needs=true;});
   return needs;
 }
 
 // The study deck a query is scoped to: a deck: term the whole query requires.
-function queryDeckScope(tree,resolveDeck){
+export function queryDeckScope(tree,resolveDeck){
   const items=tree?.op==="and"?tree.items:[tree];
   const term=items.find(item=>item?.field==="deck");
   try{return term?resolveDeck(term.value):"";}catch{return "";}
@@ -221,7 +225,7 @@ function queryAnyOf(filters){
 }
 
 // Syntax tree → study filter.
-function queryToFilter(tree){
+export function queryToFilter(tree){
   if(!tree)return QUERY_NOTHING();
   const problem=queryDeckProblem(tree);if(problem)throw Error(problem);
   const compile=node=>{
@@ -243,7 +247,7 @@ function queryToFilter(tree){
 
 const queryBare=value=>typeof value==="string"&&value!==""&&!/[\s()"\\]/.test(value)&&!/^[=<>]/.test(value);
 const queryQuote=value=>`"${String(value).replace(/[\\"]/g,c=>"\\"+c)}"`;
-const queryValue=value=>queryBare(value)?value:queryQuote(value);
+export const queryValue=value=>queryBare(value)?value:queryQuote(value);
 function queryPropertyValue(name,value){
   if(value===null||typeof value==="boolean")return String(value);
   if(typeof value==="number"){if(!Number.isFinite(value))throw Error(`Property ${name} has a value queries can't write`);return String(value);}
@@ -253,7 +257,7 @@ function queryPropertyValue(name,value){
 
 // Study filter → query text. A blank result means the filter matches no card;
 // "*" means every card.
-function filterToQuery(filter){
+export function filterToQuery(filter){
   if(isNothingFilter(filter))return "";
   const join=(items,separator)=>items.map(item=>item.text).join(separator);
   // Each node prints as a list of AND-ed items; an item made of OR-ed parts is marked.
@@ -293,7 +297,7 @@ function filterToQuery(filter){
 // env: manifest, studyCard(card) (card with source_tags and properties), fields(card)
 // ({text,front,back}), value(card) (review state entry), resolveDeck(name)→id,
 // inDeck(card,id), today, timing, report, audit.
-function queryPredicate(tree,env){
+export function queryPredicate(tree,env){
   if(!tree)return ()=>true;
   const lower=value=>String(value||"").toLocaleLowerCase();
   const compare=(actual,op,expected)=>op==="<"?actual<expected:op==="<="?actual<=expected:op===">"?actual>expected:op===">="?actual>=expected:actual===expected;
@@ -335,7 +339,7 @@ function queryPredicate(tree,env){
 }
 
 // The review-history choices the analytics screen links to, as queries.
-function metricQuery(metric){
+export function metricQuery(metric){
   if(!metric||metric==="all")return "";
   if(metric==="reviewed")return "is:reviewed";
   if(metric==="attention")return "is:attention";
@@ -349,14 +353,14 @@ function metricQuery(metric){
 }
 
 // Adds a term, or removes it when the query already has it as a word of its own.
-function toggleQueryTerm(text,term){
+export function toggleQueryTerm(text,term){
   const pattern=new RegExp(`(^|\\s)${term.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")}(?=\\s|$)`);
   return pattern.test(text)?text.replace(pattern,"$1").replace(/\s+/g," ").trim():`${text.trim()} ${term}`.trim();
 }
 
 // Completions for the word at the cursor. `vocab` maps a field to its known values,
 // as strings or [value, detail] pairs. Returns the span to replace and the choices.
-function querySuggestions(text,cursor,vocab,limit=12){
+export function querySuggestions(text,cursor,vocab,limit=12){
   let start=cursor;while(start>0&&!/[\s(]/.test(text[start-1]))start--;
   let end=cursor;while(end<text.length&&!/[\s)]/.test(text[end]))end++;
   const word=text.slice(start,cursor),negated=word.startsWith("-"),body=negated?word.slice(1):word;
@@ -376,11 +380,11 @@ function querySuggestions(text,cursor,vocab,limit=12){
 }
 
 // Decks in queries go by name when the name is unique, otherwise by ID.
-function queryDeckRef(decks,id){
+export function queryDeckRef(decks,id){
   const name=decks[id]?.name;
   return name&&Object.values(decks).filter(deck=>deck.name===name).length===1?name:id;
 }
-function resolveQueryDeck(decks,value,kind="study"){
+export function resolveQueryDeck(decks,value,kind="study"){
   if(decks[value])return value;
   const ids=Object.entries(decks).filter(([,deck])=>deck.name===value).map(([id])=>id);
   if(ids.length===1)return ids[0];
@@ -388,7 +392,7 @@ function resolveQueryDeck(decks,value,kind="study"){
 }
 
 // The term reference shown in the card browser and deck editor (QUERY.md has the full table).
-const QUERY_HELP=[
+export const QUERY_HELP=[
   ["path:wiki/bio","Cards from this source file, or any file under this folder",true],
   ["group:chinese-vocab","Cards from this source rule (rule: works too)",true],
   ["template:recognition","Cards made by this template key",true],

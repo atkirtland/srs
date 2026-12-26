@@ -1,8 +1,6 @@
 // Synthetic scheduling benchmark; no vault content or persisted data required.
-const fs=require('node:fs'),vm=require('node:vm'),{performance}=require('node:perf_hooks');
-globalThis.__SRS_TEST__=true;
-vm.runInThisContext(fs.readFileSync(require('node:path').join(__dirname,'../../view.js'),'utf8'));
-const S=globalThis.SRS,now=Date.parse('2026-11-15T12:00:00Z');
+const {performance}=require('node:perf_hooks');
+const S=require('../browser/index.js'),now=Date.parse('2026-11-15T12:00:00Z');
 const timing={timezone:'America/Chicago',rollover_hour:3,day_zero:'2000-01-01'},day=S.dayNumber(now,timing);
 const original={timing,scheduling:{collection:{collapseTime:1200,lastUnburied:day}}};
 const config={decks:Object.fromEntries(Array.from({length:30},(_,i)=>['deck-'+i,{name:'Deck '+i,parent_id:null,filter:{groups:['group-'+i]},review_limit:200}]))};
