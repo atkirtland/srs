@@ -79,23 +79,26 @@ def fixture_representative(col, meta, preset, category, now):
 
 
 def run(args):
-    from srs import read_snapshot, canonical, digest, SRSError, partition_paths
+    from srs import read_snapshot, canonical, digest, SRSError
+    from srs_tools.store import partition_paths
     installed_version = importlib.metadata.version("anki")
     if not scheduling.anki_versions_match(installed_version, args.anki_version):
         raise SRSError(f"Installed Anki backend is {installed_version}; requested {args.anki_version}. "
                        "Update it from migration/: uv add --optional anki 'anki==" + args.anki_version + "'")
     manifest = json.loads((args.data / "manifest.json").read_text())
-    if not scheduling.anki_versions_match(manifest.get("scheduling", {}).get("source_anki_version"), args.anki_version):
-        raise SRSError("Store and verification backend versions differ; rerun migration with the source version")
     raw = read_snapshot(args.collection)
-    cards = [c for p in partition_paths(manifest) for c in json.loads((args.data / p).read_text())]
+    # Presets and decks come from the snapshot; the store keeps neither.
+    meta = scheduling.metadata(raw, installed_version)
+    home = {str(c["id"]): str(c["odid"] or c["did"]) for c in raw["cards"]}
+    source_ids = set(home)
+    cards = [dict(c, deck_id=home[c["anki_card_id"]]) for p in partition_paths(manifest)
+             for c in json.loads((args.data / p).read_text()) if c.get("anki_card_id") in source_ids]
     # The backend's state API has no timestamp parameter; record its real clock.
     now = int(time.time() * 1000)
     from google.protobuf.json_format import MessageToDict
     issues = []
-    source_ids = {str(c["id"]) for c in raw["cards"]}
     imported_ids = {c["anki_card_id"] for c in cards if c.get("anki_card_id") and not c.get("retired")}
-    if source_ids != imported_ids:
+    if source_ids != imported_ids:  # Cards from other collections are not compared.
         issues.append({"kind": "snapshot-coverage", "missing_card_ids": sorted(source_ids - imported_ids),
                        "extra_card_ids": sorted(imported_ids - source_ids)})
     in_filtered = sum(1 for c in raw["cards"] if c.get("odid"))
@@ -115,8 +118,8 @@ def run(args):
             reference_day = (study_date - date.fromisoformat(manifest["timing"]["day_zero"])).days
             native_today = col.sched.today
             native_next_day_at = col.sched.day_cutoff
-            for preset in manifest["scheduling"]["presets"]:
-                decks = {d["id"] for d in manifest["scheduling"]["decks"].values()
+            for preset in meta["presets"]:
+                decks = {d["id"] for d in meta["decks"].values()
                          if d["normal"].get("config_id", "1") == preset}
                 selected = {}
                 for c in cards:
@@ -128,10 +131,10 @@ def run(args):
                     card = selected.get(category)
                     origin = "snapshot"
                     if not card:
-                        card, options = fixture_representative(col, manifest["scheduling"], preset, category, now)
+                        card, options = fixture_representative(col, meta, preset, category, now)
                         origin = "synthetic_on_disposable_copy"
                     else:
-                        options = scheduling.effective(manifest["scheduling"], card["deck_id"])
+                        options = scheduling.effective(meta, card["deck_id"])
                     source = col.get_card(int(card["anki_card_id"]))
                     source.start_timer()
                     # Capture all four transitions from precisely the same state.

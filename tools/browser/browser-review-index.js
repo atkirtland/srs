@@ -92,7 +92,7 @@ import { reviewObservation } from "./browser-v2.js";
     /** Each card's latest event as of the start of today's study day: its latest event,
      * or, for a card answered today, the parent of its first answer today. The value is
      * null when that parent is the imported baseline, and {unknown: answer} when the parent
-     * isn't indexed (an imported anki_state). Cards without events are absent. Pass
+     * isn't indexed. Cards without events are absent. Pass
      * `latest` and today's `activity` when already loaded; they are not modified. */
     async morningLatest(now, {latest, activity} = {}) {
       [latest, activity] = await Promise.all([latest ? new Map(latest) : this.latest(), activity || this.activityToday(now)]);
@@ -167,7 +167,7 @@ import { reviewObservation } from "./browser-v2.js";
             continue;
           }
           if (record.event.kind === "scheduling_baseline") continue;
-          if(record.event.kind!=="anki_state")await request(tx.objectStore("activity").put({...record.event,day:studyDay(record.event.review_time_ms,this.timing)}));
+          await request(tx.objectStore("activity").put({...record.event,day:studyDay(record.event.review_time_ms,this.timing)}));
           const state = await request(latest.get(record.event.card_id));
           if (!state || compare(record.event, state) > 0) await request(latest.put(record.event, record.event.card_id));
           if (record.day) await request(tx.objectStore("introduced").put({ day: record.day, card_id: record.event.card_id }));

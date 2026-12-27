@@ -85,7 +85,7 @@ def runtime_metadata(meta):
                           if settings.get(k)), None)
         if parameter:
             selected[parameter] = settings[parameter]
-        presets[key] = {"id": preset["id"], "settings": selected}
+        presets[key] = {"id": preset["id"], "name": preset.get("name"), "settings": selected}
     decks = {}
     for key, deck in meta["decks"].items():
         if deck.get("filtered"):
@@ -190,7 +190,7 @@ def reconstruct_missing(data, collection):
                         memory["lrt"] = card["memory"]["lrt"]
                     native = dict(card["scheduling"], data=json.dumps(memory))
                     card["baseline"] = saved_state(native, card["history"], card["due_ms"],
-                                                    effective(data["scheduling"], card["deck_id"]),
+                                                    effective(data["scheduling"], card["_deck_id"]),
                                                     data["snapshot_ms"])
                     card["memory"] = memory
                     card["memory_origin"] = "native_historical_reconstruction"

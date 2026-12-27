@@ -36,14 +36,13 @@ stable identity plus a runtime set of fields, without a second content archive.
 | Answers and card-specific settings | `data/reviews/` |
 
 These configuration layers are separate, and study deck membership uses filters.
-Stored card records also retain scheduling baselines and imported Anki metadata,
-including original deck IDs; those IDs do not define study deck membership.
-The manifest retains imported scheduling settings and daily counters. The store
-therefore includes scheduling and compatibility metadata alongside identities.
+Stored card records also retain scheduling baselines and, for imported cards, the
+Anki card ID and native scheduling fields.
 
-For a fresh Anki import, `migration/migrate.py init-study` creates the same layout
-from the imported metadata and compatibility source registry. It refuses to
-replace existing source rules.
+An Anki import (`migration/migrate.py migrate`) writes this same layout. Anki
+presets become profiles, Anki decks become filter decks, and Anki note types and
+card ordinals map to templates only inside `migration/`. It adds to existing
+documents and never replaces what is there.
 
 ### Configuration and storage locations
 
@@ -62,10 +61,10 @@ All paths below are relative to this reviewer directory.
 | Profile assignment rules | `config/profile-rules.json` → `rules` | Optional; first matching filter assigns a profile. Precedence: explicit card override → matching rule → the card's source-rule `profile` in `config/cards.json` → profile stored when the card was created → default profile. |
 | Current scheduling profiles | `config/profiles.json` → `profiles`, `default_profile` | Retention, steps, interval/daily limits, names. The Profiles screen edits this file. |
 | Trained scheduler weights | `data/weights.json` → `profiles[id]` | FSRS `weights`, `parameter_policy`, `parameter_field`, `source_anki_version`. Written by the Anki import and training (training writes only this file); joined into each profile's `settings` at load. |
-| Card scheduling state | Card partition → `baseline`; latest answer or `anki_state` event → `state` | Due date, stability, difficulty and other scheduling state. |
+| Card scheduling state | Card partition → `baseline`; latest answer event → `state` | Due date, stability, difficulty and other scheduling state. |
 | Historical scheduler settings | `data/scheduler-configs/<hash>.json` | Immutable settings referenced by answers through `scheduler_config_id`. |
 | Study decks | `config/decks.json` → `decks` | Named card filters, parents and optional daily `review_limit`/`new_limit`. UI deck edits save here. |
-| Catalog pointer and imported scheduling baseline | `data/manifest.json` | Catalog change token, partition counts, study-day timing and frozen imported limits/counters required for Anki parity. |
+| Catalog pointer and imported scheduling baseline | `data/manifest.json` | Catalog change token, partition counts, study-day timing, the import identity that answers refer to, and imported collection flags. |
 
 The pipeline is **Obsidian source → SRS note fields → template/card variants →
 card scheduling and reviews**. Notes hold source bindings, templates hold
@@ -275,7 +274,7 @@ device in the reviewer's Device selector. Existing UUID-named logs remain readab
 Historical observations deduplicate by collection identity and original revlog ID and retain
 the original review information without invented resulting states. Card records
 hold initial scheduling baselines; legacy baseline events remain
-readable. Later `anki_state` events can update saved state. Local answer events
+readable. Local answer events
 select resulting state and contribute local activity; imported observations never
 double-count activity already in the saved deck counters.
 
@@ -321,12 +320,6 @@ because the new scheduler state would otherwise unsuspend it.
 Answers go through the normal answer path, so FSRS sees the real elapsed time. An
 answer to a card that was not due gets `early: true`; it does not use up the daily
 review allowance and recall analytics leave it out.
-
-`import-reviews` appends historical observations and `anki_state` events from a
-snapshot of the same collection. It preserves the existing catalog and skips cards
-with local SRS answers. Imported state can become the parent of a later local
-answer. It does not reconcile independent review branches, update daily
-allowances/profiles, or send changes to Anki. See the [bridge usage](migration/README.md#temporary-anki-review-bridge).
 
 ## Browser runtime and caches
 

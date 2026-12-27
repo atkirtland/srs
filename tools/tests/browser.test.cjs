@@ -1468,25 +1468,6 @@ test('shared maintenance scans survive closing and reopening IndexedDB',async()=
   try{f.reads.length=0;const plan=await f.engine().plan('delete');assert.equal(plan.result.scan.parsed_files,0);assert.equal(plan.result.scan.reused_files,1);assert.ok(!f.reads.includes('words.csv'));}finally{persistent.close();}
 });
 
-test('Anki bridge states select current scheduling without inventing review activity',async()=>{
-  const index=await SRS.ReviewIndex.open(`anki-bridge-${crypto.randomUUID()}`,'import',timing,indexedDB);
-  const event={format_version:2,kind:'anki_state',id:crypto.randomUUID(),device_id:'anki',card_id:'card-0',
-    import_id:'import',review_time_ms:now,anki_revlog_id:String(now),state:state(2)};
-  await index.ingest([event],new Set(['card-0']));
-  assert.deepEqual((await index.latest()).get('card-0').state,event.state);
-  assert.equal((await index.activityToday(now)).length,0);
-  assert.equal((await index.historyFor('card-0')).length,0);
-  await index.ingest([event],new Set(['card-0']));
-  assert.equal((await index.latest()).size,1);
-  assert.throws(()=>SRS.validateEvent({...event,import_id:'wrong'},'import'),/Invalid Anki/);
-  const local={...answer(),card_id:'card-0',parent:event.id,review_time_ms:now+1000,state:{...state(2),last_review:now+1000}};
-  await index.ingest([local],new Set(['card-0']));
-  assert.equal((await index.latest()).get('card-0').id,local.id);
-  assert.equal((await index.activityToday(now)).length,1);
-
-  index.close();
-});
-
  test('interval labels use study days for reviews and interday learning',()=>{
   const stamp=Date.parse('2026-11-15T20:00:00Z');
   const today=SRS.dayNumber(stamp,timing);
@@ -1650,7 +1631,6 @@ test('analytics separates recall from learning, excludes snapshots/manual change
     {...answer(),id:'learning',rating:1,duration_ms:300},
     {kind:'historical_review',id:'old',card_id:'card-1',review_type:1,rating:4,review_time_ms:now-86400000,duration_ms:700},
     {kind:'historical_review',id:'manual',card_id:'card-1',review_type:4,rating:4,review_time_ms:now},
-    {...answer(),kind:'anki_state'},
     {...answer(),review_time_ms:now-31*86400000},
     {...answer(),review_time_ms:now+1}
   ];
@@ -2084,7 +2064,7 @@ test('data helpers decide metadata needs, scan validity and today\'s answers',()
   const now=Date.UTC(2026,0,10,12);
   assert.ok(SRS.isTodaysAnswer({kind:'answer',review_time_ms:now-3600e3},timing,now));
   assert.ok(!SRS.isTodaysAnswer({kind:'answer',review_time_ms:now-86400e3},timing,now));
-  for(const kind of ['card_settings','anki_state','historical_review','scheduling_baseline'])assert.ok(!SRS.isTodaysAnswer({kind,review_time_ms:now},timing,now),kind);
+  for(const kind of ['card_settings','historical_review','scheduling_baseline'])assert.ok(!SRS.isTodaysAnswer({kind,review_time_ms:now},timing,now),kind);
   assert.equal(SRS.activeCountKind('intraday'),'learning');
   assert.equal(SRS.activeCountKind('review'),'review');
   assert.equal(SRS.activeCountKind(null),null);

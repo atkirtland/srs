@@ -48,7 +48,7 @@ export function contentScanSignature(files,manifest,configKey){
 // Whether an indexed event is an answer made today, which the review screen counts
 // toward today's limits. Settings, baselines and imported history are not.
 export function isTodaysAnswer(event,timing,now){
-  return !["historical_review","scheduling_baseline","card_settings","anki_state"].includes(event.kind)&&studyDay(event.review_time_ms,timing)===studyDay(now,timing);
+  return !["historical_review","scheduling_baseline","card_settings"].includes(event.kind)&&studyDay(event.review_time_ms,timing)===studyDay(now,timing);
 }
 
 // Which count label to highlight for the current card's queue.

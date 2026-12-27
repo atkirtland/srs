@@ -52,14 +52,3 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result,2)
         self.assertIn('must be positive',output.getvalue())
 
-    def test_old_migration_commands_forward_to_the_new_project(self):
-        script=ROOT/'migration/migrate.py'
-        spec=importlib.util.spec_from_file_location('legacy_migration_cli',script)
-        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-        with patch.object(module.shutil,'which',return_value='/usr/bin/uv'), \
-             patch.object(module.subprocess,'run') as run,redirect_stderr(io.StringIO()):
-            run.return_value.returncode=7
-            self.assertEqual(module.main(['train','--profile','vocab','--apply']),7)
-        args=run.call_args.args[0]
-        self.assertEqual(args[:4],['/usr/bin/uv','run','--project',str(TOOLS)])
-        self.assertEqual(args[4:],['python',str(TOOLS/'srs.py'),'train','--profile','vocab','--apply'])

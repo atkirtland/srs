@@ -434,7 +434,7 @@ records with unknown addition times omit it; upgrading does not invent a date.
 
 Card discovery runs through **Sources → Sync all** (or a rule or file sync) in the reviewer;
 profile training runs through `tools/srs.py train` on desktop.
-The one-time imported-metadata initializer remains `migration/migrate.py init-study`.
+An Anki import (`migration/migrate.py migrate`) adds to these documents and never replaces their contents.
 The editable documents (all `format_version: 1`) are:
 
 | File | Top-level payload | Purpose |

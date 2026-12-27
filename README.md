@@ -101,10 +101,11 @@ finish before switching devices. **Tools → Rebuild local index** rebuilds cach
 
 ## Import from Anki
 
-First convert note content into your vault using your external converter, keeping
-Anki note IDs. This importer links that content to Anki scheduling and history.
-Synchronize and close Anki, then copy `collection.anki2` to a separate snapshot.
-Before closing, obtain the collection's day-zero date in Anki's debug console:
+Convert your Anki notes into vault notes first, keeping each Anki note ID in an
+`anki_note_id` property or CSV column. The importer links that content to Anki's
+schedules and history. Synchronize and close Anki, then copy `collection.anki2`
+to a separate snapshot. Before closing, obtain the collection's day-zero date in
+Anki's debug console:
 
 ```python
 from datetime import datetime, timedelta
@@ -115,40 +116,30 @@ From `migration/`:
 
 ```sh
 cp -n config/exports.example.json config/exports.json
-cp -n config/srs.example.json config/srs.json
 uv sync --locked --extra anki
 uv run --extra anki python migrate.py inspect --collection /path/to/snapshot.anki2
 ```
 
-Customize the source mappings and templates in those local configuration files,
-then import and verify:
+Edit `config/exports.json` so each source group says where its notes live and which
+Anki note type and fields they hold. Then close the reviewer on every device and import:
 
 ```sh
 uv run --extra anki python migrate.py migrate \
   --collection /path/to/snapshot.anki2 --anki-version 26.9.4 \
   --day-zero YYYY-MM-DD
-uv run python migrate.py init-study
 uv run --extra anki python migrate.py verify \
   --collection /path/to/snapshot.anki2 --anki-version 26.9.4 \
-  --data ../data --output ../verification.json
+  --output ../verification.json
 ```
 
 Use your actual version and day-zero date. The locked backend is Anki 26.9.4;
 for another version, run `uv add --optional anki 'anki==YOUR_VERSION'` first.
 Pass `--timezone` and `--rollover-hour` to `migrate` if the defaults differ from
-Anki. Skip `init-study` if `config/sources.json` already exists. Verification
+Anki. Then open the reviewer and run **Sources → Sync all**. Verification
 requires desktop Node. Future intervals can differ from Anki's fuzz/load balancing.
 
-To preview later reviews from a new snapshot of the same collection:
-
-```sh
-uv run --extra anki python migrate.py import-reviews \
-  --collection /path/to/snapshot.anki2 --anki-version 26.9.4 --data ../data
-```
-
-Add `--apply` to save. Close the reviewer on all devices and finish syncing first.
-This pulls reviews and saved scheduling state for existing cards; it skips cards
-answered locally, adds no cards, and leaves profiles and daily allowances alone.
+The import works on a new store or one you already use: it adds cards, history,
+source rules, templates, profiles and decks, and never replaces existing ones.
 See [Anki import details](migration/README.md).
 
 ## Train FSRS

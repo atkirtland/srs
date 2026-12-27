@@ -14,10 +14,12 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-import catalog
 import scheduling
 import sources
 import srs
+import merge
+from srs_tools.layout import read
+from srs_tools.store import partition_paths, note_paths, publish
 from anki.collection import Collection
 from anki import deck_config_pb2
 
@@ -69,6 +71,12 @@ def fixture(root):
     return path
 
 
+FORBIDDEN = {"deck_id", "original_deck_id", "anki_notetype", "anki_ordinal", "group", "note_uid", "source",
+             "locator", "history", "_deck_id", "_notetype", "_ordinal"}
+NODE = os.environ.get("NODE") or shutil.which("node")
+TOOLS = Path(__file__).resolve().parents[2] / "tools"
+
+
 class StoreTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -87,194 +95,256 @@ class StoreTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def build(self):
+    def build(self, timezone_name="UTC"):
         return srs.build_export(self.raw, self.root, self.exports, copy.deepcopy(self.config),
-                                self.day_zero, "UTC", 4, importlib.metadata.version("anki"))
+                                self.day_zero, timezone_name, 4, importlib.metadata.version("anki"))
 
-    def test_normalized_reimport_preserves_note_card_mapping_and_review_bytes(self):
-        from srs_tools import layout, study
-        destination=self.root/'store'
-        fields=[{'name':f.anki,'source':f.source,'transform':f.transform.__name__} for f in self.exports['test'].fields]
-        layout.write(self.root/'config/sources.json',{'format_version':1,'rules':{'test':{'fields':fields}}})
-        srs.publish(self.build(),destination)
-        first,cards=study.load_cards(destination)
-        logs={p.name:p.read_bytes() for p in (destination/'reviews').glob('*.jsonl')}
-        srs.publish(self.build(),destination)
-        second,after=study.load_cards(destination)
-        self.assertEqual(first,second)
-        self.assertEqual([c['id'] for c in cards],[c['id'] for c in after])
-        self.assertEqual(logs,{p.name:p.read_bytes() for p in (destination/'reviews').glob('*.jsonl')})
-        for part in catalog.partition_paths(second):
-            self.assertTrue(all('note_id' in c and 'source' not in c for c in study.read(destination/part)))
+    def migrate(self, data_dir=None, data=None):
+        data_dir = data_dir or self.root / "store"
+        return merge.merge(data or self.build(), data_dir, data_dir.parent / "config", self.exports)
 
-    def test_native_import_accepts_templates_without_obsolete_global_scheduler(self):
-        path=self.root/'cards.json'
-        layout={k:v for k,v in self.config.items() if k!='scheduler'}
-        layout['rules']={}
-        path.write_text(json.dumps(layout))
-        loaded=srs.load_config(path,self.exports)
-        self.assertNotIn('scheduler',loaded)
-        data=srs.build_export(self.raw,self.root,self.exports,loaded,self.day_zero,'UTC',4,importlib.metadata.version('anki'))
-        self.assertEqual(len(data['cards']),24)
+    def store(self, data_dir=None):
+        data_dir = data_dir or self.root / "store"
+        manifest = read(data_dir / "manifest.json")
+        cards = [c for p in partition_paths(manifest) for c in read(data_dir / p)]
+        notes = [n for p in note_paths(manifest) for n in read(data_dir / p)]
+        return manifest, cards, notes
 
-    def test_all_cards_and_saved_states_survive_missing_sources(self):
+    def load_in_reviewer(self, data_dir=None):
+        """Compose and hydrate the store with the reviewer's own modules."""
+        data_dir = data_dir or self.root / "store"
+        config = data_dir.parent / "config"
+        script = f"""
+const fs=require('node:fs');const SRS=require({json.dumps(str(TOOLS / 'browser/index.js'))});
+const r=p=>JSON.parse(fs.readFileSync(p,'utf8'));const c={json.dumps(str(config))},d={json.dumps(str(data_dir))};
+const parts={{sources:r(c+'/sources.json'),cards:r(c+'/cards.json'),decks:r(c+'/decks.json'),assignments:r(c+'/profile-rules.json'),profiles:r(c+'/profiles.json'),weights:r(d+'/weights.json')}};
+const study=SRS.composeStudyDocuments(parts);const m=r(d+'/manifest.json');
+const read=(kind,n)=>Array.from({{length:n}},(_,i)=>r(`${{d}}/${{kind}}/${{kind}}-${{String(i).padStart(5,'0')}}.json`)).flat();
+const cards=SRS.configuredCards(SRS.hydrateCatalog(read('cards',m.partition_count),read('notes',m.note_partition_count),study),parts.cards);
+const out=cards.map(card=>({{id:card.id,template:card.template?.key??null,profile:SRS.studyProfileId(card,study,m),
+  decks:Object.keys(study.decks).filter(id=>SRS.studyDeckMatches(card,id,study,m))}}));
+process.stdout.write(JSON.stringify(out));"""
+        import subprocess
+        result = subprocess.run([NODE, "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return {c["id"]: c for c in json.loads(result.stdout)}
+
+    def test_fresh_import_writes_the_current_format_and_configuration(self):
+        report = self.migrate()
+        self.assertEqual(report["imported_cards"], 24)
+        manifest, cards, notes = self.store()
+        self.assertEqual(set(manifest["scheduling"]), {"collection", "source_anki_version", "parameter_policy"})
+        self.assertEqual(manifest["revision"], manifest["import_id"])
+        self.assertEqual(len(cards), 24)
+        for card in cards:
+            self.assertFalse(FORBIDDEN & set(card), card)
+            self.assertEqual(card["template_key"], f"anki-{self.model['id']}-0")
+        self.assertEqual({n["rule_id"] for n in notes}, {"test"})
+        self.assertTrue(all(n["locator"] == {"path": "data/test.csv", "kind": "csv", "candidates": ["data/test.csv"]} for n in notes))
+        config = self.root / "config"
+        templates = read(config / "cards.json")
+        self.assertNotIn("anki_notetype", json.dumps(templates))
+        self.assertEqual(templates["rules"]["test"]["templates"], [f"anki-{self.model['id']}-0"])
+        self.assertEqual(read(config / "sources.json")["rules"]["test"]["fields"][0]["name"], "Front")
+        profiles, weights = read(config / "profiles.json"), read(self.root / "store/weights.json")
+        self.assertEqual(len(profiles["profiles"]), 6)
+        self.assertEqual(set(profiles["profiles"]), set(weights["profiles"]))
+        self.assertTrue(all(len(w["weights"]) == 19 for w in weights["profiles"].values()))
+        # Every preset holds four cards; the rule takes one, the other five are exceptions.
+        self.assertEqual(sorted(report["profile_exceptions"].values()), [4] * 5)
+        decks = read(config / "decks.json")["decks"]
+        self.assertEqual(sorted(d["name"] for d in decks.values()),
+                         ["All cards", "Parent"] + [f"Parent::Preset{i}" for i in range(6)])
+        parent = next(d for d in decks.values() if d["name"] == "Parent")
+        self.assertEqual(parent["filter"], {"groups": []})
+        self.assertTrue(all(d.get("new_limit") == 7 and d.get("review_limit") == 50 for d in decks.values() if "Preset" in d["name"]))
+        # One group spans every deck, so each deck lists its cards by ID.
+        self.assertEqual(len(report["decks"]["listed_by_card_id"]), 6)
+        for path in self.root.rglob("*"):
+            if path.is_file() and path.suffix in (".json", ".jsonl"):
+                self.assertNotIn("PRIVATE", path.read_text())
+        logs = list((self.root / "store/reviews").glob("anki-*.jsonl"))
+        self.assertEqual(sum(len(p.read_text().splitlines()) for p in logs), 18)
+
+    @unittest.skipUnless(NODE, "Node loads the result with the reviewer's modules")
+    def test_reviewer_loads_the_import_with_anki_presets_and_decks(self):
         data = self.build()
-        self.assertEqual(len(data["cards"]), 24)
-        self.assertTrue(all(c["active"] for c in data["cards"]))
-        learned = [c for c in data["cards"] if c["card_type"]]
-        self.assertTrue(all(c["baseline"]["stability"] == 5 and c["baseline"]["difficulty"] == 7 for c in learned))
-        self.assertTrue(all(c["baseline"]["reps"] == 2 for c in learned))
-        self.assertTrue(all(c["baseline"]["last_review"] == c["history"][-1]["review_time_ms"] for c in learned))
-        self.assertGreaterEqual(len(data["scheduling"]["presets"]), 6)
+        self.migrate(data=copy.deepcopy(data))
+        loaded = self.load_in_reviewer()
+        decks = read(self.root / "config/decks.json")["decks"]
+        names = {k: d["name"] for k, d in decks.items()}
+        for card in data["cards"]:
+            seen = loaded[card["id"]]
+            self.assertEqual(seen["template"], card["template_key"])
+            deck = data["scheduling"]["decks"][card["_deck_id"]]
+            self.assertEqual(seen["profile"], f"preset-{deck['normal'].get('config_id', '1')}")
+            self.assertEqual(sorted(names[d] for d in seen["decks"]), ["All cards", "Parent", deck["name"]])
 
-    def test_monthly_logs_idempotency_no_content_and_cleanup(self):
-        data = self.build()
-        destination = self.root / "store"
-        root = srs.publish(data, destination)
-        manifest = json.loads((destination / "manifest.json").read_text())
-        payloads = {p.name: p.read_bytes() for p in (destination / "reviews").glob("*.jsonl")}
-        self.assertEqual(sum(len(p.splitlines()) for p in payloads.values()), 18)
-        self.assertTrue(all(json.loads(line)['kind'] == 'historical_review'
-                            for payload in payloads.values() for line in payload.splitlines()))
-        stored = [c for path in srs.partition_paths(manifest)
-                  for c in json.loads((destination / path).read_text())]
-        self.assertEqual({c['id']: c['baseline'] for c in stored},
-                         {c['id']: c['baseline'] for c in data['cards']})
-        srs.publish(self.build(), destination)
-        self.assertEqual(payloads, {p.name: p.read_bytes() for p in (destination / "reviews").glob("*.jsonl")})
-        for path in destination.rglob("*"):
-            if path.is_file():
-                text = path.read_text()
-                self.assertNotIn("PRIVATE QUESTION", text)
-                self.assertNotIn("PRIVATE ANSWER", text)
-                self.assertFalse(path.name.startswith("history-"))
-                self.assertNotEqual(path.name, "raw.json")
-        for path in (destination / "reviews").glob("*.jsonl"):
-            for line in path.read_text().splitlines():
-                event = json.loads(line)
-                if event["kind"] == "historical_review":
-                    self.assertNotIn("state", event)
-                    self.assertEqual(event["original_review"]["id"], int(event["anki_revlog_id"]))
-        # A presentation edit keeps the card key, IDs, and historical logs.
-        config = data["config"]
-        config["groups"]["test"]["templates"][0]["front"] = "Edited: {{Front}}"
-        regenerated = srs.generate_templates(self.raw, config, self.exports)
-        self.assertEqual(regenerated["groups"]["test"]["templates"][0]["front"], "Edited: {{Front}}")
+    def test_rerunning_changes_nothing(self):
+        self.migrate()
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file() and ("store" in p.parts or "config" in p.parts)}
+        report = self.migrate()
+        self.assertEqual((report["imported_cards"], report["already_imported"], report["new_events"]), (0, 24, 0))
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
 
-    def test_month_boundaries_and_rollover(self):
-        data = self.build()
-        for i, stamp in enumerate((1738367999999, 1738368000000)):
-            data["observations"].append({"format_version": 2, "kind": "historical_review", "id": f"test-{i}",
-                                         "review_time_ms": stamp, "card_id": None})
-        with patch.object(catalog, "LOG_LIMIT", 1500):
-            srs.publish(data, self.root / "store")
-        files = list((self.root / "store/reviews").glob("*.jsonl"))
-        self.assertTrue(any("2025-01" in p.name for p in files))
-        self.assertTrue(any("2025-02" in p.name for p in files))
-        self.assertTrue(any("-002.jsonl" in p.name for p in files))
-        self.assertTrue(all(p.stat().st_size <= 1500 for p in files))
+    def existing_store(self, day_zero="2020-01-01"):
+        """A store made without Anki: one local card with an answer, its own profile and decks."""
+        from srs_tools import layout
+        data_dir, config = self.root / "store", self.root / "config"
+        local = {"id": "local-card", "anki_card_id": None, "template_key": "recognition", "active": True, "supported": True,
+                 "queue": 0, "card_type": 0, "due_ms": None, "anki_due": 0, "baseline": None, "scheduling": {"queue": 0},
+                 "memory": {}, "note_id": "local-note"}
+        note = {"id": "local-note", "uid": "local:00000000-0000-4000-8000-000000000000", "rule_id": "words",
+                "locator": {"path": "words.csv", "kind": "csv"}}
+        manifest = {"format_version": 2, "import_id": "existing-import", "revision": "r1", "collection_key": "none",
+                    "timing": {"day_zero": day_zero, "timezone": "UTC", "rollover_hour": 4},
+                    "scheduling": {"collection": {}, "source_anki_version": None, "parameter_policy": None}}
+        publish(data_dir, None, manifest, [local], [note])
+        answer = data_dir / "reviews/computer-2026-12.jsonl"
+        answer.parent.mkdir()
+        answer.write_text(json.dumps({"format_version": 1, "kind": "answer", "id": "a1", "card_id": "local-card"}) + "\n")
+        layout.write(config / "sources.json", {"format_version": 1, "rules": {"words": {"sources": ["words.csv"], "fields": [
+            {"name": "Front", "source": "front", "transform": "text", "required": True}]}}})
+        layout.write(config / "cards.json", {"format_version": 1, "groups": {"words": {"templates": [
+            {"key": "recognition", "enabled": True, "required_fields": ["Front"], "front": "{{Front}}", "back": "{{Front}}"}]}},
+            "rules": {"words": {"templates": ["recognition"], "profile": "mine"}}})
+        layout.write(config / "decks.json", {"format_version": 1, "decks": {"all": {"name": "All cards", "parent_id": None, "filter": {}}}})
+        layout.write(config / "profile-rules.json", {"format_version": 1, "rules": []})
+        layout.write(config / "profiles.json", {"format_version": 1, "default_profile": "mine", "profiles": {"mine": {"name": "Mine", "settings": {
+            "algorithm": "FSRS-6", "desired_retention": .9, "maximum_interval": 36500, "learning_steps": [1], "relearning_steps": [10], "enable_fuzz": False}}}})
+        layout.write(data_dir / "weights.json", {"format_version": 1, "profiles": {"mine": {"weights": merge.DEFAULT_WEIGHTS, "parameter_policy": "x"}}})
+        return answer
 
-    def test_v1_upgrade_preserves_id_and_answer_logs(self):
+    def test_import_into_an_existing_store_keeps_its_cards_answers_and_identity(self):
+        answer = self.existing_store()
+        answer_bytes = answer.read_bytes()
+        report = self.migrate()
+        self.assertEqual(report["imported_cards"], 24)
+        manifest, cards, notes = self.store()
+        self.assertEqual(manifest["import_id"], "existing-import")
+        self.assertEqual(manifest["collection_key"], "none")
+        self.assertEqual(cards[0]["id"], "local-card")
+        self.assertEqual(len(cards), 25)
+        self.assertEqual(answer.read_bytes(), answer_bytes)
+        profiles = read(self.root / "config/profiles.json")
+        self.assertEqual(profiles["default_profile"], "mine")
+        self.assertIn("mine", profiles["profiles"])
+        decks = read(self.root / "config/decks.json")["decks"]
+        self.assertEqual(decks["all"], {"name": "All cards", "parent_id": None, "filter": {}})
+        parent = next(k for k, d in decks.items() if d["name"] == "Parent")
+        self.assertEqual(decks[parent]["parent_id"], "all")
+        self.assertEqual(read(self.root / "config/cards.json")["rules"]["words"]["profile"], "mine")
+
+    def test_anki_day_numbers_move_to_the_store_day_zero(self):
+        self.existing_store(day_zero=(self.day_zero - timedelta(days=10)).isoformat())
         data = self.build()
-        destination = self.root / "store"
-        old = destination / "imports/old"
-        old.mkdir(parents=True)
-        card = copy.deepcopy(data["cards"][0])
-        card["id"] = "preserved-uid"
-        card.pop("history")
-        (old / "cards.json").write_text(json.dumps([card]))
-        (old / "raw.json").write_text("PRIVATE OLD CONTENT")
-        (destination / "manifest.json").write_text(json.dumps({"format_version": 1,
-            "collection_key": data["collection_key"], "import_id": "old-import-id",
-            "partitions": ["imports/old/cards.json"]}))
-        (destination / "reviews").mkdir()
-        answer_path = destination / "reviews/real-device-answer.jsonl"
-        answer_path.write_text("existing answer log\n")
-        srs.publish(data, destination)
-        manifest = json.loads((destination / "manifest.json").read_text())
-        self.assertEqual(manifest["import_id"], "old-import-id")
-        self.assertEqual(json.loads((destination / srs.partition_paths(manifest)[0]).read_text())[0]["id"], "preserved-uid")
-        self.assertEqual(answer_path.read_text(), "existing answer log\n")
-        self.assertFalse(old.exists())
+        self.migrate(data=copy.deepcopy(data))
+        _, cards, _ = self.store()
+        stored = {c["id"]: c for c in cards}
+        for card in data["cards"]:
+            moved = stored[card["id"]]
+            if card["queue"] == 2:
+                self.assertEqual(moved["anki_due"], card["anki_due"] + 10)
+                self.assertEqual(moved["baseline"]["anki_due"], card["baseline"]["anki_due"] + 10)
+            else:
+                self.assertEqual(moved["anki_due"], card["anki_due"])
+
+    def test_a_card_answered_here_wins_over_anki_and_an_unanswered_one_takes_anki(self):
+        data = self.build()
+        answered, unanswered = data["cards"][0], data["cards"][1]
+        self.existing_store()
+        manifest, cards, notes = self.store()
+        extra = [{**cards[0], "id": c["id"], "note_id": "local-note"} for c in (answered, unanswered)]
+        publish(self.root / "store", manifest, dict(manifest, revision="r2"), extra, [])
+        with (self.root / "store/reviews/computer-2026-12.jsonl").open("a") as log:
+            log.write(json.dumps({"format_version": 1, "kind": "answer", "id": "a2", "card_id": answered["id"]}) + "\n")
+        report = self.migrate(data=copy.deepcopy(data))
+        self.assertEqual([c["card_id"] for c in report["conflicts"]], [answered["id"]])
+        self.assertEqual(report["replaced_unanswered_cards"], 1)
+        _, cards, _ = self.store()
+        stored = {c["id"]: c for c in cards}
+        self.assertIsNone(stored[answered["id"]]["anki_card_id"])
+        self.assertEqual(stored[unanswered["id"]]["anki_card_id"], unanswered["anki_card_id"])
+        events = [json.loads(line) for p in (self.root / "store/reviews").glob("anki-*.jsonl") for line in p.read_text().splitlines()]
+        self.assertTrue(all(e["card_id"] is None for e in events if e["anki_card_id"] == answered["anki_card_id"]))
+
+    def test_cloze_notes_make_one_template_and_numbered_cards(self):
+        col = Collection(str(self.collection))
+        cloze = col.models.by_name("Cloze")
+        note = col.new_note(cloze)
+        note["Text"] = "{{c1::one}} {{c2::two}}"
+        col.add_note(note, col.decks.id("Parent::Preset0"))
+        col.close()
+        self.raw = srs.read_snapshot(self.collection)
+        self.exports["cloze"] = sources.Export("data/cloze.csv", "Cloze", (sources.Field("Text", "text", sources.text),))
+        data = self.build()
+        made = sorted((c for c in data["cards"] if c["group"] == "cloze"), key=lambda c: c["cloze"])
+        self.assertEqual([c["cloze"] for c in made], [1, 2])
+        key = made[0]["template_key"]
+        self.assertEqual({c["template_key"] for c in made}, {key})
+        self.assertEqual([c["id"] for c in made], [srs.card_uid("cloze", made[0]["note_uid"], key),
+                                                   srs.card_uid("cloze", made[0]["note_uid"], key + ":cloze:1")])
+        self.assertEqual(len(data["config"]["groups"]["cloze"]["templates"]), 1)
+        self.migrate(data=data)
+        _, cards, _ = self.store()
+        self.assertEqual(sorted(c["cloze"] for c in cards if "cloze" in c), [1, 2])
+
+    @unittest.skipUnless(NODE, "Node runs the reviewer's Sync all")
+    def test_sync_all_after_import_adds_retires_and_converts_nothing(self):
+        import csv, io, subprocess
+        col = Collection(str(self.collection))
+        note = col.new_note(col.models.by_name("Cloze"))
+        note["Text"] = "{{c1::one}} {{c2::two}}"
+        col.add_note(note, col.decks.id("Parent::Preset0"))
+        col.close()
+        self.raw = srs.read_snapshot(self.collection)
+        self.exports["cloze"] = sources.Export("data/cloze.csv", "Cloze", (sources.Field("Text", "text", sources.text, required=True),))
+        basic = {n["id"]: n for n in self.raw["notes"] if n["mid"] == self.model["id"]}
+        (self.root / "data").mkdir()
+        rows = io.StringIO()
+        writer = csv.writer(rows)
+        writer.writerow(["anki_note_id", "front", "back"])
+        writer.writerows([nid, f"Q{nid}", f"A{nid}"] for nid in basic)
+        (self.root / "data/test.csv").write_text(rows.getvalue())
+        (self.root / "data/cloze.csv").write_text(f"anki_note_id,text\n{note.id},{{{{c1::one}}}} {{{{c2::two}}}}\n")
+        self.migrate()
+        files = {f"srs/config/{p.name}": p.read_text() for p in (self.root / "config").glob("*.json")}
+        files.update({f"srs/data/{p.relative_to(self.root / 'store').as_posix()}": p.read_text()
+                      for p in (self.root / "store").rglob("*.json")})
+        files.update({f"data/{name}": (self.root / "data" / name).read_text() for name in ("test.csv", "cloze.csv")})
+        script = """const fs=require('node:fs'),SRS=require(process.argv[1]);(async()=>{
+ const input=JSON.parse(fs.readFileSync(0,'utf8')),files=new Map(Object.entries(input).map(([p,text])=>[p,{text,mtime:1}]));
+ const stat=p=>files.has(p)?{path:p,file:true,mtime:1,size:files.get(p).text.length}:[...files.keys()].some(k=>k.startsWith(p+'/'))?{path:p,file:false}:null;
+ const io={read:async p=>files.get(p)?.text??null,stat,files:()=>[...files.keys()].map(stat),write:async(p,t)=>files.set(p,{text:t,mtime:2}),remove:async p=>files.delete(p),metadata:async()=>({})};
+ const rows=new Map(),cache={get:async k=>rows.get(k),put:async(k,v)=>rows.set(k,v)};
+ const r=(await new SRS.CardMaintenance(io,'srs',cache,{now:()=>Date.now()}).plan()).result;
+ process.stdout.write(JSON.stringify({added:r.added,restored:r.restored,retired:r.retired,updated:r.updated,cards:r.cards,issues:r.issues}));
+})().catch(e=>{console.error(e);process.exitCode=1;});"""
+        result = subprocess.run([NODE, "-e", script, str(TOOLS / "browser/index.js")], input=json.dumps(files), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = json.loads(result.stdout)
+        self.assertEqual((plan["added"], plan["restored"], plan["retired"], plan["updated"], plan["cards"]), (0, 0, 0, 0, 26), plan)
 
     def test_parameter_provenance_and_source_version(self):
         data = self.build()
         preset = next(v for v in data["scheduling"]["presets"].values() if v["settings"]["fsrs_params_5"])
         self.assertEqual(len(preset["settings"]["fsrs_params_5"]), 19)
-        effective = scheduling.effective(data["scheduling"], data["cards"][0]["deck_id"])
+        effective = scheduling.effective(data["scheduling"], data["cards"][0]["_deck_id"])
         self.assertEqual(effective["parameter_field"], "fsrs_params_5")
-        self.assertEqual(len(effective["weights"]), 19)
         self.assertIsNone(scheduling.metadata(self.raw)["parameter_policy"])
 
-    def test_compact_metadata_preserves_import_identity_and_old_device_logs(self):
-        import uuid
+    def test_month_boundaries_and_log_limit(self):
         data = self.build()
-        destination = self.root / "store"
-        srs.publish(data, destination)
-        manifest = json.loads((destination / "manifest.json").read_text())
-        self.assertEqual(set(manifest), {"format_version", "import_id", "revision", "collection_key", "scheduling", "timing", "partition_count", "catalog_layout"})
-        for preset in manifest["scheduling"]["presets"].values():
-            self.assertEqual(set(preset), {"id", "settings"})
-            self.assertEqual(len([k for k in preset["settings"] if k.startswith("fsrs_params_")]), 1)
-        # Simulate a store written before metadata pruning and named devices.
-        for preset in manifest["scheduling"]["presets"].values():
-            preset.update(name="Unused native preset label", legacy_other={"unused": "x" * 10000})
-            preset["settings"]["unused_native_setting"] = "x" * 10000
-        manifest["scheduling"]["collection"]["localOffset"] = 999
-        manifest["partitions"] = srs.partition_paths(manifest)
-        manifest.pop("partition_count")
-        (destination / "manifest.json").write_text(json.dumps(manifest))
-        old_device = str(uuid.uuid5(uuid.NAMESPACE_URL, f"ankobs:import:{data['collection_key']}"))
-        old_logs = {}
-        for path in (destination / "reviews").glob("anki-*.jsonl"):
-            events = [dict(json.loads(line), device_id=old_device) for line in path.read_text().splitlines()]
-            old_path = path.with_name(old_device + path.name[len("anki"):])
-            old_path.write_text("".join(json.dumps(event) + "\n" for event in events))
-            path.unlink()
-            old_logs[old_path] = old_path.read_bytes()
-        (destination / "reviews/computer-2026-11.jsonl").write_text("existing answer\n")
-        srs.publish(self.build(), destination)
-        current = json.loads((destination / "manifest.json").read_text())
-        self.assertEqual(current["import_id"], manifest["import_id"])
-        self.assertFalse(list((destination / "reviews").glob("anki-*.jsonl")))
-        self.assertTrue(all(path.read_bytes() == contents for path, contents in old_logs.items()))
-        self.assertNotIn("unused_native_setting", (destination / "manifest.json").read_text())
-        changed = self.build()
-        changed["scheduling"]["presets"]["1"]["settings"]["desired_retention"] = .8
-        with self.assertRaisesRegex(srs.SRSError, "baseline is blocked"):
-            srs.publish(changed, destination)
-
-    def test_settings_logs_survive_reimport_and_do_not_block_a_new_baseline(self):
-        data = self.build()
-        destination = self.root / "store"
-        srs.publish(data, destination)
-        previous = json.loads((destination / "manifest.json").read_text())
-        card_id = data["cards"][0]["id"]
-        event = {"format_version": 2, "kind": "card_settings", "id": "11111111-1111-4111-8111-111111111111",
-                 "card_id": card_id, "device_id": "computer", "time_ms": 946684800000,
-                 "changes": {"suspended": True, "tags": ["focused"]}}
-        path = destination / "reviews/computer-2026-11.jsonl"
-        text = json.dumps(event) + "\n"
-        path.write_text(text)
-        archived = destination / "scheduler-configs" / ("a" * 64 + ".json")
-        archived.parent.mkdir()
-        archived.write_text('{"scheduler_version":"retained","settings":{}}\n')
-        archived_bytes = archived.read_bytes()
-        srs.publish(self.build(), destination)
-        self.assertEqual(path.read_text(), text)
-        self.assertEqual(archived.read_bytes(), archived_bytes)
-        changed = self.build()
-        changed["scheduling"]["presets"]["1"]["settings"]["desired_retention"] = .8
-        srs.publish(changed, destination)
-        current = json.loads((destination / "manifest.json").read_text())
-        self.assertNotEqual(previous["import_id"], current["import_id"])
-        self.assertEqual(path.read_text(), text)
-        self.assertEqual(archived.read_bytes(), archived_bytes)
-        self.assertIn(card_id, [c["id"] for p in srs.partition_paths(current)
-                              for c in json.loads((destination / p).read_text())])
-        path.write_text(text + json.dumps({"format_version": 2, "kind": "answer"}) + "\n")
-        with self.assertRaisesRegex(srs.SRSError, "baseline is blocked"):
-            srs.publish(self.build(), destination)
+        for i, stamp in enumerate((1738367999999, 1738368000000)):
+            data["observations"].append({"format_version": 2, "kind": "historical_review", "id": f"test-{i}",
+                                         "review_time_ms": stamp, "card_id": None, "anki_card_id": "none"})
+        with patch.object(merge, "LOG_LIMIT", 1500):
+            self.migrate(data=data)
+        files = list((self.root / "store/reviews").glob("*.jsonl"))
+        self.assertTrue(any("2025-01" in p.name for p in files))
+        self.assertTrue(any("2025-02" in p.name for p in files))
+        self.assertTrue(any("-002.jsonl" in p.name for p in files))
+        self.assertTrue(all(p.stat().st_size <= 1500 for p in files))
 
     def test_native_backend_all_six_presets_and_four_states(self):
         node = os.environ.get("NODE") or shutil.which("node")
@@ -282,7 +352,7 @@ class StoreTests(unittest.TestCase):
             self.skipTest("Node is needed only for desktop browser verification")
         import verification
         destination = self.root / "store"
-        srs.publish(self.build(), destination)
+        self.migrate(destination)
         args = SimpleNamespace(collection=self.collection, data=destination,
                                anki_version=importlib.metadata.version("anki"), node=node, output=self.root / "verification.json")
         self.assertEqual(verification.run(args), 0)
@@ -293,7 +363,7 @@ class StoreTests(unittest.TestCase):
         for difference in report["scheduling_differences"]:
             self.assertEqual(set(difference["differences"]), {"interval_days"})
         manifest = json.loads((destination / "manifest.json").read_text())
-        partition = destination / srs.partition_paths(manifest)[0]
+        partition = destination / partition_paths(manifest)[0]
         partition.write_text(json.dumps(json.loads(partition.read_text())[1:]))
         self.assertEqual(verification.run(args), 2)
         report = json.loads(args.output.read_text())
@@ -325,7 +395,7 @@ class StoreTests(unittest.TestCase):
                 self.assertEqual(card["baseline"]["last_review"], saved_time * 1000)
                 self.assertNotEqual(card["baseline"]["last_review"], card["history"][-1]["review_time_ms"])
         destination = self.root / "store"
-        srs.publish(data, destination)
+        self.migrate(destination, data)
         args = SimpleNamespace(collection=self.collection, data=destination,
                                anki_version=importlib.metadata.version("anki"), node=node,
                                output=self.root / "verification.json")
@@ -349,7 +419,7 @@ class StoreTests(unittest.TestCase):
         data = srs.build_export(self.raw, self.root, self.exports, copy.deepcopy(self.config),
                                 self.day_zero, "America/Chicago", 4, importlib.metadata.version("anki"))
         destination = self.root / "store"
-        srs.publish(data, destination)
+        self.migrate(destination, data)
         args = SimpleNamespace(collection=self.collection, data=destination,
                                anki_version=importlib.metadata.version("anki"), node=node,
                                output=self.root / "verification.json")
@@ -379,23 +449,6 @@ class StoreTests(unittest.TestCase):
         for card in data["cards"]:
             if card["id"] in saved:
                 self.assertEqual(card["baseline"], saved[card["id"]])
-
-    def test_card_partitions_remain_250_and_block_baseline_replacement_after_answers(self):
-        data = self.build()
-        first = data["cards"][0]
-        for i in range(251 - len(data["cards"])):
-            card = copy.deepcopy(first)
-            card.update(id=f"extra-{i}", anki_card_id=f"extra-{i}")
-            data["cards"].append(card)
-        destination = self.root / "store"
-        srs.publish(data, destination)
-        manifest = json.loads((destination / "manifest.json").read_text())
-        self.assertEqual(manifest["partition_count"], 2)
-        self.assertEqual([len(json.loads((destination / p).read_text())) for p in srs.partition_paths(manifest)], [250, 1])
-        (destination / "reviews/new-device-answer.jsonl").write_text("answer\n")
-        data["cards"][0]["baseline"]["stability"] = 99
-        with self.assertRaisesRegex(srs.SRSError, "baseline is blocked"):
-            srs.publish(data, destination)
 
 
 if __name__ == "__main__":

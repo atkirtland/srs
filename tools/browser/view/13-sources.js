@@ -14,7 +14,7 @@ export function install(ctx) {
     async function runtimeConfiguration(){
       if(await store.read(`${dataRoot}/catalog.pending.json`)!==null)throw Error("Catalog update in progress; reopen this view to recover it.");
       if(await store.read(`${root}/config/sources.json`)===null)
-        throw Error(`Missing SRS configuration in ${root}/config/. Create it once from migration/: uv run python migrate.py init-study`);
+        throw Error(`Missing SRS configuration in ${root}/config/. Copy the config/*.example.json files (see README), or import from Anki with migration/migrate.py migrate`);
       if(await store.read(`${root}/config/profiles.json`)===null&&await store.read(`${dataRoot}/profiles.json`)!==null)
         throw Error("Scheduling profiles are still in data/profiles.json. Split them once from tools/: uv run python srs.py split-profiles");
       const parts={};
