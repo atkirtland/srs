@@ -39,7 +39,7 @@ class StudyTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name);self.data=self.root/'data'
         self.study=self.root/'study.json';self.config=self.root/'config.json'
-        self.templates={'format_version':1,'groups':{'words':{'templates':[dict(key='recognition',enabled=True,anki_notetype='Basic',anki_ordinal=0,front='{{Front}}',back='{{Back}}',required_fields=['Front','Back'])]}}}
+        self.templates={'format_version':1,'groups':{'words':{'templates':[dict(key='recognition',enabled=True,front='{{Front}}',back='{{Back}}',required_fields=['Front','Back'])]}}}
         study.write(self.study,configuration());study.write(self.config,self.templates)
         study.write(self.data/'manifest.json',manifest());study.write(self.data/'imports/r/cards-00000.json',[])
         (self.data/'reviews').mkdir()
@@ -55,7 +55,7 @@ class StudyTests(unittest.TestCase):
         config['source_rules']['other']=copy.deepcopy(config['source_rules']['words'])
         config['source_rules']['other'].update(sources=['other.csv'], templates=['read','speak'])
         self.templates['groups']['other']={'templates':[
-            dict(key=key,enabled=True,anki_notetype='Other',anki_ordinal=index,front='{{Front}}',back='{{Back}}')
+            dict(key=key,enabled=True,front='{{Front}}',back='{{Back}}')
             for index,key in enumerate(['read','speak'])]}
         study.write(self.study,config);study.write(self.config,self.templates)
         (self.root/'words.csv').rename(self.root/'other.csv')
@@ -149,7 +149,7 @@ class StudyTests(unittest.TestCase):
         templates=[]
         for index,field in enumerate(('Capital','Capital','Flag','Map')):
             key=f'geo-{index}'
-            templates.append(dict(key=key,enabled=True,anki_notetype='Geography',anki_ordinal=index,
+            templates.append(dict(key=key,enabled=True,
                                   front='{{#'+field+'}}<div>{{'+field+'}}</div>{{/'+field+'}}',back='answer'))
         config['source_rules']['words']['templates']=[t['key'] for t in templates]
         study.write(self.study,config)
@@ -215,16 +215,6 @@ class StudyTests(unittest.TestCase):
         self.assertEqual(result['issues'][0]['path'],'missing.csv')
         self.assertEqual(self.refresh()['added'],0)
 
-    def test_newly_resolved_imported_card_keeps_its_uid_and_saved_schedule(self):
-        (self.root/'words.csv').write_text('anki_note_id,word,definition\n12,spume,foam\n')
-        card=dict(id='anki:collection:card:999',note_uid='anki:12',anki_notetype='Basic',anki_ordinal=0,group=None,template_key=None,
-                  source=None,baseline={'state':2,'due':123,'stability':7},queue=2)
-        study.write(self.data/'imports/r/cards-00000.json',[card])
-        result=self.refresh();self.assertEqual(result['added'],0);self.assertEqual(result['updated'],1)
-        _,cards=study.load_cards(self.data)
-        self.assertEqual(len(cards),1);self.assertEqual(cards[0]['id'],card['id']);self.assertEqual(cards[0]['baseline'],card['baseline'])
-        self.assertEqual(cards[0]['template_key'],'recognition')
-
     def test_markdown_block_and_cloze_card_generation_are_stable(self):
         (self.root/'notes').mkdir();(self.root/'notes/a.md').write_text('---\nsrs_note_id:\nword: alpha\ndefinition: first\n---\n')
         c=configuration();c['source_rules']['words']['sources']=['notes'];study.write(self.study,c)
@@ -244,7 +234,7 @@ class StudyTests(unittest.TestCase):
         self.templates['groups']['words']['templates'][0]['front']='{{cloze:Front}}';study.write(self.config,self.templates)
         self.assertEqual(self.refresh()['added'],2)
         _,cards=study.load_cards(self.data)
-        self.assertEqual(sorted(card['anki_ordinal'] for card in cards if card['source']['path']=='words.csv'),[0,2])
+        self.assertEqual(sorted(card['cloze'] for card in cards if card['source']['path']=='words.csv'),[1,3])
         self.assertEqual(self.refresh()['added'],0)
 
     def test_filters_and_profile_precedence_are_independent_of_identity(self):

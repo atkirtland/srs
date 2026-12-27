@@ -338,7 +338,7 @@ export function queryPredicate(tree,env){
       case "time":return card=>{const m=stats(card);return Boolean(m)&&compare((m.duration||0)/60000,node.op,node.value);};
       case "lapses":return card=>compare(env.value(card)?.state?.lapses||0,node.op,node.value);
       case "attention":return card=>env.audit?.get(card.id)?.includes(node.value)||false;
-      case "source":return card=>Boolean(stats(card))&&(card.source_id||card.group||card.anki_notetype||"Other")===node.value;
+      case "source":return card=>Boolean(stats(card))&&(card.source_id||card.group||"Other")===node.value;
       case "week":return card=>env.report?.weekCards.get(node.value)?.has(card.id)||false;
     }
   };

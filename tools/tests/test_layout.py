@@ -62,7 +62,7 @@ class LayoutTests(unittest.TestCase):
         config_dir = self.root / 'config'
         templates = study.read(config_dir / 'cards.json')
         old = copy.deepcopy(templates['groups']['words']['templates'][0])
-        old.update(key='reverse', anki_ordinal=1, front='{{Back}}', back='{{Front}}')
+        old.update(key='reverse', front='{{Back}}', back='{{Front}}')
         templates['groups']['words']['templates'].append(old)
         templates['rules']['words']['templates'].append('reverse')
         study.write(config_dir / 'cards.json', templates)

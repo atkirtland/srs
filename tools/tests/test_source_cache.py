@@ -33,7 +33,7 @@ class IncrementalTests(unittest.TestCase):
         self.assertEqual(changed['added'], 1)
         self.assertEqual(changed['scan']['parsed_files'], 1)
         templates = copy.deepcopy(self.fixture.templates)
-        templates['groups']['words']['templates'].append(dict(key='reverse', enabled=True, anki_notetype='Basic', anki_ordinal=1, front='{{Back}}', back='{{Front}}'))
+        templates['groups']['words']['templates'].append(dict(key='reverse', enabled=True, front='{{Back}}', back='{{Front}}'))
         config = fixtures.configuration()
         config['source_rules']['words']['templates'].append('reverse')
         layout.write(self.fixture.config, templates)

@@ -56,8 +56,8 @@ All paths below are relative to this reviewer directory.
 | Obsidian → SRS note | `config/sources.json` → `rules[rule-id]` | Source paths, field names, property mappings, transformations and selection filters. Field `name` names the SRS note field; `source` names the vault property. |
 | SRS note → cards | `config/cards.json` → `rules[rule-id]`, `groups[rule-id].templates` | Selected templates, initial scheduling profile, front/back presentation and optional `when` filters. |
 | SRS note bindings | `data/notes/notes-*.json` | `id`, source `uid`, `rule_id`, and a vault `locator`. One binding per source-rule/note-UID pair, shared by its cards. No export definitions or field recipes. |
-| Note → card ID mapping | `data/cards/cards-*.json` → `note_id`, `id`, `template_key`, ordinal | Each card points to its SRS note binding. Several card IDs may share one `note_id`; no separate mapping file is needed. Existing imported IDs are preserved. |
-| New card ID generation | [tools/srs_tools/core.py](tools/srs_tools/core.py) → `card_uid()` | UUIDv5 from rule/group, persistent source UID and template key; cloze variants also distinguish ordinal. |
+| Note → card ID mapping | `data/cards/cards-*.json` → `note_id`, `id`, `template_key`, optional `cloze` | Each card points to its SRS note binding. Several card IDs may share one `note_id`; no separate mapping file is needed. Existing imported IDs are preserved. |
+| New card ID generation | [tools/srs_tools/core.py](tools/srs_tools/core.py) → `card_uid()` | UUIDv5 from rule/group, persistent source UID and template key; cloze cards after `c1` also include the cloze number. |
 | Card-specific settings | `data/reviews/<device>-YYYY-MM.jsonl` → `kind: "card_settings"` | Suspension, tags and optional profile override. |
 | Profile assignment rules | `config/profile-rules.json` → `rules` | Optional; first matching filter assigns a profile. Precedence: explicit card override → matching rule → the card's source-rule `profile` in `config/cards.json` → profile stored when the card was created → default profile. |
 | Current scheduling profiles | `config/profiles.json` → `profiles`, `default_profile` | Retention, steps, interval/daily limits, names. The Profiles screen edits this file. |
@@ -80,9 +80,8 @@ composition; it is no longer the persistent configuration format.
 
 There is no separate handwritten ID-map file. New card IDs are UUIDv5 values
 from `(source-rule/group key, persistent source note UID, template key)` in
-`tools/srs_tools/core.py:card_uid`; generated cloze variants additionally distinguish
-their ordinal. Persisted imported card IDs are preserved, including previously
-unmapped cards that later acquire a source/template. File paths and CSV row
+`tools/srs_tools/core.py:card_uid`; generated cloze cards after `c1` additionally include
+their cloze number. Persisted imported card IDs are preserved. File paths and CSV row
 positions do not define identity.
 
 Profile assignment uses a card-specific override, then the first matching
@@ -189,8 +188,8 @@ Each enabled template listed in a source rule generates a card. Optional
 `when` filters on templates select variants using source properties, e.g.
 `"when": {"properties": {"production": true}}`. Notes a `when` filter excludes are listed after
 a sync ("Skipped by template filters"), and the card editor names the
-templates skipped for the selected note, so a missing property is never silent. Cloze templates generate the
-ordinals present in the mapped cloze field. Missing content stays visible as a
+templates skipped for the selected note, so a missing property is never silent. Cloze templates generate one
+card per `{{cN::}}` number present in the mapped cloze field. Missing content stays visible as a
 card error, with rating disabled. So does a card whose answer renders nothing after
 the question (no text or media): fill in the note, or give the template a `when`
 filter if the card doesn't apply to notes like it and sync to retire the card. Missing source paths are reported while other sources continue to scan.

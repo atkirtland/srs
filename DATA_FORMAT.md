@@ -177,8 +177,8 @@ Multiple cards reference the same note record by `note_id`.
 | Card fields | Meaning |
 | --- | --- |
 | `id`, `note_id` | Stable card ID and reference to the SRS note binding. This is the persisted note-to-card mapping. |
-| `template_key`, optional `cloze` | Selected template/variant from `config/cards.json`; null template for unmapped imported cards. |
-| `anki_card_id`, `anki_notetype`, `anki_ordinal` | Original import identity and zero-based variant ordinal. Local cards have null Anki card ID. |
+| `template_key`, optional `cloze` | Template from `config/cards.json`; a cloze card's `cloze` is the `{{cN::}}` number it asks about. |
+| `anki_card_id` | Original import identity. Local cards have null Anki card ID. |
 | Optional `profile_id` | Initial profile assignment; explicit settings and assignment rules can override it. |
 | `active`, `supported`, optional `retired` | Catalog flags; missing content does not remove a card from scheduling counts. |
 | `queue`, `card_type`, `anki_due`, `due_ms` | Baseline scheduling queue/type and due values. |
@@ -459,7 +459,7 @@ documents filters, profile precedence, and daily budgets.
 
 New source-discovered cards use the same card-partition format and persistent
 source/template identity. Optional `profile_id` supplies their initial profile;
-`cloze: true` allows several cloze ordinals to use one template.
+a cloze template makes one card per `{{cN::}}` number, recorded as `cloze: N`.
 The initial new-card state lives in the card's `baseline`; discovery does not
 invent historical reviews or change `import_id`. After publishing the new
 metadata generation it removes superseded generated import directories.

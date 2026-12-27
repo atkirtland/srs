@@ -26,7 +26,7 @@ export function install(ctx) {
       }
       const metadata=editor.createEl("details",{cls:"srs-card-metadata"});
       metadata.createEl("summary",{text:"Card details"});
-      metadata.createEl("p",{text:`${card.anki_notetype||"Card"} · ${card.template_key||`ordinal ${card.anki_ordinal}`}`});
+      metadata.createEl("p",{text:`${card.group||"Card"} · ${card.template_key||"?"}${card.cloze?` ${card.cloze}`:""}`});
       metadata.createEl("p",{text:`Card ID: ${card.id}`});
       if(card.source?.path)editor.createEl("a",{text:"Open source"}).onclick=()=>api.workspace.openLinkText(card.source.path,"","tab");
       const cardActions=editor.createDiv();

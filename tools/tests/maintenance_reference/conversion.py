@@ -77,11 +77,11 @@ def convert(cards, found, note_bindings, choose):
                 key = mapping[card['template_key']]
                 candidates = [item for item in after if item['template_key'] == key]
                 if card.get('cloze') or any(item.get('cloze') for item in candidates):
-                    candidates = [item for item in candidates if item['anki_ordinal'] == card['anki_ordinal']]
+                    candidates = [item for item in candidates if item.get('cloze', 1) == card.get('cloze', 1)]
                 if key is not None and len(candidates) != 1:
                     raise ValueError(f'Mapping {card["template_key"]} → {key} is unavailable or ambiguous for {card["note_uid"]}; retire it instead')
                 item = candidates[0] if candidates else None
-                identity = (item['template_key'], item['anki_ordinal']) if item else None
+                identity = (item['template_key'], item.get('cloze')) if item else None
                 if identity is not None and identity in used:
                     raise ValueError('Multiple old cards map to the same destination card')
                 used.add(identity)
@@ -97,9 +97,9 @@ def convert(cards, found, note_bindings, choose):
             # Keep all cards of this note bound to its new source, including history-only cards.
             card.update(group=note['group'], source=note['source'])
         else:
-            for key in ('group', 'source', 'template_key', 'anki_notetype', 'anki_ordinal'):
+            for key in ('group', 'source', 'template_key'):
                 card[key] = item[key]
             card.pop('cloze', None)
             if item.get('cloze'):
-                card['cloze'] = True
+                card['cloze'] = item['cloze']
     return len(operations), len(batches)

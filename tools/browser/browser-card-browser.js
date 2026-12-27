@@ -17,7 +17,7 @@ export function browserCardTags(sourceTags,card){return [...new Set([...sourceTa
 export function browserSearchFields(card,tags,noteText=""){
   const paths=[card.source?.path,...(card.source?.candidates||[])].filter(Boolean).join(" ");
   return {front:card.frontText,back:card.backText,path:paths,id:[card.id,card.note_uid].join(" "),tags,
-    text:[card.id,card.note_uid,card.group,card.anki_notetype,card.template_key,paths,card.frontText,card.backText,card.content_error,noteText,...tags].join(" ")};
+    text:[card.id,card.note_uid,card.group,card.template_key,paths,card.frontText,card.backText,card.content_error,noteText,...tags].join(" ")};
 }
 
 // A field value as plain text to search: tags dropped, entities decoded, cloze markup
@@ -123,7 +123,7 @@ export function reviewHistoryLine(event){
 // The status line under a browser row; `day` is the due study day, null for a new card.
 export function browserRowText(card,{suspended,day},manifest){
   const tags=card.card_settings?.tags?.length?" · "+card.card_settings.tags.join(", "):"";
-  return `${suspended?"Suspended":"Active"} · ${day===null?"New":`Due ${dateOfStudyDay(day,manifest.timing)}`} · ${card.group?card.group+"/":""}${card.template_key||card.anki_ordinal}${tags}`;
+  return `${suspended?"Suspended":"Active"} · ${day===null?"New":`Due ${dateOfStudyDay(day,manifest.timing)}`} · ${card.group?card.group+"/":""}${card.template_key||""}${card.cloze?` ${card.cloze}`:""}${tags}`;
 }
 
 // One line of plain text for a rendered question or answer, like Anki's browser columns.

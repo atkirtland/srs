@@ -147,9 +147,7 @@
                     "enabled",
                     "front",
                     "back",
-                    "required_fields",
-                    "anki_notetype",
-                    "anki_ordinal"
+                    "required_fields"
                   ],
                   "properties": {
                     "key": {
@@ -169,16 +167,6 @@
                       "items": {
                         "type": "string"
                       }
-                    },
-                    "anki_notetype": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "anki_ordinal": {
-                      "type": "integer",
-                      "minimum": 0
                     },
                     "when": {
                       "$ref": "study.schema.json#/$defs/Filter"

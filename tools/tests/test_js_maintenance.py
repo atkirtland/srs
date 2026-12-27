@@ -15,8 +15,8 @@ class JavascriptParityTests(unittest.TestCase):
         config=fixtures.configuration()
         config['source_rules']['words']['templates']=['recognition','conditional','cloze']
         fixture.templates['groups']['words']['templates'] += [
-            dict(key='conditional',enabled=True,anki_notetype='Basic',anki_ordinal=1,front='{{#Back}}{{Back}}{{/Back}}',back=''),
-            dict(key='cloze',enabled=True,anki_notetype='Cloze',anki_ordinal=0,front='{{cloze:Front}}',back='')]
+            dict(key='conditional',enabled=True,front='{{#Back}}{{Back}}{{/Back}}',back=''),
+            dict(key='cloze',enabled=True,front='{{cloze:Front}}',back='')]
         layout.write(fixture.study,config);layout.write(fixture.config,fixture.templates)
         (fixture.root/'words.csv').write_text('anki_note_id,word,definition\n1,one,first\n2,two,\n3,{{c1::one}} and {{c3::three}},third\n')
         layout.upgrade(fixture.root)

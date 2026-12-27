@@ -381,16 +381,15 @@ def _discover_uncached(vault, config, templates, manifest, issues=None, note_bin
                     continue
                 if not template_conditions_allow_question(template, note, rule):
                     continue
-                ordinals = [template['anki_ordinal']]
+                # A cloze template makes one card per {{cN::}} number; `cloze` is N.
+                numbers = [None]
                 if '{{cloze:' in template['front']:
                     fields = {f['anki']: note.body if f['source']=='$body' else note.filename if f['source']=='$filename' else note.metadata.get(f['source'], '') for f in rule['fields']}
-                    clozes = sorted({int(n)-1 for expression in re.findall(r'{{cloze:([^}]+)}}', template['front'])
-                                     for n in re.findall(r'{{c([1-9][0-9]*)::', str(fields.get(expression, '')))})
-                    ordinals = clozes
-                for ordinal in ordinals:
+                    numbers = sorted({int(n) for expression in re.findall(r'{{cloze:([^}]+)}}', template['front'])
+                                      for n in re.findall(r'{{c([1-9][0-9]*)::', str(fields.get(expression, '')))})
+                for number in numbers:
                     found.append(dict(note_uid=identity, group=group, template_key=template['key'], source=source,
-                                      anki_notetype=template['anki_notetype'], anki_ordinal=ordinal, profile_id=rule['profile'],
-                                      **({'cloze':True} if '{{cloze:' in template['front'] else {})))
+                                      profile_id=rule['profile'], **({} if number is None else {'cloze': number})))
     return found
 
 
@@ -447,50 +446,27 @@ def refresh_cards(vault, data, study_path, config_path, choose_mapping=None):
         scan = dict(cache.stats)
     from .conversion import convert, prompt_mapping
     converted, conversions = convert(cards, found, note_bindings, choose_mapping or prompt_mapping)
-    # Match imported cloze ordinals separately, retaining their existing template keys/UIDs.
-    known = {(c.get('group'), c.get('note_uid'), c.get('template_key'), c.get('anki_ordinal')): c for c in cards if not c.get('retired')}
-    unbound = {}
-    for card in cards:
-        if not card.get('retired') and (not card.get('group') or not card.get('template_key')):
-            key=(card.get('note_uid'),card.get('anki_notetype'),card.get('anki_ordinal'))
-            unbound.setdefault(key,[]).append(card)
-    proposals={}
-    for item in found:
-        key=(item['note_uid'],item['anki_notetype'],item['anki_ordinal'])
-        if key in unbound:
-            proposals.setdefault(key,set()).add((item['group'],item['template_key']))
-    if any(len(values)>1 for values in proposals.values()):
-        raise ValueError('Multiple source rules would bind the same unmapped imported card')
-    variants = {(c.get('group'),c.get('note_uid'),c.get('anki_ordinal'),c.get('anki_notetype')) for c in cards if not c.get('retired')}
+    def card_key(c):
+        return (c.get('group'), c.get('note_uid'), c.get('template_key'), c.get('cloze'))
+    known = {card_key(c): c for c in cards if not c.get('retired')}
+    variants = {(c.get('group'),c.get('note_uid'),c.get('cloze')) for c in cards if not c.get('retired') and c.get('cloze')}
     uids = {c['id'] for c in cards}
     now = int(datetime.now(timezone.utc).timestamp() * 1000)
     added, updated = 0, converted
     for item in found:
-        key = (item['group'], item['note_uid'], item['template_key'], item['anki_ordinal'])
+        key = card_key(item)
         previous = known.get(key)
         if previous:
             if previous.get('source') != item['source']:
                 previous['source'] = item['source']; updated += 1
             continue
-        imported=unbound.get((item['note_uid'],item['anki_notetype'],item['anki_ordinal']),[])
-        if imported:
-            if len(imported)!=1:
-                raise ValueError('Ambiguous unmapped imported card binding')
-            previous=imported[0]
-            previous.update(group=item['group'],template_key=item['template_key'],source=item['source'])
-            if item.get('cloze'):
-                previous['cloze']=True
-            known[key]=previous;updated+=1
+        # Match an existing card for this cloze number even if another template made it.
+        if item.get('cloze') and (item['group'],item['note_uid'],item['cloze']) in variants:
             continue
-        # Match an existing cloze variant even if it used an ordinal-specific template.
-        variant = (item['group'],item['note_uid'],item['anki_ordinal'],item['anki_notetype'])
-        alternate = variant in variants
-        if alternate and '{{cloze:' in next(t['front'] for t in templates['groups'][item['group']]['templates'] if t['key'] == item['template_key']):
-            continue
+        # Cloze numbers after the first keep the zero-based suffix earlier card ids used.
         suffix = item['template_key']
-        template = next(t for t in templates['groups'][item['group']]['templates'] if t['key'] == item['template_key'])
-        if item['anki_ordinal'] != template['anki_ordinal']:
-            suffix += f":cloze:{item['anki_ordinal']}"
+        if item.get('cloze', 1) > 1:
+            suffix += f":cloze:{item['cloze']-1}"
         uid = srs.card_uid(item['group'], item['note_uid'], suffix)
         if uid in uids:
             raise ValueError(f'Card identity collision: {uid}')
@@ -498,7 +474,9 @@ def refresh_cards(vault, data, study_path, config_path, choose_mapping=None):
                      elapsed_days=0, scheduled_days=0, learning_steps=0)
         card = dict(item, id=uid, anki_card_id=None, active=True,
                     supported=True, queue=0, card_type=0, due_ms=now, anki_due=0, baseline=state, scheduling={'queue':0}, memory={})
-        cards.append(card); known[key] = card; uids.add(uid); variants.add(variant); added += 1
+        cards.append(card); known[key] = card; uids.add(uid); added += 1
+        if card.get('cloze'):
+            variants.add((card['group'], card['note_uid'], card['cloze']))
     # An unavailable source does not delete or retire existing cards. They remain inspectable errors.
     if not added and not updated:
         result = {'added':0, 'updated':0, 'cards':len(cards), 'revision':manifest['revision'],'issues':issues,'scan':scan}

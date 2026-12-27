@@ -169,7 +169,7 @@ export class CardMaintenance {
         this.check();this.observed.set(file.path,canonical(this.io.stat(file.path)));
         // Identities depend on source interpretation; generation adds rule/template inputs.
         const sourceKey=canonical(['source',file.path,rule.kind||null,rule.required_property||null,rule.required_any_property||null]);
-        const key=canonical(['generation',sourceKey,group,rule,input.templates.groups[group],input.manifest.scheduling]);
+        const key=canonical(['generation',2,sourceKey,group,rule,input.templates.groups[group],input.manifest.scheduling]);
         const stamp=canonical([file.mtime,file.size,file.version||0]);
         let shared=await this.cache.get(sourceKey),generated=await this.cache.get(key),digest;
         if(shared?.stamp!==stamp){this.stats.hashed_files++;digest=await hash(await this.io.read(file.path));}
@@ -196,9 +196,10 @@ export class CardMaintenance {
                 // A `when` filter that excludes the note is reported, so a missing property isn't silent.
                 if(!matchesStudyFilter({...candidate,template_key:template.key},template.when||{},input.manifest)){result.skipped.push({group,note_uid:note.identity,template_key:template.key,path:file.path});continue;}
                 if(!maintenanceQuestion(template,note,rule))continue;
-                const cloze=template.front.includes('{{cloze:');let ordinals=[template.anki_ordinal];
-                if(cloze){const fields=Object.fromEntries(rule.fields.map(f=>[f.anki,f.source==='$body'?note.body:f.source==='$filename'?note.filename:note.metadata[f.source]??'']));ordinals=[...new Set([...template.front.matchAll(/{{cloze:([^}]+)}}/g)].flatMap(m=>[...String(fields[m[1]]||'').matchAll(/{{c([1-9][0-9]*)::/g)].map(x=>Number(x[1])-1)))].sort((a,b)=>a-b);}
-                for(const ordinal of ordinals)result.found.push({group,note_uid:note.identity,source,template_key:template.key,anki_notetype:template.anki_notetype,anki_ordinal:ordinal,profile_id:rule.profile,...(cloze?{cloze:true}:{})});
+                // A cloze template makes one card per {{cN::}} number in its fields; `cloze` is N.
+                let numbers=[null];
+                if(template.front.includes('{{cloze:')){const fields=Object.fromEntries(rule.fields.map(f=>[f.anki,f.source==='$body'?note.body:f.source==='$filename'?note.filename:note.metadata[f.source]??'']));numbers=[...new Set([...template.front.matchAll(/{{cloze:([^}]+)}}/g)].flatMap(m=>[...String(fields[m[1]]||'').matchAll(/{{c([1-9][0-9]*)::/g)].map(x=>Number(x[1]))))].sort((a,b)=>a-b);}
+                for(const number of numbers)result.found.push({group,note_uid:note.identity,source,template_key:template.key,profile_id:rule.profile,...(number===null?{}:{cloze:number})});
               }
             }
           }catch(error){if(!prune)throw error;generationComplete=false;result.bindings=[];result.found=[];result.skipped=[];}
@@ -243,13 +244,13 @@ export class CardMaintenance {
       if(canonical(Object.keys(mapping).sort())!==canonical(oldKeys)||values.some(v=>!newKeys.includes(v))||new Set(values).size!==values.length)throw Error('Invalid template mapping');
       for(const [before,after]of batch.notes){const used=new Set();
         for(const card of before){const key=mapping[card.template_key];let matches=after.filter(item=>item.template_key===key);
-          if(card.cloze||matches.some(c=>c.cloze))matches=matches.filter(c=>c.anki_ordinal===card.anki_ordinal);
+          if(card.cloze||matches.some(c=>c.cloze))matches=matches.filter(c=>(c.cloze??1)===(card.cloze??1));
           if(key!==null&&matches.length!==1)throw Error(`Mapping unavailable for ${card.note_uid}; retire it instead`);
-          const item=matches[0],identity=item&&canonical([item.template_key,item.anki_ordinal]);if(identity&&used.has(identity))throw Error('Multiple cards map to one destination');used.add(identity);
+          const item=matches[0],identity=item&&canonical([item.template_key,item.cloze??null]);if(identity&&used.has(identity))throw Error('Multiple cards map to one destination');used.add(identity);
           const note=bindings.find(n=>n.note_uid===card.note_uid&&n.group===batch.target);
           for(const retired of cards)if(retired.retired&&retired.note_uid===card.note_uid)Object.assign(retired,{group:note.group,source:note.source});
           if(!item){Object.assign(card,{retired:true,group:note.group,source:note.source});retiredByMapping.push(card);}
-          else {converted.push(card);for(const k of ['group','source','template_key','anki_notetype','anki_ordinal'])card[k]=item[k];delete card.cloze;if(item.cloze)card.cloze=true;}
+          else {converted.push(card);for(const k of ['group','source','template_key'])card[k]=item[k];delete card.cloze;if(item.cloze)card.cloze=item.cloze;}
           count++;
         }
       }
@@ -300,19 +301,15 @@ export class CardMaintenance {
       const record=c=>({card_id:c.id,rule:c.group??null,template:c.template_key??null,source:c.source?.path||null}),changes={added:[],updated:conversions.converted.map(record),restored:[]};
       // Active cards win; retired cards in scope can be restored, except ones a type
       // mapping just retired, since the user chose not to carry them over.
-      const known=new Map(),ids=new Set(cards.map(c=>c.id)),cardKey=c=>canonical([c.group,c.note_uid,c.template_key,c.anki_ordinal]);
+      const known=new Map(),ids=new Set(cards.map(c=>c.id)),cardKey=c=>canonical([c.group,c.note_uid,c.template_key,c.cloze??null]);
       for(const c of cards)if(!c.retired)known.set(cardKey(c),c);
       for(const c of cards)if(c.retired&&retiredBefore.has(c.id)&&this.cardInScope(c)&&!known.has(cardKey(c)))known.set(cardKey(c),c);
-      const unbound=new Map();for(const c of cards)if(!c.retired&&(!c.group||!c.template_key)){const k=canonical([c.note_uid,c.anki_notetype,c.anki_ordinal]);if(!unbound.has(k))unbound.set(k,[]);unbound.get(k).push(c);}
-      const proposals=new Map();for(const item of discovered.found){const k=canonical([item.note_uid,item.anki_notetype,item.anki_ordinal]);if(unbound.has(k)){if(!proposals.has(k))proposals.set(k,new Set());proposals.get(k).add(canonical([item.group,item.template_key]));}}
-      if([...proposals.values()].some(s=>s.size>1))throw Error('Multiple rules bind the same imported card');
       const now=this.options.now?.()??Date.now();
-      for(const item of discovered.found){this.check();const key=canonical([item.group,item.note_uid,item.template_key,item.anki_ordinal]);let previous=known.get(key);
+      for(const item of discovered.found){this.check();const key=cardKey(item);let previous=known.get(key);
         if(previous){const wasRetired=previous.retired;if(wasRetired){delete previous.retired;restored++;}if(canonical(previous.source)!==canonical(item.source)){previous.source=item.source;updated++;if(!wasRetired)changes.updated.push(record(previous));}if(wasRetired)changes.restored.push(record(previous));continue;}
-        const imported=unbound.get(canonical([item.note_uid,item.anki_notetype,item.anki_ordinal]));
-        if(imported){if(imported.length!==1)throw Error('Ambiguous imported card binding');previous=imported[0];Object.assign(previous,{group:item.group,template_key:item.template_key,source:item.source,...(item.cloze?{cloze:true}:{})});known.set(key,previous);updated++;changes.updated.push(record(previous));continue;}
-        if(item.cloze&&cards.some(c=>!c.retired&&c.group===item.group&&c.note_uid===item.note_uid&&c.anki_ordinal===item.anki_ordinal&&c.anki_notetype===item.anki_notetype))continue;
-        const template=input.templates.groups[item.group].templates.find(t=>t.key===item.template_key),suffix=item.template_key+(item.anki_ordinal!==template.anki_ordinal?`:cloze:${item.anki_ordinal}`:'');
+        if(item.cloze&&cards.some(c=>!c.retired&&c.group===item.group&&c.note_uid===item.note_uid&&c.cloze===item.cloze))continue;
+        // Cloze numbers after the first keep the zero-based suffix earlier card ids used.
+        const suffix=item.template_key+(item.cloze>1?`:cloze:${item.cloze-1}`:'');
         const id=await maintenanceCardId(item.group,item.note_uid,suffix);if(ids.has(id))throw Error(`Card identity collision: ${id}`);
         const state={due:now,queue:0,state:0,stability:0,difficulty:0,reps:0,lapses:0,elapsed_days:0,scheduled_days:0,learning_steps:0};
         const card={...item,id,anki_card_id:null,active:true,supported:true,queue:0,card_type:0,due_ms:now,anki_due:0,baseline:state,scheduling:{queue:0},memory:{}};
@@ -324,9 +321,9 @@ export class CardMaintenance {
       const blocking=this.options.sourcePath?[]:discovered.issues.filter(issue=>!this.options.rule||issue.rule===this.options.rule);
       if(blocking.length)retirementSkipped=true;
       else{
-        const generated=new Set(discovered.found.map(c=>canonical([c.group,c.note_uid,c.template_key,c.anki_ordinal])));
-        // Unmapped imported cards and rules removed from the configuration are left alone.
-        const missing=cards.filter(c=>!c.retired&&c.group&&c.template_key&&input.config.source_rules[c.group]&&this.cardInScope(c)&&!generated.has(canonical([c.group,c.note_uid,c.template_key,c.anki_ordinal])));
+        const generated=new Set(discovered.found.map(cardKey));
+        // Cards of rules removed from the configuration are left alone.
+        const missing=cards.filter(c=>!c.retired&&c.group&&c.template_key&&input.config.source_rules[c.group]&&this.cardInScope(c)&&!generated.has(cardKey(c)));
         // Resolve missing identities across sources before retiring: a row/block may have moved.
         const absent=missing.filter(c=>!discovered.live.has(canonical([c.group,c.note_uid])));
         if(absent.length){

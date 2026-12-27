@@ -80,8 +80,8 @@ test('study rollover observes DST and computes due boundaries',()=>{
 });
 test('cloze, media, nested sections, arbitrary field names and unsupported filters',()=>{
   const fields={'Example Sentence':'{{c1::one::hint}} and {{c2::two}}',image:'![[media/a.png]]',yes:'yes',no:''};
-  assert.equal(SRS.renderV2('{{cloze:Example Sentence}}',fields,0,false),'[hint] and two');
-  assert.equal(SRS.renderV2('{{cloze:Example Sentence}}',fields,1,true),'one and two');
+  assert.equal(SRS.renderV2('{{cloze:Example Sentence}}',fields,1,false),'[hint] and two');
+  assert.equal(SRS.renderV2('{{cloze:Example Sentence}}',fields,2,true),'one and two');
   assert.equal(SRS.renderV2('{{#yes}}{{^no}}{{image}}{{/no}}{{/yes}}',fields),'![[media/a.png]]');
   assert.throws(()=>SRS.renderV2('{{unknown:image}}',fields),/Unsupported/);
   assert.throws(()=>SRS.renderV2('{{Missing field}}',fields),/Missing/);
@@ -318,8 +318,8 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   const root=new Element(), files=new Map(), cleanups=[];
   const m=manifest(), cs=cards([0,0,0]);m.partition_count=1;m.revision='r';
   delete cs[1].baseline; // Exercise lazy initialization through the scheduler adapter.
-  const config={format_version:1,scheduler:options,groups:{test:{templates:[{key:'recognition',enabled:true,anki_notetype:'vocab',anki_ordinal:0,required_fields:['word','definition'],front:'{{word}}',back:'{{definition}}'}]}}};
-  cs.forEach((c,i)=>Object.assign(c,{group:'test',note_uid:`anki:${i+1}`,template_key:'recognition',anki_notetype:'vocab',anki_ordinal:0,
+  const config={format_version:1,scheduler:options,groups:{test:{templates:[{key:'recognition',enabled:true,required_fields:['word','definition'],front:'{{word}}',back:'{{definition}}'}]}}};
+  cs.forEach((c,i)=>Object.assign(c,{group:'test',note_uid:`anki:${i+1}`,template_key:'recognition',
     source:{candidates:['vocab.csv'],kind:'csv',fields:[{anki:'word',source:'word',transform:'text'},{anki:'definition',source:'definition',transform:'text'}]}}));
   const put=(path,text)=>files.set(path,{path,extension:path.split('.').at(-1),text,stat:{mtime:Date.now()+files.size,size:text.length}});
   let cardPath='srs/data/imports/r/cards-00000.json';
@@ -758,11 +758,12 @@ test('profile assignment, explicit card overrides and cloze variants preserve id
   assert.equal(card.id,'card-0');assert.equal(card.baseline.stability,5);
   assert.throws(()=>SRS.validateStudyFilter({typo:['x']}),/Unknown filter/);
   assert.throws(()=>SRS.validateStudy({...config,decks:{a:{name:'A',parent_id:'a',filter:{}}}}),/cycle/);
-  const cloze={...card,group:'test',template_key:'cloze',anki_notetype:'Cloze',anki_ordinal:2,cloze:true};
-  const templates={format_version:1,groups:{test:{templates:[{key:'cloze',enabled:true,required_fields:[],front:'{{cloze:Text}}',back:'{{cloze:Text}}',anki_notetype:'Cloze',anki_ordinal:0}]}}};
+  const cloze={...card,group:'test',template_key:'cloze',cloze:3};
+  const templates={format_version:1,groups:{test:{templates:[{key:'cloze',enabled:true,required_fields:[],front:'{{cloze:Text}}',back:'{{cloze:Text}}'}]}}};
   assert.equal(SRS.configuredCards([cloze],templates)[0].id,card.id);
-  assert.equal(SRS.renderV2('{{cloze:Text}}',{Text:'{{c1::one}} and {{c3::three}}'},2,false),'one and […]');
-  assert.throws(()=>SRS.configuredCards([{...cloze,cloze:false}],templates),/binding changed/);
+  assert.equal(SRS.configuredCards([cloze],templates)[0].template.key,'cloze');
+  assert.equal(SRS.renderV2('{{cloze:Text}}',{Text:'{{c1::one}} and {{c3::three}}'},3,false),'one and […]');
+  assert.equal(SRS.renderV2('{{cloze:Text}}',{Text:'{{c1::one}} and {{c3::three}}'},3,true),'one and three');
   const event={format_version:2,kind:'card_settings',id:crypto.randomUUID(),device_id:'computer',card_id:card.id,time_ms:now,changes:{profile:'other'}};
   assert.equal(SRS.validateEvent(event,'import'),event);
   assert.throws(()=>SRS.validateEvent({...event,changes:{profile:7}},'import'),/Invalid profile/);
@@ -819,8 +820,8 @@ test('blocks prefer existing Anki IDs across blank lines and inserted SRS IDs',(
 test('retired conversion cards stay out of queues, counts and template validation',()=>{
   const cs=cards([0,1,2]),m=manifest(),config=studyConfiguration(m);
   config.decks.all={name:'All',parent_id:null,filter:{}};
-  cs.forEach(c=>Object.assign(c,{retired:true,group:'old',template_key:'front',anki_notetype:'Old',anki_ordinal:0,content_error:'Retired template'}));
-  const template={key:'front',enabled:true,required_fields:[],front:'front',back:'back',anki_notetype:'New',anki_ordinal:1};
+  cs.forEach(c=>Object.assign(c,{retired:true,group:'old',template_key:'front',content_error:'Retired template'}));
+  const template={key:'front',enabled:true,required_fields:[],front:'front',back:'back'};
   assert.doesNotThrow(()=>SRS.configuredCards(cs,{format_version:1,groups:{old:{templates:[template]}}}));
   assert.ok(SRS.configuredCards(cs,{format_version:1,groups:{}}).every(c=>!c.active));
   const runtime=SRS.studyRuntimeManifest(m,config);
@@ -1010,15 +1011,15 @@ test('scheduled wakeups preserve a running scan and unsaved edits, then refresh 
 
 test('content errors group by category, card type and exact error with deterministic card order',()=>{
  const input=[
-  {id:'3',group:'z',anki_notetype:'Basic',content_error:'Missing field'},
-  {id:'2',note_uid:'anki:2',group:'a',anki_notetype:'Basic',content_error:'Missing field'},
-  {id:'1',note_uid:'anki:1',group:'a',anki_notetype:'Basic',content_error:'Missing field'},
-  {id:'4',group:'a',anki_notetype:'Cloze',content_error:'Missing field'},
-  {id:'5',group:'a',anki_notetype:'Basic',content_error:'Missing image'},
+  {id:'3',group:'z',template_key:'basic',content_error:'Missing field'},
+  {id:'2',note_uid:'anki:2',group:'a',template_key:'basic',content_error:'Missing field'},
+  {id:'1',note_uid:'anki:1',group:'a',template_key:'basic',content_error:'Missing field'},
+  {id:'4',group:'a',template_key:'cloze',content_error:'Missing field'},
+  {id:'5',group:'a',template_key:'basic',content_error:'Missing image'},
   {id:'6',group:'a'}];
  const grouped=SRS.groupContentErrors(input);
  assert.deepEqual(grouped.map(c=>c.category),['a','z']);
- assert.deepEqual(grouped[0].groups.map(g=>[g.type,g.error,g.cards.length]),[['Basic','Missing field',2],['Basic','Missing image',1],['Cloze','Missing field',1]]);
+ assert.deepEqual(grouped[0].groups.map(g=>[g.type,g.error,g.cards.length]),[['basic','Missing field',2],['basic','Missing image',1],['cloze','Missing field',1]]);
  assert.deepEqual(grouped[0].groups[0].cards.map(c=>c.id),['1','2']);
  assert.equal(input[0].id,'3');
 });
@@ -1251,7 +1252,7 @@ function maintenanceFixture(){
   const files=new Map(),reads=[],writes=[];let clock=1;
   const put=(path,text)=>files.set(path,{text:typeof text==='string'?text:JSON.stringify(text),mtime:clock++});
   const rule={sources:['words.csv'],profile:'p',templates:['read'],fields:[{name:'Front',source:'word',transform:'text'}]};
-  const template={key:'read',enabled:true,anki_notetype:'Basic',anki_ordinal:0,front:'{{Front}}',back:'',required_fields:['Front']};
+  const template={key:'read',enabled:true,front:'{{Front}}',back:'',required_fields:['Front']};
   put('srs/config/sources.json',{format_version:1,rules:{words:rule}});
   put('srs/config/cards.json',{format_version:1,rules:{words:{profile:'p',templates:['read']}},groups:{words:{templates:[template]}}});
   put('srs/config/decks.json',{format_version:1,decks:{}});put('srs/config/profile-rules.json',{format_version:1,rules:[]});
@@ -1353,15 +1354,15 @@ test('maintenance rejects stale apply and duplicate identities without catalog w
   await assert.rejects(f.engine({cancelled:()=>true}).plan(),/cancelled/);
 });
 
-test('maintenance filters conditional geography fronts and generates cloze ordinals',async()=>{
+test('maintenance filters conditional geography fronts and generates one card per cloze number',async()=>{
   const f=maintenanceFixture();f.template.front='{{#Front}}{{Front}}{{/Front}}';f.put('words.csv','anki_note_id,word\n1,\n2,yes\n');let config=f.json('srs/config/cards.json');config.groups.words.templates=[f.template];f.put('srs/config/cards.json',config);assert.equal((await f.engine().plan()).result.added,1);
-  f.template.front='{{cloze:Front}}';config.groups.words.templates=[f.template];f.put('srs/config/cards.json',config);f.put('words.csv','anki_note_id,word\n1,{{c1::one}} and {{c3::three}}\n');const plan=await f.engine().plan();assert.equal(plan.result.added,2);assert.deepEqual(plan.files['cards/cards-00000.json'].map(c=>c.anki_ordinal),[0,2]);
+  f.template.front='{{cloze:Front}}';config.groups.words.templates=[f.template];f.put('srs/config/cards.json',config);f.put('words.csv','anki_note_id,word\n1,{{c1::one}} and {{c3::three}}\n');const plan=await f.engine().plan();assert.equal(plan.result.added,2);assert.deepEqual(plan.files['cards/cards-00000.json'].map(c=>c.cloze),[1,3]);
 });
 
 test('maintenance batches type changes and preserves card IDs, note IDs, history and timestamps',async()=>{
   const f=maintenanceFixture();let e=f.engine();await e.apply(await e.plan());const before=f.json('srs/data/cards/cards-00000.json')[0];
   const sources=f.json('srs/config/sources.json');sources.rules.other={...f.rule,sources:['other.csv']};f.put('srs/config/sources.json',sources);
-  const config=f.json('srs/config/cards.json');config.rules.other={profile:'p',templates:['read']};config.groups.other={templates:[{...f.template,anki_notetype:'Other'}]};f.put('srs/config/cards.json',config);f.put('other.csv',f.files.get('words.csv').text);f.put('words.csv','anki_note_id,word\n');
+  const config=f.json('srs/config/cards.json');config.rules.other={profile:'p',templates:['read']};config.groups.other={templates:[{...f.template}]};f.put('srs/config/cards.json',config);f.put('other.csv',f.files.get('words.csv').text);f.put('words.csv','anki_note_id,word\n');
   let calls=0;e=f.engine({chooseMapping:async plan=>{calls++;assert.equal(plan.notes,1);return {read:'read'};}});const plan=await e.plan();assert.equal(plan.result.added,0);assert.equal(plan.result.updated_cards.length,plan.result.updated,'converted cards are listed as updated');await e.apply(plan);assert.equal(calls,1);
   const after=f.json('srs/data/cards/cards-00000.json')[0];assert.equal(after.id,before.id);assert.equal(after.note_id,before.note_id);assert.equal(after.added_at,before.added_at);assert.deepEqual(after.baseline,before.baseline);assert.equal(f.json('srs/data/notes/notes-00000.json')[0].rule_id,'other');
 });
@@ -2017,7 +2018,8 @@ test('undo removes only the answer it is undoing from the end of the log',()=>{
 
 test('review screen helpers name cards, explain empty queues and react only to relevant vault changes',()=>{
   assert.equal(SRS.reviewCardName({template:{name:'Capital'}}),'Capital');
-  assert.equal(SRS.reviewCardName({anki_notetype:'Basic',anki_ordinal:1}),'Basic · Card 2');
+  assert.equal(SRS.reviewCardName({group:'chinese-translate',template_key:'recognition',anki_notetype:'vocab'}),'chinese-translate · recognition','legacy note types are never shown');
+  assert.equal(SRS.reviewCardName({group:'notes',template_key:'cloze',cloze:3}),'notes · cloze 3');
   assert.equal(SRS.emptyQueueMessage(null,3),'No cards ready for review in this session.');
   assert.equal(SRS.emptyQueueMessage({},1),'1 learning card returns to this session when due.');
   assert.equal(SRS.emptyQueueMessage({},0),'On-demand session complete.');
@@ -2050,9 +2052,9 @@ test('source helpers read note identities, tags and template fields the way card
   assert.deepEqual(SRS.sourceTagList(['a']),['a']);
   assert.deepEqual(SRS.sourceTagList(undefined),[]);
   assert.deepEqual(SRS.blockMetadata({tags:'a b',title:'T'},{front:'F',back:'B',tags:['b','c']}),{tags:['a','b','c'],title:'T',$front:'F',$back:'B'});
-  const card={template:{key:'Card 1'},anki_notetype:'Basic'};
-  assert.deepEqual(SRS.templateFields(card,{Front:'x'},{tags:['a','b']},{}),{Front:'x',Deck:'',Subdeck:'',Card:'Card 1',Type:'Basic',Tags:'a b'});
-  assert.deepEqual(SRS.templateFields(card,{},{},{}),{Deck:'',Subdeck:'',Card:'Card 1',Type:'Basic',Tags:''});
+  const card={template:{key:'Card 1'}};
+  assert.deepEqual(SRS.templateFields(card,{Front:'x'},{tags:['a','b']},{}),{Front:'x',Card:'Card 1',Tags:'a b'});
+  assert.deepEqual(SRS.templateFields(card,{},{},{}),{Card:'Card 1',Tags:''});
 });
 
 test('data helpers decide metadata needs, scan validity and today\'s answers',()=>{
@@ -2092,7 +2094,7 @@ test('card editor saves only what changed and describes a card\'s statistics',()
   assert.match(SRS.reviewHistoryLine({review_time_ms:0,rating:1,kind:'historical_review'}),/ · Again · 0\.0s · Anki$/);
   const manifest={timing:{timezone:'UTC',rollover_hour:4}};
   assert.equal(SRS.browserRowText({group:'g',template_key:'t',card_settings:{tags:['x']}},{suspended:true,day:null},manifest),'Suspended · New · g/t · x');
-  assert.equal(SRS.browserRowText({anki_ordinal:0},{suspended:false,day:null},manifest),'Active · New · 0');
+  assert.equal(SRS.browserRowText({group:'g',template_key:'cloze',cloze:2},{suspended:false,day:null},manifest),'Active · New · g/cloze 2');
 });
 
 test('capped review allowance follows the current due day, not the imported one',()=>{

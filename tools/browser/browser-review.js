@@ -7,7 +7,9 @@ import { State } from "./vendor/ts-fsrs-5.2.3.js";
 export const RATING_LABELS=["Again","Hard","Good","Easy"];
 
 // Name shown above a card under review.
-export function reviewCardName(card){return card.template?.name||`${card.anki_notetype||card.group||"Card"} · Card ${(card.anki_ordinal??0)+1}`;}
+export function reviewCardName(card){
+  return card.template?.name||`${card.group||"Card"} · ${card.template_key||"?"}${card.cloze?` ${card.cloze}`:""}`;
+}
 
 // Scheduling state before any local review: the imported baseline, or one derived from Anki's queue.
 export function catalogProjection(card){

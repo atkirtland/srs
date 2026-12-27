@@ -37,7 +37,7 @@ export function install(ctx) {
       return stored;
     }
     async function resolveSource(card,metadataOnly=false) {
-      if(!card.template)throw Error("No editable template mapped to this Anki card ordinal");
+      if(!card.template)throw Error("No template in config/cards.json for this card");
       if(!card.template.enabled)throw Error("Template disabled in config/cards.json");
       if(!card.source)throw Error("Unresolved vault source");
       if(card.source.error)throw Error(card.source.error);
@@ -106,8 +106,8 @@ export function install(ctx) {
       const images=text=>resolveImageEmbeds(text,path,
         (target,source)=>api.metadataCache.getFirstLinkpathDest(target,source),
         file=>api.vault.getResourcePath(file));
-      const frontText=images(renderV2(card.template.front,special,card.anki_ordinal,false,ctx.config));
-      const backText=images(renderV2(card.template.back,{...special,FrontSide:frontText},card.anki_ordinal,true,ctx.config));
+      const frontText=images(renderV2(card.template.front,special,card.cloze??1,false,ctx.config));
+      const backText=images(renderV2(card.template.back,{...special,FrontSide:frontText},card.cloze??1,true,ctx.config));
       templateScriptParts(frontText,ctx.config.allow_javascript);templateScriptParts(backText,ctx.config.allow_javascript);
       if(!frontText.trim())throw Error("Template produced an empty question");
       if(answerIsEmpty(backText,frontText))throw Error("Template produced an empty answer");

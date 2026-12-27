@@ -8,7 +8,8 @@ export function effectiveSettings(card, manifest) {
   const id = studyProfileId(card, manifest.study, manifest);
   return {...manifest.study.profiles[id].settings, preset_id: id};
 }
-export function renderV2(template, fields, ordinal = 0, answer = false, options = {}) {
+// `cloze` is the {{cN::}} number this card asks about.
+export function renderV2(template, fields, cloze = 1, answer = false, options = {}) {
   if (options.allow_javascript !== true && /<script\b|\bon\w+\s*=|javascript:/i.test(template)) throw Error("Unsupported template operation: JavaScript (enable allow_javascript in config/cards.json)");
   const token = /{{([#/^]?)([^{}]+)}}/g;
   const stack = [{visible: true, name: null}];
@@ -19,7 +20,7 @@ export function renderV2(template, fields, ordinal = 0, answer = false, options 
     let v = String(fields[key] ?? "");
     for (const filter of parts.reverse()) {
       if (filter === "cloze") v = v.replace(/{{c(\d+)::([\s\S]*?)(?:::([\s\S]*?))?}}/g,
-        (_, n, body, hint) => +n === ordinal + 1 ? answer ? body : `[${hint || "…"}]` : body);
+        (_, n, body, hint) => +n === cloze ? answer ? body : `[${hint || "…"}]` : body);
       else if (filter === "text") v = v.replace(/<[^>]*>/g, "");
       else if (filter === "type") throw Error("Unsupported template operation: type-answer input");
       else throw Error(`Unsupported template filter: ${filter}`);
@@ -243,7 +244,7 @@ export function studyDayStart(day, timing) {
 export function groupContentErrors(cards) {
   const categories=new Map();
   for(const card of cards){
-    const category=card.group||"Other",type=card.anki_notetype||"Card",error=card.content_error;
+    const category=card.group||"Other",type=card.template_key||"Card",error=card.content_error;
     if(!error)continue;
     if(!categories.has(category))categories.set(category,new Map());
     const groups=categories.get(category),key=JSON.stringify([type,error]);
@@ -418,7 +419,7 @@ function auditText(html){return String(html||"").replace(/<[^>]*>/g," ").replace
 // Duplicate questions are found only among cards with rendered `frontText`.
 export function reviewAudit(cards,report,states,retention){
   const found=new Map(),add=(id,key)=>{const reasons=found.get(id);if(reasons)reasons.add(key);else found.set(id,new Set([key]));};
-  const source=card=>card.source_id||card.group||card.anki_notetype||"Other";
+  const source=card=>card.source_id||card.group||"Other";
   const speed=m=>m?.correct>=AUDIT.slowSamples?m.correctDuration/m.correct:null;
   // "Slow" is relative to the typical correct-answer time for the same source.
   const speeds=new Map();
