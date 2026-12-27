@@ -1981,6 +1981,9 @@ test('card browser sessions take due cards unless toggles add others',()=>{
   const withSuspended=plan({suspended:true});
   assert.deepEqual(withSuspended.ids,['d','p'],'a suspended card joins once its due day has come');
   assert.deepEqual(withSuspended.suspended,['p']);
+  const step={id:'s',queue:2,card_type:2,anki_due:day},stepValue={state:{queue:1,due:now+3600e3}};
+  assert.deepEqual(SRS.planBrowserSession([step],{include:{},unavailable:()=>null,valueOf:()=>stepValue,manifest,now}).ids,['s'],
+    'a learning step beyond the learn-ahead limit joins and waits');
 
   const label=c=>c.name,cards=[{id:'a',name:'b',again:1},{id:'b',name:'a',again:3},{id:'c',name:'c',again:3}];
   const order=sort=>[...cards].sort((x,y)=>SRS.compareBrowserCards(sort,x,y,{label,dueDay:c=>({a:2,b:null,c:1})[c.id],lapses:()=>0,stats:c=>c})).map(c=>c.id);
@@ -1991,6 +1994,20 @@ test('card browser sessions take due cards unless toggles add others',()=>{
   assert.deepEqual(SRS.sourceTagList('a, b  c'),['a','b','c']);
   assert.deepEqual(SRS.sourceTagList(undefined),[]);
   assert.deepEqual(SRS.browserCardTags(['#a','b'],{card_settings:{tags:['a','c']}}),['a','b','c']);
+});
+
+test('on-demand sessions return learning cards at their step time, answered here or not',()=>{
+  const manifest={timing,scheduling:{collection:{collapseTime:1200}}};
+  const states={
+    r1:{state:{queue:2}},r2:{state:{queue:2}},done:{state:{queue:2}},
+    dueLate:{state:{queue:1,due:now-60e3}},dueEarly:{state:{queue:1,due:now-600e3}},
+    soon:{state:{queue:1,due:now+300e3}},later:{state:{queue:1,due:now+3600e3}}};
+  // List order puts the learning cards first, as "Most Again answers" would.
+  const eligible=['dueLate','soon','later','dueEarly','r1','done','r2'].map(id=>({id,queue:2}));
+  const order=SRS.onDemandOrder(eligible,{done:new Set(['done']),valueOf:c=>states[c.id],manifest,now});
+  assert.deepEqual(order.cards.map(c=>c.id),['dueEarly','dueLate','r1','r2','soon'],
+    'due steps first, then unanswered cards in list order, then learn-ahead; answered reviews are done');
+  assert.equal(order.waiting,1);
 });
 
 test('review answers and settings changes write well-formed events',()=>{

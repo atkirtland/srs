@@ -1,5 +1,6 @@
 import { State } from "../vendor/ts-fsrs-5.2.3.js";
-import { cardSuspended, queueKind } from "../browser-v2.js";
+import { cardSuspended } from "../browser-v2.js";
+import { intradayLearning, onDemandOrder } from "../browser-card-browser.js";
 
 export function install(ctx) {
     const {homepage, notice, deckOpen, skipped, showCounts, showErrors} = ctx;
@@ -11,23 +12,17 @@ export function install(ctx) {
       ctx.panel="";ctx.managing=false;ctx.managerDirty=false;ctx.reviewing=true;ctx.guardedDraw();
     }
     function sessionKind(card){const s=ctx.states.get(card.id)?.state;return !s||s.state===State.New?"new":s.state===State.Review?"review":"intraday";}
-    // Unanswered cards in list order; answered cards return only while a learning
-    // step is in reach. Due learning cards go first, like Anki's filtered decks.
+    // See onDemandOrder: learning cards come back at their step time, others in list order.
     function onDemandQueue(){
-      const now=Date.now(),due=[],ahead=[],remaining=[],n={new:0,learning:0,review:0,errors:0};let waiting=0;
+      const {done,suspended}=ctx.onDemand,valueOf=card=>ctx.states.get(card.id),eligible=[],n={new:0,learning:0,review:0,errors:0};
       for(const id of ctx.onDemand.ids){
         const card=ctx.runtimeCards?.[ctx.runtimePositions.get(id)],value=ctx.states.get(id);
-        if(!card||card.retired||skipped.has(id)||(cardSuspended(card,value)&&!ctx.onDemand.suspended.has(id)))continue;
-        if(ctx.onDemand.done.has(id)){
-          const q=value?.state?.queue;
-          if(q!==1&&q!==4)continue;
-          if(queueKind(card,value,ctx.manifest,now)!=="intraday")waiting++;
-          else (value.state.due<=now?due:ahead).push(card);
-        }else remaining.push(card);
+        if(!card||card.retired||skipped.has(id)||(cardSuspended(card,value)&&!suspended.has(id)))continue;
+        if(done.has(id)&&!intradayLearning(card,value))continue;
+        eligible.push(card);
         const kind=sessionKind(card);n[kind==="intraday"?"learning":kind]++;if(card.content_error)n.errors++;
       }
-      const byDue=(a,b)=>ctx.states.get(a.id).state.due-ctx.states.get(b.id).state.due;
-      return {...n,waiting,cards:[...due.sort(byDue),...remaining,...ahead.sort(byDue)]};
+      return {...n,...onDemandOrder(eligible,{done,valueOf,manifest:ctx.manifest,now:Date.now()})};
     }
     function openCardSettings(card) {
       if(!leaveEditor())return;

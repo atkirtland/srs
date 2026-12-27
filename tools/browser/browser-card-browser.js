@@ -78,9 +78,16 @@ export function browserRowStatus(card,value,manifest,now){
   return {kind:fsrs===State.New?"new":fsrs!==State.Review?"learning":due?"review":"waiting",suspended,day};
 }
 
-// Cards a "Review these cards" session takes. Due cards always join; new, not-yet-due and
-// suspended cards join only when `include` turns them on. `unavailable(card)` names why a
-// card can never be answered (retired, content errors…), or returns null.
+// Whether a card is on an intraday learning step (its due is a timestamp, not a day).
+export function intradayLearning(card,value){
+  const q=value?.state?.queue??card.queue;
+  return q===1||q===4;
+}
+
+// Cards a "Review these cards" session takes. Due cards and cards on an intraday
+// learning step always join (a step beyond the learn-ahead limit waits in the session);
+// new, not-yet-due and suspended cards join only when `include` turns them on.
+// `unavailable(card)` names why a card can never be answered (retired, content errors…), or returns null.
 export function planBrowserSession(cards,{include,unavailable,valueOf,manifest,now}){
   const today=dayNumber(now,manifest.timing),ids=[],suspendedIds=[],skipped=new Map();
   const skip=reason=>skipped.set(reason,(skipped.get(reason)||0)+1);
@@ -90,10 +97,32 @@ export function planBrowserSession(cards,{include,unavailable,valueOf,manifest,n
     const value=valueOf(card),suspended=cardSuspended(card,value),day=cardDueDay(card,value,manifest.timing);
     if(suspended&&!include.suspended){skip("suspended");continue;}
     if(day===null){if(!include.new){skip("new");continue;}}
-    else if(!(suspended?day<=today:queueKind(card,value,manifest,now))&&!include.notDue){skip("not yet due");continue;}
+    else if(!(suspended?day<=today:queueKind(card,value,manifest,now)||intradayLearning(card,value))&&!include.notDue){skip("not yet due");continue;}
     ids.push(card.id);if(suspended)suspendedIds.push(card.id);
   }
   return {ids,suspended:suspendedIds,skipped};
+}
+
+// Order of an on-demand session, like Anki's filtered decks: learning cards whose step
+// is due (soonest first), then unanswered cards in list order, then learning cards
+// within the learn-ahead limit. Learning cards go by their step time whether or not
+// this session answered them, so a session started after an earlier one (say, a wider
+// query) shows them when they would have come back had it held them from the start.
+// Answered cards that left learning are done. `eligible` lists the cards still allowed
+// (not buried, suspended or retired), in session order; `waiting` counts learning cards
+// beyond the learn-ahead limit.
+export function onDemandOrder(eligible,{done,valueOf,manifest,now}){
+  const due=[],ahead=[],remaining=[],dueOf=new Map();let waiting=0;
+  for(const card of eligible){
+    const value=valueOf(card);
+    if(intradayLearning(card,value)){
+      const at=value?.state?.due??card.due_ms;dueOf.set(card.id,at);
+      if(queueKind(card,value,manifest,now)!=="intraday")waiting++;
+      else (at<=now?due:ahead).push(card);
+    }else if(!done.has(card.id))remaining.push(card);
+  }
+  const byDue=(a,b)=>dueOf.get(a.id)-dueOf.get(b.id);
+  return {waiting,cards:[...due.sort(byDue),...remaining,...ahead.sort(byDue)]};
 }
 
 // The settings a card editor save changes, given what the form shows. Tags are typed
