@@ -1848,7 +1848,7 @@ test('queries parse into deck filters with AND, OR, negation and exact terms',()
     ['prop:x=',/prop:x= needs a value/],['attention:nope',/Unknown attention:nope/],['tag:=',/tag:= needs a value/]])
     assert.throws(()=>SRS.queryToFilter(SRS.parseQuery(text)),message,text);
   for(const [text,reason] of [['cell',/searches card text/],['front:x',/searches card text/],['deck:x',/another deck's filter/],['is:due',/changes as you review/],
-    ['group:a (due:<=7 OR tag:b)',/due:<=7 changes as you review/],['lapses:>3',/changes as you review/]]){
+    ['group:a (due:>=2027-01-31 OR tag:b)',/due:>=2027-01-31 is a calendar date/],['lapses:>3',/changes as you review/]]){
     assert.match(SRS.queryDeckProblem(SRS.parseQuery(text)),reason,text);
     assert.throws(()=>SRS.queryToFilter(SRS.parseQuery(text)),reason);
   }
@@ -2275,4 +2275,67 @@ test('plain search reads note fields as text, without markup or identity columns
   const fields=SRS.browserSearchFields(card,['hsk'],'所向披靡');
   assert.ok(fields.text.includes('所向披靡'),'free words find an unrendered card by its note fields');
   assert.equal(fields.front,undefined,'front: still needs rendered text');
+});
+
+test('decks filter by due day as of the start of the study day',()=>{
+  const filter=text=>SRS.queryToFilter(SRS.parseQuery(text));
+  assert.deepEqual(filter('due:0'),{due:{op:'=',days:0}});
+  assert.deepEqual(filter('tag:x due:>=-3 due:<=0'),{all:[{tag_prefixes:['x'],due:{op:'>=',days:-3}},{due:{op:'<=',days:0}}]},'a range is two due constraints');
+  assert.deepEqual(filter('due:0 OR due:-3'),{any:[{due:{op:'=',days:0}},{due:{op:'=',days:-3}}]});
+  for(const text of ['due:0','tag:x due:>=-3 due:<=0','due:0 OR due:-3','-due:>2'])assert.equal(SRS.filterToQuery(filter(text)),text);
+  assert.equal(SRS.queryDeckProblem(SRS.parseQuery('group:a due:<=-1')),null);
+  // Only deck filters may read review state.
+  const study=decks=>({...studied(manifest(),decks).study});
+  SRS.validateStudy(study({d:{name:'D',parent_id:null,filter:{all:[{due:{op:'>=',days:-3}},{due:{op:'<=',days:0}}]}}}));
+  assert.throws(()=>SRS.validateStudyFilter({due:{op:'=',days:0}}),/Only study decks/);
+  assert.throws(()=>SRS.validateStudy({...study(),profile_rules:[{profile:'default',filter:{due:{op:'=',days:0}}}]}),/Only study decks/);
+  for(const due of [{op:'=='},{op:'=',days:1.5},{op:'~',days:0},{op:'=',days:0,extra:1},[0]])
+    assert.throws(()=>SRS.validateStudyFilter({due},{deck:true}),/Invalid due filter/,JSON.stringify(due));
+  // Cards match on the due day the environment reports, not on their current state.
+  const morning={a:day,b:day-3,c:day+1,d:null},env={today:day,dueDay:card=>morning[card.id]};
+  const cards=Object.keys(morning).map(id=>({id,group:'g'}));
+  const matching=(f,due=env)=>cards.filter(card=>SRS.matchesStudyFilter(card,f,{},due)).map(card=>card.id);
+  assert.deepEqual(matching(filter('due:0')),['a']);
+  assert.deepEqual(matching(filter('due:>=-3 due:<=0')),['a','b']);
+  assert.deepEqual(matching(filter('due:0 OR due:-3')),['a','b']);
+  assert.deepEqual(matching(filter('-due:<=0')),['c','d'],'new cards have no due day');
+  assert.deepEqual(matching(filter('due:<=0'),null),[],'without due days nothing matches');
+  const config=study({today:{name:'Today',parent_id:null,filter:{due:{op:'=',days:0}}},late:{name:'Today::Late',parent_id:'today',filter:{due:{op:'<',days:0}}}});
+  const members=SRS.studyMemberships(cards,config,{},env);
+  assert.deepEqual([...members.get('today')].sort(),['a','b'],'a parent gathers its children');
+  assert.deepEqual([...members.get('late')],['b']);
+  for(const card of cards)assert.equal(SRS.studyDeckMatches(card,'today',config,{},env),members.get('today').has(card.id));
+  assert.equal(SRS.studyUsesDue(config),true);
+  assert.equal(SRS.studyUsesDue(study()),false);
+  assert.equal(SRS.studyFilterNeedsMetadata({id:'a'},{any:[{due:{op:'=',days:0}},{groups:['g']}]},{}),true,'a due branch leaves the result open');
+  // The card browser's due: reads the same morning due day.
+  const predicate=SRS.queryPredicate(SRS.parseQuery('due:-3'),{timing,today:day,value:()=>undefined,morningDueDay:env.dueDay});
+  assert.deepEqual(cards.filter(predicate).map(card=>card.id),['b']);
+});
+test('the morning state is the parent of the first answer today',async()=>{
+  const index=await SRS.ReviewIndex.open(`morning-${crypto.randomUUID()}`,'import',timing,indexedDB);
+  const ids=['card-0','card-1','card-2','card-3'],known=new Set(ids),yesterday=now-86400000;
+  const make=(card,stamp,parent,extra={})=>({...answer(crypto.randomUUID(),stamp),card_id:card,parent,was_new:false,was_review:true,state:{...state(2),due:stamp+86400000*3,anki_due:SRS.dayNumber(stamp,timing)+3,last_review:stamp},...extra});
+  const y0=make('card-0',yesterday,'import:import:card-0'),t0=make('card-0',now,y0.id),t1=make('card-0',now+1000,t0.id);
+  const t2=make('card-1',now,'import:import:card-1');
+  const lost=crypto.randomUUID(),t3=make('card-2',now,lost),t4=make('card-2',now+1000,t3.id);
+  const y3=make('card-3',yesterday,'import:import:card-3');
+  await index.ingest([y0,t0,t1,t2,t3,t4,y3],known);
+  const morning=await index.morningLatest(now);
+  assert.equal(morning.get('card-0').id,y0.id,'yesterday\'s answer, before today\'s first');
+  assert.equal(morning.get('card-1'),null,'answered today from the imported baseline');
+  assert.equal(morning.get('card-2').unknown.id,t3.id,'the parent is not indexed');
+  assert.equal(morning.get('card-3').id,y3.id,'not answered today');
+  const latest=await index.latest(),activity=await index.activityToday(now);
+  const reused=await index.morningLatest(now,{latest,activity});
+  assert.deepEqual([...reused.keys()].sort(),ids);
+  assert.equal(latest.get('card-0').id,t1.id,'the loaded map is not modified');
+  // Due days: from the morning state, the catalog for the baseline, and the answer's flags.
+  const card=id=>({id,queue:2,anki_due:day-1,due_ms:now});
+  assert.equal(SRS.morningDueDay(card('card-0'),morning,day,timing),SRS.dayNumber(yesterday,timing)+3);
+  assert.equal(SRS.morningDueDay(card('card-1'),morning,day,timing),day-1);
+  assert.equal(SRS.morningDueDay(card('card-2'),morning,day,timing),day,'due by this morning; counted as today');
+  assert.equal(SRS.morningDueDay(card('card-2'),new Map([['card-2',{unknown:{...t3,early:true}}]]),day,timing),null);
+  assert.equal(SRS.morningDueDay(card('card-9'),morning,day,timing),day-1,'no events: the catalog');
+  index.close();
 });

@@ -116,22 +116,36 @@ export function hydrateCatalog(cards,notes,study) {
     return {...card,group:note.rule_id,note_uid:note.uid,source};
   });
 }
-export function validateStudyFilter(query) {
+// `due` reads review state, so only deck filters may use it ({deck:true}).
+export const STUDY_DUE_OPS=["=","<","<=",">",">="];
+export function validateStudyFilter(query,{deck=false}={}) {
   if(!query || typeof query!=="object" || Array.isArray(query))throw Error("Filter must be an object");
-  const allowed=["all","any","not","paths","groups","templates","tags","tag_prefixes","properties","card_ids"];
-  for(const key of Object.keys(query))if(!allowed.includes(key))throw Error(`Unknown filter field: ${key}`);
-  for(const key of ["all","any"])if(key in query){if(!Array.isArray(query[key])||!query[key].length)throw Error(`Invalid ${key} filter`);query[key].forEach(validateStudyFilter);}
-  if("not" in query)validateStudyFilter(query.not);
+  const allowed=["all","any","not","paths","groups","templates","tags","tag_prefixes","properties","card_ids",...(deck?["due"]:[])];
+  for(const key of Object.keys(query))if(!allowed.includes(key))throw Error(key==="due"?"Only study decks can filter by due day":`Unknown filter field: ${key}`);
+  for(const key of ["all","any"])if(key in query){if(!Array.isArray(query[key])||!query[key].length)throw Error(`Invalid ${key} filter`);query[key].forEach(q=>validateStudyFilter(q,{deck}));}
+  if("not" in query)validateStudyFilter(query.not,{deck});
+  if("due" in query){
+    const due=query.due;
+    if(!due||typeof due!=="object"||Array.isArray(due)||Object.keys(due).sort().join()!=="days,op"||!STUDY_DUE_OPS.includes(due.op)||!Number.isSafeInteger(due.days))
+      throw Error('Invalid due filter; use {"op": "<=", "days": 0}');
+  }
   for(const key of ["paths","groups","templates","tags","tag_prefixes","card_ids"])if(key in query && (!Array.isArray(query[key])||query[key].some(x=>typeof x!=="string"||!x)))throw Error(`Invalid ${key} filter`);
   if("properties" in query){
     if(!query.properties || typeof query.properties!=="object" || Array.isArray(query.properties))throw Error("Invalid properties filter");
     for(const value of Object.values(query.properties))if(value && typeof value==="object" && !Array.isArray(value) && (Object.keys(value).join()!=="exists"||typeof value.exists!=="boolean"))throw Error("Unknown property filter operator");
   }
 }
-export function matchesStudyFilter(card,query,manifest) {
-  if(query.all && !query.all.every(q=>matchesStudyFilter(card,q,manifest)))return false;
-  if(query.any && !query.any.some(q=>matchesStudyFilter(card,q,manifest)))return false;
-  if(query.not && matchesStudyFilter(card,query.not,manifest))return false;
+// `due` (optional) is {today, dueDay(card)}: the study day number and each card's due day
+// as of the start of that day (null for new cards; see morningDueDay). Without it a due
+// constraint matches nothing.
+export function matchesStudyFilter(card,query,manifest,due) {
+  if(query.all && !query.all.every(q=>matchesStudyFilter(card,q,manifest,due)))return false;
+  if(query.any && !query.any.some(q=>matchesStudyFilter(card,q,manifest,due)))return false;
+  if(query.not && matchesStudyFilter(card,query.not,manifest,due))return false;
+  if(query.due){
+    const day=due?.dueDay(card),target=due?.today+query.due.days,op=query.due.op;
+    if(day==null||!(op==="<"?day<target:op==="<="?day<=target:op===">"?day>target:op===">="?day>=target:day===target))return false;
+  }
   const path=card.source?.path||"";
   if(query.paths && !query.paths.some(p=>path===p||path.startsWith(p.replace(/\/$/,"")+"/")))return false;
   for(const [key,value] of [["groups",card.group],["templates",card.template_key],["card_ids",card.id]])if(query[key] && !query[key].includes(value))return false;
@@ -154,9 +168,11 @@ export function matchesStudyFilter(card,query,manifest) {
 // Evaluate catalog-only constraints first, including within nested boolean filters.
 export function studyFilterNeedsMetadata(card,query,manifest) {
   function evaluate(q) {
-    const {all,any,not,tags,tag_prefixes,properties,...catalog}=q;
+    const {all,any,not,tags,tag_prefixes,properties,due,...catalog}=q;
     if(!matchesStudyFilter(card,catalog,manifest))return false;
     const terms=[];
+    // Review state is unknown here; treat it like metadata that could go either way.
+    if(due)terms.push(null);
     if(all)terms.push(combine(all.map(evaluate),false));
     if(any)terms.push(combine(any.map(evaluate),true));
     if(not){const value=evaluate(not);terms.push(value===null?null:!value);}
@@ -179,7 +195,7 @@ export function validateStudy(config) {
   for(const rule of config.profile_rules||[]){if(!config.profiles[rule.profile])throw Error("Unknown assignment profile");validateStudyFilter(rule.filter);}
   for(const [id,deck] of Object.entries(config.decks||{})){
     if(typeof deck.name!=="string"||!deck.name.trim())throw Error("Decks need a nonempty name");
-    validateStudyFilter(deck.filter);
+    validateStudyFilter(deck.filter,{deck:true});
     for(const key of ["review_limit","new_limit"])if(deck[key]!=null&&(!Number.isSafeInteger(deck[key])||deck[key]<0))throw Error(`Invalid ${key.replace("_"," ")}: ${id}`);
     const seen=new Set([id]);let parent=deck.parent_id;
     while(parent!=null){if(!config.decks[parent]||seen.has(parent))throw Error("Missing parent or cycle in study decks");seen.add(parent);parent=config.decks[parent].parent_id;}
@@ -195,11 +211,16 @@ export function studyProfileId(card,config,manifest) {
   if(!config.profiles[id])throw Error(`Unknown scheduling profile: ${id}`);
   return id;
 }
-export function studyDeckMatches(card,id,config,manifest) {
+export function studyDeckMatches(card,id,config,manifest,due) {
   if(card.retired)return false;
   const deck=config.decks[id];if(!deck)throw Error(`Unknown study deck: ${id}`);
-  if(matchesStudyFilter(card,deck.filter,manifest))return true;
-  return Object.entries(config.decks).some(([child,d])=>d.parent_id===id && studyDeckMatches(card,child,config,manifest));
+  if(matchesStudyFilter(card,deck.filter,manifest,due))return true;
+  return Object.entries(config.decks).some(([child,d])=>d.parent_id===id && studyDeckMatches(card,child,config,manifest,due));
+}
+// Whether any deck filter reads due days (and so needs a due environment).
+export function studyUsesDue(config){
+  const uses=q=>Boolean(q&&(q.due||q.all?.some(uses)||q.any?.some(uses)||uses(q.not)));
+  return Object.values(config?.decks||{}).some(deck=>uses(deck.filter));
 }
 // The imported catalog metadata plus the editable study configuration.
 export function studyRuntimeManifest(original,config) {
@@ -270,7 +291,7 @@ export function chargeStudyLimit(budgets,decks,kind,ignoreReviewLimit){
   for(const id of decks||[]){const b=budgets.get(id);if(b)for(const f of fields)b[f]--;}
 }
 // Resolve direct filters once, then union children without counting a card twice.
-export function studyMemberships(cards,config,manifest){
+export function studyMemberships(cards,config,manifest,due){
   const result=new Map(),children=new Map();
   for(const [id,deck] of Object.entries(config.decks)){
     result.set(id,new Set());
@@ -281,7 +302,7 @@ export function studyMemberships(cards,config,manifest){
   for(const card of cards)if(!card.retired){active.push(card);if(!groups.has(card.group))groups.set(card.group,[]);groups.get(card.group).push(card);}
   for(const [id,deck] of Object.entries(config.decks)){
     const candidates=deck.filter.groups?[...new Set(deck.filter.groups)].flatMap(group=>groups.get(group)||[]):active;
-    for(const card of candidates)if(matchesStudyFilter(card,deck.filter,manifest))result.get(id).add(card.id);
+    for(const card of candidates)if(matchesStudyFilter(card,deck.filter,manifest,due))result.get(id).add(card.id);
   }
   const merge=id=>{const target=result.get(id);for(const child of children.get(id)||[])for(const cid of merge(child))target.add(cid);return target;};
   for(const id of children.get(null)||[])merge(id);

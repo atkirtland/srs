@@ -276,11 +276,42 @@
             "minLength": 1
           }
         },
+        "tag_prefixes": {
+          "type": "array",
+          "description": "Each listed tag, or one of its child tags (`::` and `/` nest alike), must be present.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "card_ids": {
           "type": "array",
           "items": {
             "type": "string",
             "minLength": 1
+          }
+        },
+        "due": {
+          "type": "object",
+          "description": "Study deck filters only: the card's due day as of the start of the study day compared with today plus `days` (negative is past). New cards never match.",
+          "required": [
+            "op",
+            "days"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "enum": [
+                "=",
+                "<",
+                "<=",
+                ">",
+                ">="
+              ]
+            },
+            "days": {
+              "type": "integer"
+            }
           }
         }
       }

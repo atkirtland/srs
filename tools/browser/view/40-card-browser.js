@@ -201,7 +201,7 @@ export function install(ctx) {
         try{
           const parsed=parseQuery(ctx.managerQuery);
           predicate=queryPredicate(parsed,{manifest:ctx.manifest,timing:ctx.manifest.timing,today,report,audit,studyCard,fields:card=>fieldsById.get(card.id),
-            value:card=>ctx.states.get(card.id),inDeck:deckMatches,resolveDeck:value=>resolveQueryDeck(ctx.configuration.decks,value)});
+            value:card=>ctx.states.get(card.id),morningDueDay:ctx.dueEnv?.dueDay,inDeck:deckMatches,resolveDeck:value=>resolveQueryDeck(ctx.configuration.decks,value)});
           tree=parsed;
         }catch(e){queryError=e.message;showQueryStatus(false);return;}
         const problem=tree&&queryDeckProblem(tree);

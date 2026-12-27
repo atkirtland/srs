@@ -7,7 +7,7 @@
 import { State } from "./vendor/ts-fsrs-5.2.3.js";
 import { canonical } from "./browser-core.js";
 import { cardSuspended, dayNumber, queueKind } from "./browser-v2.js";
-import { RATING_LABELS } from "./browser-review.js";
+import { RATING_LABELS, catalogProjection } from "./browser-review.js";
 
 export function browserCardTags(sourceTags,card){return [...new Set([...sourceTags,...(card.card_settings?.tags||[])].map(tag=>String(tag).replace(/^#/,"")))];}
 
@@ -48,6 +48,16 @@ export function cardDueDay(card,value,timing){
   if(day!==undefined&&q!==1&&q!==4)return day;
   const time=state?.due??card.due_ms;
   return Number.isFinite(time)?dayNumber(time,timing):null;
+}
+
+// A card's due day as of the start of study day `today`, from ReviewIndex.morningLatest.
+// When the state before today's first answer isn't indexed, the answer's flags tell
+// whether the card was new (no due day), not yet due (treated as no due day), or due by
+// this morning (counted as due today; how overdue it was is unknown).
+export function morningDueDay(card,morning,today,timing){
+  const entry=morning.get(card.id);
+  if(entry?.unknown)return entry.unknown.was_new||entry.unknown.early?null:today;
+  return cardDueDay(card,{state:entry?entry.state:catalogProjection(card)},timing);
 }
 
 // Sort order. Statistic sorts put the largest first; ties fall back to card ID.

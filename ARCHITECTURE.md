@@ -106,7 +106,14 @@ Allocation goes kind by kind (learning, reviews, new) in current due-day order,
 so the earliest-due cards fill each allowance.
 
 Filters support `paths` (exact paths or directory prefixes), `groups`,
-`templates`, source/card `tags`, `properties`, and `card_ids`.
+`templates`, source/card `tags`, `properties`, and `card_ids`. Deck filters (not
+profile rules or source rules) may also use `due`, `{"op": "<=", "days": 0}`, which
+compares the card's due day **as of the start of the study day** with today plus
+`days`. When the review snapshot is taken, `ReviewIndex.morningLatest` copies each
+card's latest event, replacing it for cards answered today with the parent of the
+first answer (`morningDueDay` turns that into a due day). Memberships read it, so
+answers never move cards between decks during the day; the next study day takes a new
+snapshot. The Python deck audit skips decks whose membership depends on `due`.
 Values in a list are alternatives, except `tags` and `tag_prefixes`, which require all listed tags.
 `tags` matches exactly; `tag_prefixes` matches a tag and its descendants (e.g. `oa/math` includes `oa/math/categories`). Prefix matching treats Anki `::` and Obsidian `/` as equivalent separators.
 Different fields are combined with AND. Compose filters with `all`, `any`, and
@@ -129,7 +136,7 @@ splits until that distinction is defined. New cards always appear in **All cards
 **New deck** and a deck’s **Edit** button edit the filter as a query (see
 [QUERY.md](QUERY.md)): `tools/browser/browser-query.js` parses queries into these
 filters and prints filters back as queries, and the card browser uses the same
-language, adding terms for card text and review state that decks can't use. Source
+language, adding terms for card text and other review state that decks can't use. Source
 rules are edited in `config/sources.json`. **Sources** summarizes the configured paths, templates and initial profiles.
 See [schemas/config.schema.json](schemas/config.schema.json).
 

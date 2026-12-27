@@ -172,7 +172,7 @@ export function install(ctx) {
         const {filter,error}=compiled();
         if(error){queryInfo.textContent=error;queryInfo.className="srs-error";return;}
         queryInfo.className="srs-muted";
-        const n=available.filter(card=>!card.retired&&matchesStudyFilter(browserStudyCard(card),filter,ctx.manifest)).length;
+        const n=available.filter(card=>!card.retired&&matchesStudyFilter(browserStudyCard(card),filter,ctx.manifest,ctx.dueEnv)).length;
         queryInfo.textContent=`Selects ${n.toLocaleString()} card${n===1?"":"s"} of its own${n===available.filter(card=>!card.retired).length&&n?" (every card)":""}.`;
       }
       preview();

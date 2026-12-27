@@ -89,6 +89,25 @@ import { reviewObservation } from "./browser-v2.js";
       const day=studyDay(now,this.timing);
       return transaction(this.database,["activity"],"readonly",tx=>request(tx.objectStore("activity").index("day").getAll(day)));
     }
+    /** Each card's latest event as of the start of today's study day: its latest event,
+     * or, for a card answered today, the parent of its first answer today. The value is
+     * null when that parent is the imported baseline, and {unknown: answer} when the parent
+     * isn't indexed (an imported anki_state). Cards without events are absent. Pass
+     * `latest` and today's `activity` when already loaded; they are not modified. */
+    async morningLatest(now, {latest, activity} = {}) {
+      [latest, activity] = await Promise.all([latest ? new Map(latest) : this.latest(), activity || this.activityToday(now)]);
+      const first = new Map();
+      for (const event of activity) {
+        if (!event.card_id || !event.state) continue;
+        const seen = first.get(event.card_id);
+        if (!seen || compare(event, seen) < 0) first.set(event.card_id, event);
+      }
+      const answers = [...first.values()], baseline = (event) => !event.parent || event.parent.startsWith("import:");
+      const parents = await transaction(this.database, ["activity"], "readonly", (tx) => Promise.all(
+        answers.map((event) => baseline(event) ? null : request(tx.objectStore("activity").get(event.parent)))));
+      answers.forEach((event, i) => latest.set(event.card_id, baseline(event) ? null : parents[i] || {unknown: event}));
+      return latest;
+    }
     async ingest(events, knownCards, {readSchedulerConfig, configs = new Map()} = {}) {
       const records = await Promise.all(events.map(async (event) => {
         validateEvent(event, this.importId);

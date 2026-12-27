@@ -165,9 +165,10 @@ function queryWalk(tree,fn){
 export function queryDeckProblem(tree){
   let problem=null;
   queryWalk(tree,term=>{
-    if(problem||term.op==="everything"||QUERY_DECK_FIELDS.has(term.field))return;
+    if(problem||term.op==="everything"||QUERY_DECK_FIELDS.has(term.field)||term.field==="due"&&!term.date)return;
     const text=queryTermText(term);
-    problem=term.field==="text"||term.field==="front"||term.field==="back"?`${text} searches card text, which decks can't use`:
+    problem=term.field==="due"?`${text} is a calendar date, so a deck would empty for good once it passes; use days from today, like due:0 or due:>=-3`:
+      term.field==="text"||term.field==="front"||term.field==="back"?`${text} searches card text, which decks can't use`:
       term.field==="deck"?`${text} depends on another deck's filter (a child deck's filter is not limited to its parent); use that deck's terms instead`:
       `${text} changes as you review, so decks can't use it`;
   });
@@ -240,6 +241,7 @@ export function queryToFilter(tree){
       case "id":return {card_ids:[node.value]};
       case "tag":return node.exact?{tags:[node.value]}:{tag_prefixes:[node.value]};
       case "prop":return {properties:{[node.name]:node.exists?{exists:true}:node.value}};
+      case "due":return {due:{op:node.op,days:node.value}};
     }
   };
   return compile(tree);
@@ -273,6 +275,7 @@ export function filterToQuery(filter){
       const key=queryBare(name)&&!name.includes("=")?name:queryQuote(name);
       items.push({text:value&&typeof value==="object"&&!Array.isArray(value)?`${value.exists?"":"-"}prop:${key}`:`prop:${key}=${queryPropertyValue(name,value)}`});
     }
+    if(node.due)items.push({text:`due:${node.due.op==="="?"":node.due.op}${node.due.days}`});
     for(const child of node.all||[])items.push(...conjuncts(child));
     if(node.any){
       const parts=node.any.map(child=>{const inner=conjuncts(child);return inner.length===1?inner[0]:{text:`(${join(inner.map(wrapOr)," ")})`};});
@@ -296,7 +299,8 @@ export function filterToQuery(filter){
 // a deck would (matchesStudyFilter), so Save as deck keeps the same cards.
 // env: manifest, studyCard(card) (card with source_tags and properties), fields(card)
 // ({text,front,back}), value(card) (review state entry), resolveDeck(name)→id,
-// inDeck(card,id), today, timing, report, audit.
+// inDeck(card,id), today, timing, report, audit, morningDueDay(card) (optional; due day as
+// of the start of today, defaulting to the current one).
 export function queryPredicate(tree,env){
   if(!tree)return ()=>true;
   const lower=value=>String(value||"").toLocaleLowerCase();
@@ -311,6 +315,9 @@ export function queryPredicate(tree,env){
     }
     const stats=card=>env.report?.cards.get(card.id);
     const dueDay=card=>cardDueDay(card,env.value(card),env.timing);
+    // due: reads the due day as of the start of today, as decks do (env.morningDueDay);
+    // is:due and is:overdue read the current one.
+    const morningDay=env.morningDueDay||dueDay;
     switch(node.field){
       case "text":case "front":case "back":{const value=lower(node.value);const key=node.field;return card=>lower(env.fields(card)[key]).includes(value);}
       case "deck":{const id=env.resolveDeck(node.value);return card=>env.inDeck(card,id);}
@@ -325,7 +332,7 @@ export function queryPredicate(tree,env){
       }
       case "due":{
         const target=node.date?studyDayOfDate(node.date,env.timing):env.today+node.value;
-        return card=>{const day=dueDay(card);return day!==null&&compare(day,node.op,target);};
+        return card=>{const day=morningDay(card);return day!=null&&compare(day,node.op,target);};
       }
       case "again":case "attempts":return card=>{const m=stats(card);return Boolean(m)&&compare(m[node.field]||0,node.op,node.value);};
       case "time":return card=>{const m=stats(card);return Boolean(m)&&compare((m.duration||0)/60000,node.op,node.value);};
@@ -368,7 +375,7 @@ export function querySuggestions(text,cursor,vocab,limit=12){
   if(colon<0){
     if(!body)return {start,end,items:[]};
     const fields=[...[...QUERY_DECK_FIELDS].sort(),...[...QUERY_BROWSER_FIELDS].sort()].filter(field=>field.startsWith(body.toLowerCase())&&field!==body.toLowerCase());
-    return {start,end,items:fields.slice(0,limit).map(field=>({label:`${field}:`,insert:`${sign}${field}:`,detail:QUERY_DECK_FIELDS.has(field)?"deck-legal":"browser only"}))};
+    return {start,end,items:fields.slice(0,limit).map(field=>({label:`${field}:`,insert:`${sign}${field}:`,detail:QUERY_DECK_FIELDS.has(field)||field==="due"?"deck-legal":"browser only"}))};
   }
   const typed=body.slice(0,colon).toLowerCase(),field=QUERY_ALIASES[typed]||typed;
   let partial=body.slice(colon+1);const exact=field==="tag"&&partial.startsWith("=")?"=":"";
@@ -401,12 +408,13 @@ export const QUERY_HELP=[
   ["prop:year=2020","Source property equals a value; quote to compare text (prop:year=\"2020\")",true],
   ["prop:url","Source property is present (-prop:url: absent)",true],
   ["id:<card id>","This card",true],
+  ["due:0, due:>=-3, due:<=0","Due day as of this morning, relative to today (= < <= > >=)",true],
   ["word, \"two words\"","Card text, path, tags or IDs contain this, ignoring case",false],
   ["front:word, back:word","Question or answer text contains this",false],
   ["deck:<name>","Cards in this study deck, including its children",false],
   ["is:due, is:overdue, is:new","Due today or earlier; due before today; never studied",false],
   ["is:suspended, is:error","Suspended; content error",false],
-  ["due:<=7, due:1, due:>=2027-01-31","Due day relative to today, or a date (= < <= > >=)",false],
+  ["due:>=2027-01-31","Due on a date, as of this morning (= < <= > >=)",false],
   ["lapses:>=4","Lifetime lapses",false],
   ["again:>=3, attempts:>5, time:>2","Again answers, attempts, minutes spent: cards reviewed in the analytics period",false],
   ["is:reviewed, is:attention, attention:leech","Reviewed in the period; flagged by review analytics",false],

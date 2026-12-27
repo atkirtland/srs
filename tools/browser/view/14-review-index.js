@@ -20,7 +20,7 @@ export function install(ctx) {
       if(!events.length)return true;
       if(events.some(event=>Object.hasOwn(event.changes,"profile")))return false;
       const profileOf=card=>{try{return studyProfileId(card,ctx.configuration,ctx.manifest);}catch(e){return `error:${e.message}`;}};
-      const decksOf=card=>[...studyMemberships([card],ctx.configuration,ctx.manifest)].filter(([,ids])=>ids.has(card.id)).map(([id])=>id).join("\n");
+      const decksOf=card=>[...studyMemberships([card],ctx.configuration,ctx.manifest,ctx.dueEnv)].filter(([,ids])=>ids.has(card.id)).map(([id])=>id).join("\n");
       const updates=[];
       for(const id of new Set(events.map(event=>event.card_id))){
         const settings=await ctx.index.cardSettingsFor(id),position=ctx.runtimePositions.get(id),card=ctx.runtimeCards?.[position];

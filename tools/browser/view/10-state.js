@@ -30,7 +30,7 @@ export function install(ctx) {
     const counters={fileReads:0,sourceReads:0,renders:0,indexSyncs:0,schedulingBuilds:0,cardPreparations:0,sessionRestores:0,settingsUpdates:0};Object.assign(ctx,{counters});
     ctx.hydrationKey=undefined, ctx.statesSnapshot=undefined, ctx.statesRevision=undefined;
     ctx.profileCache=new Map();
-    ctx.runtimeCache=undefined, ctx.snapshotCache=undefined, ctx.runtimeDirty=true, ctx.indexDirty=true, ctx.catalogDirty=true;
+    ctx.runtimeCache=undefined, ctx.snapshotCache=undefined, ctx.dueSnapshot=null, ctx.dueEnv=null, ctx.runtimeDirty=true, ctx.indexDirty=true, ctx.catalogDirty=true;
     ctx.operation=0, ctx.checking=false, ctx.membershipCache=new Map();
     ctx.schedulingIndex=undefined, ctx.runtimeCards=undefined, ctx.runtimeSources=undefined, ctx.runtimeSnapshot=undefined;
     ctx.runtimePositions=new Map(), ctx.knownErrors=new Map();
@@ -44,7 +44,7 @@ export function install(ctx) {
     const cancelCheck=toolBody.createEl("button",{text:"Cancel content check"});
     cancelCheck.onclick=()=>{scanProgress.active=false;scanProgress.save();ctx.operation++;ctx.checking=false;notice.textContent="Content check cancelled; completed results retained.";};
     function resetQueues(){ctx.membershipCache.clear();ctx.profileCache.clear();ctx.schedulingIndex=null;ctx.runtimeCards=null;}
-    function deckMatches(card,id){return ctx.membershipCache.get(id)?.has(card.id)??studyDeckMatches(card,id,ctx.configuration,ctx.manifest);}
+    function deckMatches(card,id){return ctx.membershipCache.get(id)?.has(card.id)??studyDeckMatches(card,id,ctx.configuration,ctx.manifest,ctx.dueEnv);}
     function inScope(card,deck=ctx.selectedDeck){return !card.retired && (!activeGroup||card.group===activeGroup) && (!deck || deckMatches(card,deck));}
     ctx.resolvedCards=undefined, ctx.resolvedConfig=undefined, ctx.sourceGeneration = 0, ctx.resolvedGeneration = -1;
     const candidateSources = new Map();Object.assign(ctx,{candidateSources});

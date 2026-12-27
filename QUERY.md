@@ -20,8 +20,9 @@ group:markdown-blocks (tag:oa/math OR tag:oa/cs) -tag:proof
 
 ## Deck-legal terms
 
-These terms read only a card's catalog metadata and its source note's tags and
-properties. They are the only terms a study deck can use, and the card browser
+These terms read a card's catalog metadata and its source note's tags and
+properties, plus `due:`, which reads the card's due day as of the start of today (see
+below). They are the only terms a study deck can use, and the card browser
 evaluates them exactly as a deck would. So **Save as deck** keeps the cards you see.
 
 | Term | Selects | Stored in `decks.json` as |
@@ -34,7 +35,23 @@ evaluates them exactly as a deck would. So **Save as deck** keeps the cards you 
 | `prop:year=2020` | The source property equals this value. Unquoted numbers, `true`, `false` and `null` are those JSON values; quote to compare text (`prop:year="2020"`) | `properties` |
 | `prop:url` | The source property is present; `-prop:url` means absent | `properties` with `{"exists": true}` |
 | `id:<card id>` | This card | `card_ids` |
+| `due:0`, `due:>=-3`, `due:<=-1` | Due day as of the start of today, relative to today (`=`, `<`, `<=`, `>`, `>=`; negative is past). New cards never match | `due`, as `{"op": ">=", "days": -3}` |
 | `*` | Every card | `{}` |
+
+### Due-day decks
+
+`due:` reads each card's due day **as it was at the start of the study day**, not its
+current one. Answering a card never moves it into or out of a deck: a card you press
+Again on stays in a `due:-3` deck and comes back there when its learning step is due,
+and a card you answer Good stays in the deck but isn't due again today. At the next
+day rollover the deck picks its cards afresh. Editing the deck's filter during the day
+recomputes it from the same start-of-day due days, so you can widen
+`due:>=-2 due:<=0` to `due:>=-5 due:<=0` and keep today's learning cards.
+
+Combine two terms for a range: `due:>=-3 due:<=0` is today and the three days before.
+Calendar dates (`due:2027-01-31`) are browser-only, since a deck on a date would empty
+for good once it passed. In the card browser, `due:` also uses the start-of-day due day,
+so **Save as deck** keeps the cards you see; `is:due` and `is:overdue` use the current one.
 
 Tags come from the source note and from the card's own settings. Properties are the
 source note's frontmatter (or CSV row, or block metadata).
@@ -46,9 +63,10 @@ These terms read card text or review state. Decks can't use them:
 - **Card text.** The catalog stores where text lives, not the text. Matching a deck on
   it would mean rendering every note whenever membership is computed, and editing a
   note's wording would silently move cards between decks.
-- **Review state.** A deck's membership would change as you study it: a "due today"
-  deck empties as you review, and an Again answer could move a card between decks
-  mid-session and change which daily limits it counts against.
+- **Review state.** A deck's membership would change as you study it: an Again
+  answer could move a card between decks mid-session and change which daily limits it
+  counts against. `due:` with days from today is the exception, because decks read the
+  due day as of the start of the study day, which today's answers can't change.
 - **`deck:`.** It depends on another deck's filter, and a child deck's filter is not
   limited to its parent, so it can't be saved as one.
 
@@ -62,8 +80,7 @@ These terms read card text or review state. Decks can't use them:
 | `is:new` | Never studied | Review state |
 | `is:suspended` | Suspended | Review state |
 | `is:error` | Has a content error | Changes with content checks |
-| `due:1`, `due:<=7`, `due:>0` | Due day relative to today (`=`, `<`, `<=`, `>`, `>=`); new cards never match | Review state |
-| `due:>=2027-01-31` | Due on or after a date (same operators) | Review state |
+| `due:>=2027-01-31` | Due on or after a date as of the start of today (same operators as `due:0`) | A deck on a date empties for good once it passes |
 | `lapses:>=4` | Lifetime lapses | Review state |
 | `again:>=3` | Again answers in the analytics period | Review history |
 | `attempts:>5` | Attempts in the analytics period | Review history |

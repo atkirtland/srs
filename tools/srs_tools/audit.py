@@ -8,8 +8,14 @@ def parent_gaps(cards, config, manifest):
     for key, deck in decks.items():
         if deck.get('parent_id') is not None:
             children[deck['parent_id']].append(key)
+    # Due-day filters change daily and need review state, so decks using them (or with a
+    # descendant using them) are left out of the check.
+    def dynamic(key):
+        return study.uses_due(decks[key]['filter']) or any(dynamic(child) for child in children[key])
+    skipped = sorted(key for key in decks if dynamic(key))
     direct = {key: {c['id'] for c in cards if not c.get('retired') and
-                    study.matches(c, deck['filter'], manifest)} for key, deck in decks.items()}
+                    study.matches(c, deck['filter'], manifest)} for key, deck in decks.items()
+              if key not in skipped}
     covered = {}
 
     def membership(key):
@@ -19,15 +25,15 @@ def parent_gaps(cards, config, manifest):
 
     issues = []
     for key, child_ids in children.items():
-        if not child_ids:
+        if not child_ids or key in skipped:
             continue
         gaps = direct[key] - set().union(*(membership(child) for child in child_ids))
         if gaps:
             issues.append({'deck_id': key, 'name': decks[key]['name'],
                            'count': len(gaps), 'card_ids': sorted(gaps)})
-    return {'parents_checked': sum(bool(value) for value in children.values()),
+    return {'parents_checked': sum(bool(value) and key not in skipped for key, value in children.items()),
             'parent_only_cards': len(set().union(*(set(x['card_ids']) for x in issues))),
-            'issues': issues}
+            'issues': issues, 'skipped_due_decks': skipped}
 
 
 def audit_decks(vault, data, configuration):

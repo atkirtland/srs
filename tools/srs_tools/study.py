@@ -29,20 +29,41 @@ def load_cards(data, configuration=None):
     return manifest, cards
 
 
-def validate_filter(value):
+DUE_OPS = ('=', '<', '<=', '>', '>=')
+
+
+def validate_filter(value, deck=False):
+    """Check a study filter. Only deck filters (deck=True) may use `due`, which reads
+    review state: {"op": "<=", "days": 0} compares each card's due day as of the start
+    of the study day with today plus `days`."""
     if not isinstance(value, dict):
         raise ValueError('Filter must be an object')
     allowed = {'all', 'any', 'not', 'paths', 'groups', 'templates', 'tags', 'tag_prefixes', 'properties', 'card_ids'}
+    if deck:
+        allowed.add('due')
     if set(value) - allowed:
+        if 'due' in value and not deck:
+            raise ValueError('Only study decks can filter by due day')
         raise ValueError(f"Unknown filter fields: {set(value) - allowed}")
     for name in ('all', 'any'):
         if name in value:
             if not isinstance(value[name], list) or not value[name]:
                 raise ValueError(f'{name} filter needs a nonempty list')
             for item in value[name]:
-                validate_filter(item)
+                validate_filter(item, deck)
     if 'not' in value:
-        validate_filter(value['not'])
+        validate_filter(value['not'], deck)
+    if 'due' in value:
+        due = value['due']
+        if (not isinstance(due, dict) or set(due) != {'op', 'days'} or due['op'] not in DUE_OPS
+                or type(due['days']) is not int):
+            raise ValueError('Invalid due filter; use {"op": "<=", "days": 0}')
+
+
+def uses_due(query):
+    """Whether a filter reads due days, which only the reviewer can evaluate."""
+    return ('due' in query or any(uses_due(q) for k in ('all', 'any') for q in query.get(k, []))
+            or ('not' in query and uses_due(query['not'])))
     for name in ('paths', 'groups', 'templates', 'tags', 'tag_prefixes', 'card_ids'):
         if name in value and (not isinstance(value[name], list) or any(not isinstance(v, str) or not v for v in value[name])):
             raise ValueError(f'Invalid filter {name}')
@@ -100,7 +121,7 @@ def validate(config):
     for key, deck in decks.items():
         if not isinstance(deck.get('name'),str) or not deck['name'].strip():
             raise ValueError('Decks need a nonempty name')
-        validate_filter(deck['filter'])
+        validate_filter(deck['filter'], deck=True)
         for field in ('review_limit', 'new_limit'):
             value = deck.get(field)
             if value is not None and (type(value) is not int or value < 0):
@@ -131,7 +152,7 @@ def _same_value(actual, expected):
 
 
 def matches(card, query, manifest):
-    validate_filter(query)
+    validate_filter(query)  # rejects `due`, which needs review state; see uses_due
     if 'all' in query and not all(matches(card, q, manifest) for q in query['all']):
         return False
     if 'any' in query and not any(matches(card, q, manifest) for q in query['any']):

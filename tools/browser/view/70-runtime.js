@@ -2,6 +2,7 @@ import { canonical, withStoreLock } from "../browser-core.js";
 import { dayNumber } from "../browser-v2.js";
 import { hydrateCatalog, studyMemberships, studyProfileId, studyRuntimeManifest } from "../browser-study.js";
 import { catalogProjection } from "../browser-review.js";
+import { morningDueDay } from "../browser-card-browser.js";
 import { SchedulingIndex } from "../browser-scheduling-index.js";
 import { CatalogPublisher } from "../browser-maintenance.js";
 
@@ -33,16 +34,24 @@ export function install(ctx) {
       const nextHydrationKey=ctx.baseManifest.revision+":"+ctx.configKey;
       if(ctx.hydrationKey!==nextHydrationKey){ctx.cards=ctx.baseManifest.note_partition_count===undefined?ctx.rawCards:hydrateCatalog(ctx.rawCards,ctx.noteBindings,ctx.configuration);ctx.hydrationKey=nextHydrationKey;}
       const today=dayNumber(Date.now(),ctx.manifest.timing);
-      if(!ctx.snapshotCache||ctx.indexDirty||ctx.snapshotCache.today!==today){
+      if(!ctx.snapshotCache?.morning||ctx.indexDirty||ctx.snapshotCache.today!==today){
         await measure("Review index",()=>withStoreLock(identity,async()=>{
-          if(ctx.snapshotCache?.today!==today)ctx.snapshotCache=null;
+          if(ctx.snapshotCache?.today!==today||!ctx.snapshotCache.morning)ctx.snapshotCache=null;
           await syncIndex();
-          if(!ctx.snapshotCache){ctx.snapshotCache={latest:await ctx.index.latest(),activity:await ctx.index.activityToday(Date.now()),settings:await ctx.index.cardSettings(),today};resetQueues();}
+          if(!ctx.snapshotCache){
+            const now=Date.now(),latest=await ctx.index.latest(),activity=await ctx.index.activityToday(now);
+            // States as of the start of the study day, for decks that filter by due day.
+            const morning=await ctx.index.morningLatest(now,{latest,activity});
+            ctx.snapshotCache={latest,activity,morning,settings:await ctx.index.cardSettings(),today};resetQueues();
+          }
         }));
         ctx.indexDirty=false;
       }
       bindScanProgress();
       const snapshot=ctx.snapshotCache;
+      // Due-day terms in deck filters read this, so answers made today never move a card
+      // between decks; the next study day takes a new snapshot.
+      if(ctx.dueSnapshot!==snapshot){ctx.dueSnapshot=snapshot;ctx.dueEnv={today:snapshot.today,dueDay:card=>morningDueDay(card,snapshot.morning,snapshot.today,ctx.manifest.timing)};}
       const sources=await measure("Source metadata",readSources);
       if(!ctx.runtimeCards||ctx.runtimeSources!==sources||ctx.runtimeSnapshot!==snapshot){
         counters.cardPreparations++;
@@ -63,7 +72,7 @@ export function install(ctx) {
         }
         ctx.statesSnapshot=snapshot;ctx.statesRevision=ctx.baseManifest.revision;
       }
-      if(ctx.manifest.scheduling&&ctx.configuration&&!ctx.membershipCache.size)ctx.membershipCache=await measure("Deck membership",()=>studyMemberships(available,ctx.configuration,ctx.manifest));
+      if(ctx.manifest.scheduling&&ctx.configuration&&!ctx.membershipCache.size)ctx.membershipCache=await measure("Deck membership",()=>studyMemberships(available,ctx.configuration,ctx.manifest,ctx.dueEnv));
       const clockNow=Date.now();
       if(ctx.schedulingIndex&&!ctx.schedulingIndex.advance(clockNow))ctx.schedulingIndex=null;
       if(ctx.manifest.scheduling&&!ctx.schedulingIndex){counters.schedulingBuilds++;ctx.schedulingIndex=await measure("Scheduling index",()=>new SchedulingIndex(available,ctx.states,ctx.manifest,snapshot.activity,clockNow,ctx.configuration?ctx.membershipCache:null));for(const id of skipped)ctx.schedulingIndex.bury(id);}
