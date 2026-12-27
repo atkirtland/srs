@@ -554,9 +554,11 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.ok(!button('Undo reset'),'nothing left to undo');
   // Reset every matching card from the browser, then undo the whole batch.
   search('');
-  const resetAll=button('Reset to new…');resetAll.onclick();
+  const bulkSelect=()=>root.querySelectorAll("select").find(e=>e.attr["aria-label"]==="Bulk action");
+  bulkSelect().value="reset";bulkSelect().onchange();
+  const resetAll=button("Apply…");resetAll.onclick();
   assert.equal(resetAll.textContent,'Confirm: reset 2 cards to new','new cards are left out');
-  assert.match(root.querySelectorAll('div').find(e=>e.className.includes('srs-reset-status')).textContent,/Skipped: 1 already new\.$/);
+  assert.match(root.querySelectorAll('div').find(e=>e.className.includes('srs-bulk-status')).textContent,/Skipped: 1 already new\.$/);
   const logLength=events.length;
   await resetAll.onclick();
   events=logs[0].text.trim().split('\n').map(JSON.parse);
@@ -564,11 +566,36 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.deepEqual(batch.map(e=>[e.kind,e.card_id]).sort(),[['reset','card-0'],['reset','card-1']]);
   assert.deepEqual(batch.map(e=>e.state.anki_due).sort(),[day+1,day+2],'reset cards join the end of the new queue');
   for(let i=0;i<100&&!root.querySelectorAll('span').some(e=>e.textContent.startsWith('Last reset: 2 cards'));i++)await tick();
-  await root.querySelectorAll('div').find(e=>e.className.includes('srs-reset-status')).querySelectorAll('button')[0].onclick();
+  await root.querySelectorAll('div').find(e=>e.className.includes('srs-bulk-status')).querySelectorAll('button')[0].onclick();
   events=logs[0].text.trim().split('\n').map(JSON.parse);
   const undone=events.slice(logLength+2);
   assert.deepEqual(undone.map(e=>e.kind),['reset_undo','reset_undo']);
   for(const e of undone)assert.deepEqual(e.state,batch.find(r=>r.id===e.undoes).previous_state);
+  // Suspend every matching card as one batch of settings events, then undo it.
+  const bulkStatusText=()=>{const e=root.querySelectorAll('div').find(e=>e.className.includes('srs-bulk-status'));return e.textContent+e.children.map(c=>c.textContent).join('');};
+  for(let i=0;i<100&&!button('Apply…');i++)await tick();
+  assert.equal(bulkSelect().value,'reset','the chosen action survives a redraw');
+  bulkSelect().value='suspend';bulkSelect().onchange();
+  const suspendAll=button('Apply…');suspendAll.onclick();
+  assert.equal(suspendAll.textContent,'Confirm: suspend 3 cards');
+  assert.equal(logs[0].text.trim().split('\n').length,events.length,'the first click only asks for confirmation');
+  const beforeBulkSuspend=events.length,priorSetting=new Map([['card-1',false]]);
+  await suspendAll.onclick();
+  events=logs[0].text.trim().split('\n').map(JSON.parse);
+  const suspensions=events.slice(beforeBulkSuspend);
+  assert.deepEqual(suspensions.map(e=>[e.kind,e.card_id,e.changes]).sort(),['card-0','card-1','card-2'].map(id=>['card_settings',id,{suspended:true}]));
+  for(let i=0;i<100&&!button('Apply…');i++)await tick();
+  button('Apply…').onclick();
+  assert.match(bulkStatusText(),/^No matching cards to change \(3 already suspended\)\.$/);
+  bulkSelect().value='unsuspend';bulkSelect().onchange();
+  assert.equal(bulkStatusText(),'Last bulk action: 3 cards suspended. Undo suspend','changing the action cancels its plan');
+  await button('Undo suspend').onclick();
+  events=logs[0].text.trim().split('\n').map(JSON.parse);
+  const unsuspended=events.slice(beforeBulkSuspend+3);
+  assert.deepEqual(unsuspended.map(e=>[e.card_id,e.changes.suspended]).sort(),['card-0','card-1','card-2'].map(id=>[id,priorSetting.get(id)??null]),
+    'undo restores each previous setting, null for the imported default');
+  for(let i=0;i<100&&!button('Apply…');i++)await tick();
+  assert.ok(!button('Undo suspend'),'the suspension undo is gone once used');
   assert.ok(!root.querySelectorAll('span').some(e=>e.textContent.startsWith('Last reset')),'the batch undo is gone once used');
   assert.deepEqual(JSON.parse(files.get(cardPath).text).map(c=>c.id),priorIds);
   search('is:error');
@@ -2409,6 +2436,15 @@ test('planReset skips new and retired cards and appends to the end of the new qu
   assert.deepEqual(plan.chosen.map(c=>[c.card.id,c.position]),[['card-1',42],['card-2',43]]);
   assert.deepEqual([...plan.skipped],[['already new',1],['retired',1]]);
   assert.deepEqual([...SRS.planReset([{id:'x'}],new Map()).skipped],[['without a schedule',1]]);
+});
+test('planSuspension skips retired cards and cards already in the requested state',()=>{
+  const cs=cards([0,2,-1,2]);cs[3].retired=true;cs[1].card_settings={suspended:true};cs[2].card_settings={suspended:false};
+  const suspend=SRS.planSuspension(cs,states(cs),true);
+  assert.deepEqual(suspend.chosen.map(c=>c.id),['card-0','card-2'],'an explicit false overrides an imported suspension');
+  assert.deepEqual([...suspend.skipped],[['already suspended',1],['retired',1]]);
+  const unsuspend=SRS.planSuspension(cs,states(cs),false);
+  assert.deepEqual(unsuspend.chosen.map(c=>c.id),['card-1']);
+  assert.deepEqual([...unsuspend.skipped],[['not suspended',2],['retired',1]]);
 });
 test('a batch of events is written with one read and append per log file, and retries are idempotent',async()=>{
   const files=new Map();let reads=0,appends=0;

@@ -1,5 +1,5 @@
 import { AUDIT_REASONS, dayNumber } from "../browser-v2.js";
-import { planReset } from "../browser-review.js";
+import { planReset, planSuspension } from "../browser-review.js";
 import { browserCardTags, browserRowStatus, browserRowText, browserSearchFields, cardAnswerPart, cardDueDay, cardTitle, compareBrowserCards, planBrowserSession } from "../browser-card-browser.js";
 import { QUERY_HELP, parseQuery, queryDeckProblem, queryDeckRef, queryDeckScope, queryNeedsReport, queryPredicate, querySuggestions, queryValue, resolveQueryDeck, toggleQueryTerm } from "../browser-query.js";
 import { sourceTagList } from "../browser-sources.js";
@@ -114,26 +114,53 @@ export function install(ctx) {
         button.onclick=()=>{search.value=toggleQueryTerm(search.value,term);runSearch();};
       }
       const saveDeck=quick.createEl("button",{text:"Save as deck"});
-      // Reset to new for every matching card (Anki's Forget), after a confirming second click.
-      const resetMatches=quick.createEl("button",{text:"Reset to new…",attr:{title:"Return the matching cards to the new queue. Review history is kept."}});
+      // A bulk action applies to every matching card, after a confirming second click.
+      const bulkAction=quick.createEl("select",{attr:{"aria-label":"Bulk action",title:"An action for every matching card"}});
+      for(const [value,text] of [["","Bulk action…"],["suspend","Suspend"],["unsuspend","Unsuspend"],["reset","Reset to new"]])bulkAction.createEl("option",{value,text});
+      bulkAction.value=ctx.managerBulkAction||"";
+      const bulkApply=quick.createEl("button",{text:"Apply…",attr:{title:"Apply the chosen action to every matching card"}});
       const clear=quick.createEl("button",{text:"Clear search",cls:"srs-clear-filters"});
       const queryStatus=filters.createEl("p",{cls:"srs-query-status",attr:{role:"status"}});
-      const resetStatus=filters.createDiv({cls:"srs-reset-status srs-muted",attr:{role:"status"}});
-      let shownCards=[],resetPlan=null;
-      const showLastReset=()=>{
-        resetStatus.empty();const last=ctx.lastReset;
-        if(!last)return;
-        resetStatus.createSpan({text:`Last reset: ${last.cards.length.toLocaleString()} card${last.cards.length===1?"":"s"} returned to new. `});
-        resetStatus.createEl("button",{text:"Undo reset"}).onclick=()=>ctx.runReset("undo",last.cards,{resetIds:last.resetIds});
+      const bulkStatus=filters.createDiv({cls:"srs-bulk-status srs-muted",attr:{role:"status"}});
+      let shownCards=[],bulkPlan=null;
+      const plural=n=>`${n.toLocaleString()} card${n===1?"":"s"}`;
+      // Each action: how it plans the shown cards, its confirm label, what it does, and how it runs.
+      const bulkActions={
+        suspend:{plan:()=>planSuspension(shownCards,ctx.states,true),confirm:n=>`Confirm: suspend ${plural(n)}`,
+          explain:"These cards leave every review queue until unsuspended. Their schedules are kept, and Undo restores each card's previous setting.",
+          run:cards=>ctx.runSuspension(true,cards)},
+        unsuspend:{plan:()=>planSuspension(shownCards,ctx.states,false),confirm:n=>`Confirm: unsuspend ${plural(n)}`,
+          explain:"These cards return to review with their schedules unchanged; overdue cards are due at once. Undo restores each card's previous setting.",
+          run:cards=>ctx.runSuspension(false,cards)},
+        reset:{plan:()=>{const plan=planReset(shownCards,ctx.states);return {chosen:plan.chosen.map(item=>item.card),skipped:plan.skipped};},
+          confirm:n=>`Confirm: reset ${plural(n)} to new`,
+          explain:"These cards lose their schedule and join the end of the new queue, limited by each deck's daily new-card limit. Review history, repetition and lapse counts are kept, and Undo reset restores the schedules.",
+          run:cards=>ctx.runReset("reset",cards)},
       };
-      showLastReset();
-      resetMatches.onclick=()=>{
-        if(resetPlan){const cards=resetPlan.chosen.map(item=>item.card);resetPlan=null;return ctx.runReset("reset",cards);}
-        const plan=planReset(shownCards,ctx.states),skippedText=[...plan.skipped].map(([reason,n])=>`${n.toLocaleString()} ${reason}`).join(" · ");
-        resetStatus.empty();
-        if(!plan.chosen.length){resetStatus.textContent=`No matching cards to reset${skippedText?` (${skippedText})`:""}.`;return;}
-        resetPlan=plan;resetMatches.textContent=`Confirm: reset ${plan.chosen.length.toLocaleString()} card${plan.chosen.length===1?"":"s"} to new`;
-        resetStatus.textContent=`These cards lose their schedule and join the end of the new queue, limited by each deck's daily new-card limit. Review history, repetition and lapse counts are kept, and Undo reset restores the schedules.${skippedText?` Skipped: ${skippedText}.`:""}`;
+      const showLastBulk=()=>{
+        bulkStatus.empty();const last=ctx.lastBulk;
+        if(!last)return;
+        if(last.kind==="reset"){
+          bulkStatus.createSpan({text:`Last reset: ${plural(last.cards.length)} returned to new. `});
+          bulkStatus.createEl("button",{text:"Undo reset"}).onclick=()=>ctx.runReset("undo",last.cards,{resetIds:last.resetIds});
+        }else{
+          bulkStatus.createSpan({text:`Last bulk action: ${plural(last.cards.length)} ${last.kind}ed. `});
+          bulkStatus.createEl("button",{text:`Undo ${last.kind}`}).onclick=()=>ctx.undoLastSuspension();
+        }
+      };
+      // New results or another action drop any pending confirmation and its message.
+      const cancelBulk=()=>{bulkPlan=null;bulkApply.textContent="Apply…";showLastBulk();};
+      showLastBulk();
+      bulkAction.onchange=()=>{ctx.managerBulkAction=bulkAction.value;cancelBulk();};
+      bulkApply.onclick=()=>{
+        if(bulkPlan){const {action,cards}=bulkPlan;bulkPlan=null;return action.run(cards);}
+        const action=bulkActions[bulkAction.value];
+        bulkStatus.empty();
+        if(!action){bulkStatus.textContent="Choose a bulk action first.";return;}
+        const plan=action.plan(),skippedText=[...plan.skipped].map(([reason,n])=>`${n.toLocaleString()} ${reason}`).join(" · ");
+        if(!plan.chosen.length){bulkStatus.textContent=`No matching cards to change${skippedText?` (${skippedText})`:""}.`;return;}
+        bulkPlan={action,cards:plan.chosen};bulkApply.textContent=action.confirm(plan.chosen.length);
+        bulkStatus.textContent=`${action.explain}${skippedText?` Skipped: ${skippedText}.`:""}`;
       };
       // The last search's error stays visible until the box is edited; then it says the results are stale.
       let queryError="";
@@ -232,7 +259,7 @@ export function install(ctx) {
         list.empty();rowButtons.clear();const rowCards=new Map();
         const matches=entries.filter(({card})=>!card.retired&&predicate(card));
         shownCards=matches.map(m=>m.card);
-        if(resetPlan){resetPlan=null;resetMatches.textContent="Reset to new…";showLastReset();}
+        cancelBulk();
         const sortBy={label,dueDay,lapses:card=>ctx.states.get(card.id)?.state?.lapses,stats:card=>report?.cards.get(card.id)};
         matches.sort((a,b)=>compareBrowserCards(ctx.managerSort,a.card,b.card,sortBy));
         summary.textContent=!report&&queryNeedsReport(tree)?"Loading review statistics…":`${matches.length.toLocaleString()} matching cards`;

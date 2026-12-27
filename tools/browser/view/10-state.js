@@ -68,7 +68,7 @@ export function install(ctx) {
     }
     ctx.deckQuery="";let  deckOpen=new Map(); ctx.editingDeckId=null;Object.assign(ctx,{deckOpen});
     // Card browser filters; the deck, review filter and sort are set separately by callers.
-    ctx.managing=false, ctx.managerQuery="", ctx.pendingDeckQuery=null, ctx.editedCardId=null, ctx.managerDirty=false;
+    ctx.managing=false, ctx.managerQuery="", ctx.pendingDeckQuery=null, ctx.editedCardId=null, ctx.managerDirty=false, ctx.managerBulkAction="";
     // An on-demand session reviews a fixed list of cards chosen in the card browser,
     // whether or not they are due. Cards leave it once answered, unless still learning.
     ctx.onDemand=null;const ON_DEMAND_CONFIRM=100;Object.assign(ctx,{ON_DEMAND_CONFIRM});

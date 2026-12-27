@@ -325,7 +325,7 @@ review allowance and recall analytics leave it out.
 ## Reset to new
 
 **Reset to new** (Anki's Forget) is in the card editor and, for every result of a
-search, in the card browser. `view/65-reset.js` writes one `reset` event per card
+search, in the card browser's **Bulk action** menu. `view/65-reset.js` writes one `reset` event per card
 (`resetEvent` and `planReset` in `browser-review.js`); a batch of cards is appended
 with one read and write per log file (`appendReviews`). The event holds a new-card
 state, placed after every queued new card, and the state it replaced. **Undo reset**
@@ -336,6 +336,11 @@ state like answers but are not answers (`isAnswerEvent`): daily limits, introduc
 counts and analytics skip them. A card suspended only by its imported queue gets an
 explicit suspension setting, as when it is answered. See
 [DATA_FORMAT.md](DATA_FORMAT.md#card-reset-reset-and-reset_undo).
+
+The same menu's **Suspend** and **Unsuspend** (`planSuspension`) append one
+`card_settings` event per changed card in a single batch. Their Undo writes each
+card's previous explicit setting back (null for the imported default), only where
+the card's `suspended` field still comes from that batch's event.
 
 ## Browser runtime and caches
 

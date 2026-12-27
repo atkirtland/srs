@@ -37,12 +37,21 @@ status.
 - Answers reschedule normally; early answers don't use up the daily review limit
   and are left out of recall analytics.
 
+### Bulk actions
+
+The **Bulk action** menu above the results applies **Suspend**, **Unsuspend** or
+**Reset to new** to every card the current search matches. Choose one, press
+**Apply…**, and press again to confirm; cards already in that state are skipped.
+The last bulk action can be undone from the line below the search box, for each card
+whose setting or schedule hasn't changed since. For example, `deck:suspended
+-is:suspended` with **Suspend** suspends the cards in a deck that aren't yet.
+
 ### Reset to new
 
 **Reset to new** (like Anki's Forget) returns cards to the end of the new queue, so
 cards you have lost come back at each deck's daily new-card pace. Use it on one card
-in the card editor, or on every result of a search with **Reset to new…** above the
-results; both ask for a second click.
+in the card editor, or on every result of a search from the **Bulk action** menu;
+both ask for a second click.
 
 Review history and repetition and lapse counts are kept, and **Undo reset** restores
 the earlier schedule exactly as long as the card hasn't been answered since.

@@ -25,6 +25,14 @@ on desktop and Android.
 
 ![Deck list with new, learning, and review counts](docs/images/deck-screen.png)
 
+## Why one source
+
+Your notes are the only copy of each card, and rules in `config/` turn them into
+cards. Decks are search filters, so cards are always in the right deck. Editing a
+note updates its cards, and every note of a kind gets the same templates. Unlike
+exporting to Anki (for example with the Obsidian to Anki plugin), there's no second
+copy to keep in sync: no duplicates and no edits stranded in Anki.
+
 ## Requirements
 
 - Obsidian with the Dataview plugin, with JavaScript queries enabled

@@ -2,6 +2,7 @@
 // answer from its log on Undo, and which vault changes the reviewer must react to.
 // The view (view/60-review.js, 75-undo.js, 80-changes.js) does the I/O around these.
 import { State } from "./vendor/ts-fsrs-5.2.3.js";
+import { cardSuspended } from "./browser-v2.js";
 
 
 export const RATING_LABELS=["Again","Hard","Good","Easy"];
@@ -73,6 +74,17 @@ export function planReset(cards,states){
     else if(!state)skip("without a schedule");
     else if(state.state===State.New)skip("already new");
     else chosen.push({card,position:next++});
+  }
+  return {chosen,skipped};
+}
+
+// Bulk Suspend (`suspend` true) or Unsuspend (false): the cards whose suspension would change.
+export function planSuspension(cards,states,suspend){
+  const chosen=[],skipped=new Map(),skip=reason=>skipped.set(reason,(skipped.get(reason)||0)+1);
+  for(const card of cards){
+    if(card.retired)skip("retired");
+    else if(cardSuspended(card,states.get(card.id))===suspend)skip(suspend?"already suspended":"not suspended");
+    else chosen.push(card);
   }
   return {chosen,skipped};
 }
