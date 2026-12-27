@@ -26,6 +26,12 @@ sort order. Toggles beside the button add new, not-yet-due, or suspended cards;
 **Review now** reviews one card whatever its status. Suspended cards stay suspended
 after an answer. Answers reschedule normally; early
 answers don't use up the daily review limit and are left out of recall analytics.
+**Reset to new** (like Anki's Forget) returns cards to the end of the new queue, so
+cards you have lost come back at each deck's daily new-card pace. Use it on one card
+in the card editor, or on every result of a search with **Reset to new…** above the
+results; both ask for a second click. Review history and repetition and lapse counts
+are kept, and **Undo reset** restores the earlier schedule exactly as long as the card
+hasn't been answered since.
 **Analytics** shows recall, time spent, and repeated Again answers.
 While reviewing, Space or Enter shows the answer, then 1–4 rate it (Space or Enter = Good).
 A standard gamepad works too: A shows the answer then rates Good, B Again, X Hard, Y Easy.

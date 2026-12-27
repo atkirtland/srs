@@ -41,6 +41,42 @@ export function answerEvent({card,value,next,rating,now,started,early,schedulerC
     was_review:value.state.state===State.Review,...(early?{early:true}:{}),scheduler_config_id:schedulerConfigId,state:next};
 }
 
+// Reset to new (Anki's Forget). The card joins the end of the new queue at `position`
+// and loses its memory state; repetition and lapse counts stay, so leech checks still
+// see them. `value` is the card's current {state, parent}; the reset keeps that state as
+// `previous_state` so an undo restores it exactly, however it was derived. Review history
+// is never removed: training starts the card's history afresh after its last reset.
+export function resetEvent({card,value,position,now,deviceId,manifest}){
+  const before=value.state;
+  return {format_version:2,kind:"reset",id:crypto.randomUUID(),device_id:deviceId,card_id:card.id,import_id:manifest.import_id,
+    parent:value.parent,review_time_ms:now,previous_state:before,
+    state:{state:State.New,queue:0,due:now,anki_due:position,stability:0,difficulty:0,elapsed_days:0,scheduled_days:0,
+      reps:before.reps||0,lapses:before.lapses||0,learning_steps:0}};
+}
+
+// Undo of a reset that is still the card's latest event: the state before the reset.
+export function resetUndoEvent({reset,now,deviceId}){
+  return {format_version:2,kind:"reset_undo",id:crypto.randomUUID(),device_id:deviceId,card_id:reset.card_id,import_id:reset.import_id,
+    parent:reset.id,undoes:reset.id,review_time_ms:Math.max(now,reset.review_time_ms+1),state:reset.previous_state};
+}
+
+// Which cards a reset changes, and the new-queue position each takes. Cards that are
+// already new, retired, or whose state is unknown are left alone. New positions follow
+// the highest one in use (`states` covers every card), in the order given.
+export function planReset(cards,states){
+  let next=0;
+  for(const value of states.values())if(value?.state?.state===State.New)next=Math.max(next,(value.state.anki_due??0)+1);
+  const chosen=[],skipped=new Map(),skip=reason=>skipped.set(reason,(skipped.get(reason)||0)+1);
+  for(const card of cards){
+    const state=states.get(card.id)?.state;
+    if(card.retired)skip("retired");
+    else if(!state)skip("without a schedule");
+    else if(state.state===State.New)skip("already new");
+    else chosen.push({card,position:next++});
+  }
+  return {chosen,skipped};
+}
+
 // Undo: the log text without its last line, which must be the answer being undone.
 // Anything else (a partial write, a later event) leaves the log alone.
 export function withoutLastLogEvent(text,eventId){

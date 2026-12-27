@@ -1,4 +1,5 @@
-import { AUDIT_REASONS, cardSuspended } from "../browser-v2.js";
+import { State } from "../vendor/ts-fsrs-5.2.3.js";
+import { AUDIT_REASONS, cardSuspended, reviewObservation } from "../browser-v2.js";
 import { studyProfileId, templatesSkippedByFilter } from "../browser-study.js";
 import { cardAnswerPart, cardSettingsChanges, cardStatsText, reviewHistoryLine } from "../browser-card-browser.js";
 
@@ -33,6 +34,18 @@ export function install(ctx) {
       // Choosing one card is explicit, so it can be reviewed even if suspended or not due.
       if(reviewable)cardActions.createEl("button",{text:"Review now"}).onclick=()=>{if(leaveEditor())startOnDemand([card.id],title,[card.id]);};
       if(card.source?.path)cardActions.createEl("button",{text:"Browse cards from this note"}).onclick=()=>browseNote(card.source.path);
+      // Reset to new asks for a second click; Undo reset appears while the reset is the card's latest event.
+      const state=ctx.states.get(card.id)?.state;
+      if(!card.retired&&state&&state.state!==State.New){
+        const reset=cardActions.createEl("button",{text:"Reset to new",attr:{title:"Return this card to the new queue. Its review history is kept, and Undo reset restores its schedule."}});
+        let confirming=false;
+        reset.onclick=()=>{
+          if(!confirming){confirming=true;reset.textContent="Confirm reset to new";return;}
+          return ctx.runReset("reset",[card]);
+        };
+      }
+      if(ctx.snapshotCache?.latest.get(card.id)?.kind==="reset")
+        cardActions.createEl("button",{text:"Undo reset",attr:{title:"Restore the schedule this card had before it was reset"}}).onclick=()=>ctx.runReset("undo",[card]);
       ctx.noteFieldsSection(editor,card);
       if(card.content_error)editor.createEl("p",{text:card.content_error,cls:"srs-errors"});
       const statsLine=editor.createEl("p"),attention=editor.createDiv({cls:"srs-attention"});
@@ -44,7 +57,8 @@ export function install(ctx) {
       refreshStats();
       const history=editor.createEl("details");history.createEl("summary",{text:"Review history"});
       let historyLoaded=false;history.ontoggle=async()=>{if(!history.open||historyLoaded)return;historyLoaded=true;
-        try{const events=await ctx.index.reviewsFor(card.id);history.createEl("p",{text:`${events.length} attempts (latest 100 shown)`});
+        try{const events=await ctx.index.reviewsFor(card.id),attempts=events.filter(reviewObservation).length;
+        history.createEl("p",{text:`${attempts} attempts${events.length>attempts?` and ${events.length-attempts} resets or undos`:""} (latest 100 shown)`});
         for(const event of events.slice(0,100))history.createEl("p",{text:reviewHistoryLine(event)});
         }catch(e){history.createEl("p",{text:e.message});historyLoaded=false;}};
       const suspension=editor.createEl("label",{text:"Suspended "});

@@ -24,14 +24,15 @@ import { install as cardEditor } from "./view/45-card-editor.js";
 import { install as noteForm } from "./view/47-note-form.js";
 import { install as configuration } from "./view/50-configuration.js";
 import { install as review } from "./view/60-review.js";
+import { install as reset } from "./view/65-reset.js";
 import { install as runtime } from "./view/70-runtime.js";
 import { install as undo } from "./view/75-undo.js";
 import { install as changes } from "./view/80-changes.js";
 import { install as startup } from "./view/90-startup.js";
 
 export const PARTS = [shell, state, contentCheck, maintenance, sources, reviewIndex, cardDisplay,
-  searchText, decks, analytics, cardBrowser, cardEditor, noteForm, configuration, review, runtime,
-  undo, changes, startup];
+  searchText, decks, analytics, cardBrowser, cardEditor, noteForm, configuration, review, reset,
+  runtime, undo, changes, startup];
 
 // `ctx` may be supplied (tests pass one that reports names read before they are set).
 export async function run(dv, input, ctx = {}) {

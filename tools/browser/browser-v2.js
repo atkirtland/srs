@@ -1,5 +1,5 @@
 import { State } from "./vendor/ts-fsrs-5.2.3.js";
-import { reviewQueue, studyDay } from "./browser-core.js";
+import { isAnswerEvent, reviewQueue, studyDay } from "./browser-core.js";
 import { addStudyLimitActivity, chargeStudyLimit, studyLimitAllows, studyLimitBudgets, studyLimitCardDecks, studyLimitKind, studyLimitedDecks, studyMemberships, studyProfileId, studyScopeLimited } from "./browser-study.js";
 
 // A card's scheduler settings come from its study profile.
@@ -196,7 +196,7 @@ export function reviewQueueV2(cards, states, events, manifest, now, {group = "",
     cardDecks = studyLimitCardDecks(limited, memberships);
     const studied = new Map(), introduced = new Set(), currentDay = studyDay(now, manifest.timing);
     for (const event of events || []) {
-      if (event.kind === "historical_review" || event.kind === "scheduling_baseline" || event.kind === "card_settings" || studyDay(event.review_time_ms, manifest.timing) !== currentDay) continue;
+      if (!isAnswerEvent(event) || studyDay(event.review_time_ms, manifest.timing) !== currentDay) continue;
       if (event.was_new && introduced.has(event.card_id)) continue;
       if (event.was_new) introduced.add(event.card_id);
       const kind = studyLimitKind(event);

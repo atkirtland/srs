@@ -77,13 +77,14 @@ import { reviewObservation } from "./browser-v2.js";
           cursor.onsuccess=()=>{const row=cursor.result;if(!row){resolve();return;}visit(row.value);row.continue();};
         }))));
     }
+    /** A card's rated reviews, imported and local, plus its resets and their undos; newest first. */
     async reviewsFor(cardId) {
       const events=await this.historyFor(cardId);
       await transaction(this.database,["activity"],"readonly",tx=>new Promise((resolve,reject)=>{
         const cursor=tx.objectStore("activity").openCursor();cursor.onerror=()=>reject(cursor.error);
         cursor.onsuccess=()=>{const row=cursor.result;if(!row){resolve();return;}if(row.value.card_id===cardId)events.push(row.value);row.continue();};
       }));
-      return events.filter(reviewObservation).sort((a,b)=>b.review_time_ms-a.review_time_ms||b.id.localeCompare(a.id));
+      return events.filter(event=>reviewObservation(event)||event.kind==="reset"||event.kind==="reset_undo").sort((a,b)=>b.review_time_ms-a.review_time_ms||b.id.localeCompare(a.id));
     }
     async activityToday(now) {
       const day=studyDay(now,this.timing);

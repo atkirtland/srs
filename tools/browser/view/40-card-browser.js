@@ -1,4 +1,5 @@
 import { AUDIT_REASONS, dayNumber } from "../browser-v2.js";
+import { planReset } from "../browser-review.js";
 import { browserCardTags, browserRowStatus, browserRowText, browserSearchFields, cardAnswerPart, cardDueDay, cardTitle, compareBrowserCards, planBrowserSession } from "../browser-card-browser.js";
 import { QUERY_HELP, parseQuery, queryDeckProblem, queryDeckRef, queryDeckScope, queryNeedsReport, queryPredicate, querySuggestions, queryValue, resolveQueryDeck, toggleQueryTerm } from "../browser-query.js";
 import { sourceTagList } from "../browser-sources.js";
@@ -113,8 +114,27 @@ export function install(ctx) {
         button.onclick=()=>{search.value=toggleQueryTerm(search.value,term);runSearch();};
       }
       const saveDeck=quick.createEl("button",{text:"Save as deck"});
+      // Reset to new for every matching card (Anki's Forget), after a confirming second click.
+      const resetMatches=quick.createEl("button",{text:"Reset to new…",attr:{title:"Return the matching cards to the new queue. Review history is kept."}});
       const clear=quick.createEl("button",{text:"Clear search",cls:"srs-clear-filters"});
       const queryStatus=filters.createEl("p",{cls:"srs-query-status",attr:{role:"status"}});
+      const resetStatus=filters.createDiv({cls:"srs-reset-status srs-muted",attr:{role:"status"}});
+      let shownCards=[],resetPlan=null;
+      const showLastReset=()=>{
+        resetStatus.empty();const last=ctx.lastReset;
+        if(!last)return;
+        resetStatus.createSpan({text:`Last reset: ${last.cards.length.toLocaleString()} card${last.cards.length===1?"":"s"} returned to new. `});
+        resetStatus.createEl("button",{text:"Undo reset"}).onclick=()=>ctx.runReset("undo",last.cards,{resetIds:last.resetIds});
+      };
+      showLastReset();
+      resetMatches.onclick=()=>{
+        if(resetPlan){const cards=resetPlan.chosen.map(item=>item.card);resetPlan=null;return ctx.runReset("reset",cards);}
+        const plan=planReset(shownCards,ctx.states),skippedText=[...plan.skipped].map(([reason,n])=>`${n.toLocaleString()} ${reason}`).join(" · ");
+        resetStatus.empty();
+        if(!plan.chosen.length){resetStatus.textContent=`No matching cards to reset${skippedText?` (${skippedText})`:""}.`;return;}
+        resetPlan=plan;resetMatches.textContent=`Confirm: reset ${plan.chosen.length.toLocaleString()} card${plan.chosen.length===1?"":"s"} to new`;
+        resetStatus.textContent=`These cards lose their schedule and join the end of the new queue, limited by each deck's daily new-card limit. Review history, repetition and lapse counts are kept, and Undo reset restores the schedules.${skippedText?` Skipped: ${skippedText}.`:""}`;
+      };
       // The last search's error stays visible until the box is edited; then it says the results are stale.
       let queryError="";
       const showQueryStatus=pending=>{
@@ -211,6 +231,8 @@ export function install(ctx) {
         for(const [term,button] of quickButtons)button.setAttribute("aria-pressed",String(new RegExp(`(^|\\s)${term}(?=\\s|$)`).test(ctx.managerQuery)));
         list.empty();rowButtons.clear();const rowCards=new Map();
         const matches=entries.filter(({card})=>!card.retired&&predicate(card));
+        shownCards=matches.map(m=>m.card);
+        if(resetPlan){resetPlan=null;resetMatches.textContent="Reset to new…";showLastReset();}
         const sortBy={label,dueDay,lapses:card=>ctx.states.get(card.id)?.state?.lapses,stats:card=>report?.cards.get(card.id)};
         matches.sort((a,b)=>compareBrowserCards(ctx.managerSort,a.card,b.card,sortBy));
         summary.textContent=!report&&queryNeedsReport(tree)?"Loading review statistics…":`${matches.length.toLocaleString()} matching cards`;

@@ -35,6 +35,17 @@ import { archiveFSRSSettings, hydrate, serialize, validateState } from "./browse
       }
       return event;
     }
+    if (event?.format_version === 2 && (event.kind === "reset" || event.kind === "reset_undo")) {
+      if (!UUID.test(event.id) || !DEVICE.test(event.device_id) || typeof event.card_id !== "string" || !event.card_id || event.import_id !== importId ||
+          !Number.isSafeInteger(event.review_time_ms) || event.review_time_ms < 0 || typeof event.parent !== "string") throw Error("Invalid card reset event");
+      if (!UUID.test(event.parent) && event.parent !== `import:${importId}:${event.card_id}`) throw Error("Invalid parent state reference");
+      validateState(event.state);
+      if (event.kind === "reset") {
+        validateState(event.previous_state);
+        if (event.state.state !== State.New || event.state.queue !== 0) throw Error("A reset card must be new");
+      } else if (!UUID.test(event.undoes) || event.parent !== event.undoes) throw Error("A reset undo must directly follow its reset");
+      return event;
+    }
     if (event?.format_version === 2 && event.kind !== "answer") throw Error("Unknown event kind");
     if (!event || ![1, 2].includes(event.format_version) || !UUID.test(event.id) || !DEVICE.test(event.device_id) || (typeof event.card_id !== "string" || !event.card_id) || event.import_id !== importId || ![1, 2, 3, 4].includes(event.rating) || !Number.isSafeInteger(event.review_time_ms) || event.review_time_ms < 0 || !Number.isFinite(event.duration_ms) || event.duration_ms < 0 || typeof event.was_new !== "boolean" || typeof event.parent !== "string") throw Error("Invalid or incompatible review event");
     validateState(event.state);
@@ -48,6 +59,15 @@ import { archiveFSRSSettings, hydrate, serialize, validateState } from "./browse
     if (Object.hasOwn(event, "early") && (event.format_version !== 2 || event.early !== true)) throw Error("Invalid early review flag");
     if (event.state.last_review !== event.review_time_ms) throw Error("Review timestamp and state disagree");
     return event;
+  }
+  // Answers are rated reviews; other events (imported history, settings, resets) never
+  // count toward daily limits or recall. Version 1 answers have no kind.
+  export function isAnswerEvent(event) {
+    return event.kind === undefined || event.kind === "answer";
+  }
+  // Events that set a card's scheduling state and compete for its latest state.
+  export function isStateEvent(event) {
+    return isAnswerEvent(event) || event.kind === "reset" || event.kind === "reset_undo";
   }
   function makeEvent({ card, current, rating, now, duration, deviceId, eventId, manifest, engine }) {
     if (![1, 2, 3, 4].includes(rating)) throw Error("Invalid rating");
@@ -252,10 +272,38 @@ import { archiveFSRSSettings, hydrate, serialize, validateState } from "./browse
       if (locks.get(key) === current) locks.delete(key);
     }
   }
+  const eventMonth = (event) => new Date(event.kind === "card_settings" ? event.time_ms : event.review_time_ms).toISOString().slice(0, 7);
+  /** Append several events with one read and write per log file instead of one per
+   * event. Events are grouped by device and month in order; returns the paths written. */
+  export async function appendReviews(store, directory, events, limit = LOG_LIMIT) {
+    const groups = new Map();
+    for (const event of events) {
+      const key = `${event.device_id}-${eventMonth(event)}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(event);
+    }
+    const paths = new Set();
+    for (const group of groups.values()) {
+      // Each write must fit a log file; split a large group into chunks that do.
+      let chunk = [], size = 0;
+      for (const event of group) {
+        const length = bytes(JSON.stringify(event) + "\n");
+        if (chunk.length && size + length > limit) {paths.add(await appendReview(store, directory, chunk, limit));chunk = [];size = 0;}
+        chunk.push(event);size += length;
+      }
+      if (chunk.length) paths.add(await appendReview(store, directory, chunk, limit));
+    }
+    return [...paths];
+  }
+  // `event` may also be a list of events sharing a device and month, written together.
   export async function appendReview(store, directory, event, limit = LOG_LIMIT) {
-    const line = JSON.stringify(event) + "\n";
+    const batch = Array.isArray(event) ? event : [event];
+    if (!batch.length) throw Error("No review records to append");
+    event = batch[0];
+    const line = batch.map((item) => JSON.stringify(item) + "\n").join("");
     if (bytes(line) > limit) throw Error("Review record exceeds log size limit");
-    const month = new Date(event.kind === "card_settings" ? event.time_ms : event.review_time_ms).toISOString().slice(0, 7);
+    const month = eventMonth(event);
+    if (batch.some((item) => item.device_id !== event.device_id || eventMonth(item) !== month)) throw Error("Batched review records must share a log file");
     let part = 1;
     if (store.list) {
       const stem = `${event.device_id}-${month}`;
@@ -271,19 +319,26 @@ import { archiveFSRSSettings, hydrate, serialize, validateState } from "./browse
       const path = `${directory}/${event.device_id}-${month}${suffix}.jsonl`;
       const before = await store.read(path);
       if (before !== null && before && !before.endsWith("\n")) throw Error(`Incomplete review log: ${path}`);
-      if (before !== null && before.includes(`"id":"${event.id}"`)) {
-        const same = before.split("\n").filter(Boolean).map(JSON.parse).find((item) => item.id === event.id);
-        if (!same || canonical(same) !== canonical(event)) throw Error("Review event ID collision");
-        return path;
+      // An event already in this log (a retried write) must match exactly and is skipped.
+      let pending = batch;
+      if (before !== null && batch.some((item) => before.includes(`"id":"${item.id}"`))) {
+        const logged = new Map(before.split("\n").filter(Boolean).map(JSON.parse).map((item) => [item.id, item]));
+        pending = batch.filter((item) => {
+          if (!logged.has(item.id)) return true;
+          if (canonical(logged.get(item.id)) !== canonical(item)) throw Error("Review event ID collision");
+          return false;
+        });
+        if (!pending.length) return path;
       }
-      if (bytes(before || "") + bytes(line) > limit) {
+      const text = pending === batch ? line : pending.map((item) => JSON.stringify(item) + "\n").join("");
+      if (bytes(before || "") + bytes(text) > limit) {
         part++;
         continue;
       }
-      const expected = (before || "") + line;
+      const expected = (before || "") + text;
       try {
-        if (before === null) await store.create(path, line);
-        else await store.append(path, line);
+        if (before === null) await store.create(path, text);
+        else await store.append(path, text);
       } catch (error) {
         if (await store.read(path) !== expected) throw error;
       }

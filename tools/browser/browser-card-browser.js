@@ -146,6 +146,8 @@ export function cardStatsText(stats,state,hasReport){
 
 // One line of a card's review history.
 export function reviewHistoryLine(event){
+  if(event.kind==="reset"||event.kind==="reset_undo")
+    return `${new Date(event.review_time_ms).toLocaleString()} · ${event.kind==="reset"?"Reset to new":"Reset undone"} · Local`;
   return `${new Date(event.review_time_ms).toLocaleString()} · ${RATING_LABELS[event.rating-1]} · ${((event.duration_ms||0)/1000).toFixed(1)}s · ${event.kind==="historical_review"?"Anki":"Local"}`;
 }
 

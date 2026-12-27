@@ -14,7 +14,7 @@ for record fields and event formats.
 | --- | --- |
 | `view.js`, `view.css` | Dataview entry point and styles. `view.js` imports `tools/browser/reviewer.js` and starts it; there is no build step. |
 | `tools/browser/` | Rendering, scheduling, indexing, analytics, and card maintenance, as ES modules loaded directly by Obsidian on desktop and Android. Each `browser-*.js` module imports what it uses: `browser-core.js` (event validation, CSV sources, study days, review logs), `browser-review-index.js` (the IndexedDB review index), and so on; `vendor/` holds the ES-module builds of ts-fsrs and js-yaml, and `us-states.js` mirrors `srs_tools.configuration.US_STATES_BY_SLUG`. `index.js` re-exports the library for tests and scripts (`require('./index.js')` works from CommonJS under Node 22.12+). Obsidian caches loaded modules, so edits take effect after reloading it. |
-| `tools/browser/view/` | The reviewer view: a module per screen (shell, decks, analytics, card browser, configuration, review, card editor) plus the plumbing around them (view state and lifecycle, content check, maintenance, source reading, review-index sync, card display, runtime preparation and hand-over, undo, vault change tracking, startup). Each exports `install(ctx)`; `reviewer.js` runs them in filename order with one `ctx` per open reviewer. Mutable view state is read and written as `ctx.name`; a module takes constants and functions installed before it by name (`const {api, message} = ctx`) and reaches ones installed after it as `ctx.name`. Screens keep their testable logic in plain functions in `tools/browser/`: `browser-card-browser.js` for the card browser and its card editor, `browser-query.js` for the query language shared by the card browser and deck editor, `browser-review.js` for answer and settings events, undo and change tracking, `browser-sources.js` for note identities, tags, template fields and data-loading summaries. `browser-csv-notes.js` holds the row edits, form fields and duplicate checks behind the Add note form and the card editor's Note fields (view: `view/47-note-form.js`). `view/16-search-text.js` supplies the note text plain search reads besides rendered card text, behind a three-function source (`prepare`, `text`, `covers`) so another one, such as a cache kept across restarts, can replace raw field reading. |
+| `tools/browser/view/` | The reviewer view: a module per screen (shell, decks, analytics, card browser, configuration, review, card editor) plus the plumbing around them (view state and lifecycle, content check, maintenance, source reading, review-index sync, card display, runtime preparation and hand-over, reset to new, undo, vault change tracking, startup). Each exports `install(ctx)`; `reviewer.js` runs them in filename order with one `ctx` per open reviewer. Mutable view state is read and written as `ctx.name`; a module takes constants and functions installed before it by name (`const {api, message} = ctx`) and reaches ones installed after it as `ctx.name`. Screens keep their testable logic in plain functions in `tools/browser/`: `browser-card-browser.js` for the card browser and its card editor, `browser-query.js` for the query language shared by the card browser and deck editor, `browser-review.js` for answer and settings events, undo and change tracking, `browser-sources.js` for note identities, tags, template fields and data-loading summaries. `browser-csv-notes.js` holds the row edits, form fields and duplicate checks behind the Add note form and the card editor's Note fields (view: `view/47-note-form.js`). `view/16-search-text.js` supplies the note text plain search reads besides rendered card text, behind a three-function source (`prepare`, `text`, `covers`) so another one, such as a cache kept across restarts, can replace raw field reading. |
 | `tools/srs_tools/` | Configuration, vault parsing, training, and deck audits. |
 | `migration/lib/` | Anki snapshot import, review bridge, native verification, and legacy conversion. |
 | `schemas/` | Configuration and store schemas. |
@@ -229,7 +229,8 @@ Existing 19-weight presets stay unchanged until training is applied; the optimiz
 produces 21 FSRS-6 weights with recorded provenance.
 
 Training deduplicates observations, follows the winning answer ancestry, and uses
-the saved study timezone and rollover. Same-day reviews remain history inputs but
+the saved study timezone and rollover. A card reset to new (and not restored with
+Undo reset) contributes only the reviews after its last reset. Same-day reviews remain history inputs but
 are excluded as prediction targets. Histories without an initial learning/new
 review are excluded. Evaluation reports in-sample log loss and RMSE; it does not
 estimate held-out performance.
@@ -320,6 +321,21 @@ because the new scheduler state would otherwise unsuspend it.
 Answers go through the normal answer path, so FSRS sees the real elapsed time. An
 answer to a card that was not due gets `early: true`; it does not use up the daily
 review allowance and recall analytics leave it out.
+
+## Reset to new
+
+**Reset to new** (Anki's Forget) is in the card editor and, for every result of a
+search, in the card browser. `view/65-reset.js` writes one `reset` event per card
+(`resetEvent` and `planReset` in `browser-review.js`); a batch of cards is appended
+with one read and write per log file (`appendReviews`). The event holds a new-card
+state, placed after every queued new card, and the state it replaced. **Undo reset**
+appends a `reset_undo` that restores that state, offered while the reset is still
+the card's latest event; the card browser's Undo covers the whole last batch. Logs
+are never rewritten, so resets sync like answers. Both events compete for the latest
+state like answers but are not answers (`isAnswerEvent`): daily limits, introduced
+counts and analytics skip them. A card suspended only by its imported queue gets an
+explicit suspension setting, as when it is answered. See
+[DATA_FORMAT.md](DATA_FORMAT.md#card-reset-reset-and-reset_undo).
 
 ## Browser runtime and caches
 

@@ -59,6 +59,7 @@ available through these schema references:
 | Imported baseline | `schemas/data.schema.json#/$defs/SchedulingBaseline` |
 | New answer | `schemas/data.schema.json#/$defs/Answer` |
 | Card settings change | `schemas/data.schema.json#/$defs/CardSettingsEvent` |
+| Card reset / reset undo | `schemas/data.schema.json#/$defs/CardReset`, `#/$defs/CardResetUndo` |
 | Preserved version 1 answer | `schemas/data.schema.json#/$defs/LegacyAnswer` |
 
 These schemas document structure; they are not automatically invoked by the
@@ -404,6 +405,49 @@ card resumes its saved queue type without resetting its memory state. Removing
 the suspension override restores the imported suspension status. Retired cards
 remain excluded regardless of overrides.
 
+### Card reset: `reset` and `reset_undo`
+
+**Reset to new** in the card editor or card browser (Anki's Forget) appends a
+`reset` event for each card:
+
+```text
+format_version: 2
+kind: reset
+id: <random event UUID>
+device_id: computer | android
+card_id, import_id
+parent: <the card's latest answer/reset/undo UUID, or import:<import_id>:<card_id>>
+review_time_ms
+previous_state: <complete state the reset replaces>
+state: <new-card state: state 0, queue 0, anki_due = new-queue position>
+```
+
+The new state clears memory (stability, difficulty, intervals) and keeps `reps` and
+`lapses`. `anki_due` places the card after every new card already queued. A reset
+competes for the card's latest state exactly like an answer (greatest
+`(review_time_ms, id)`), and its `review_time_ms` is at least one past the event it
+replaces, so it wins even on a slow clock.
+
+**Undo reset** appends a `reset_undo` while the reset is still the card's latest
+event:
+
+```text
+kind: reset_undo
+id, device_id, card_id, import_id, review_time_ms
+parent: <the reset's id>
+undoes: <the reset's id>
+state: <the reset's previous_state>
+```
+
+Logs stay append-only, so an undo never deletes the reset; the pair records that the
+card was reset and restored. Neither event is a review: they have no rating or
+scheduler configuration, do not consume daily allowances, and are left out of recall
+analytics. The card editor's review history lists them. Training follows the winning
+chain through them and drops every review before the card's last reset that no
+`reset_undo` cancels, so the card's history starts again with its next (new) answer.
+A reset also counts as a local schedule for imports: like an answer, it keeps a
+reimport from replacing the card's baseline.
+
 ## Import report and local caches
 
 `imports/<revision>/report.json` contains `notes`, `cards`, `review_events`,
@@ -473,7 +517,8 @@ A new answer may carry `profile_id` to identify its effective profile at review
 time. Its immutable `scheduler_config_id` still records the actual interval
 parameters, independent of subsequent profile edits. The trainer reads all
 monthly logs, deduplicates IDs, selects the winning answer ancestry and excludes
-manual/rescheduling observations. It groups histories by the current profile
+manual/rescheduling observations. A card's history restarts after its last reset
+that was not undone (`reset_histories_restarted` counts those cards). It groups histories by the current profile
 assignment, including card-specific overrides. It can update `data/weights.json` but
 never rewrites configuration, answers, card states, imported baselines, or scheduler archives.
 Training keeps same-day reviews as history inputs, but excludes zero-gap

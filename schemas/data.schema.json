@@ -368,7 +368,9 @@
         {"$ref": "#/$defs/SchedulingBaseline"},
         {"$ref": "#/$defs/Answer"},
         {"$ref": "#/$defs/LegacyAnswer"},
-        {"$ref": "#/$defs/CardSettingsEvent"}
+        {"$ref": "#/$defs/CardSettingsEvent"},
+        {"$ref": "#/$defs/CardReset"},
+        {"$ref": "#/$defs/CardResetUndo"}
       ]
     },
     "ImportReport": {
@@ -462,6 +464,40 @@
         "time_ms",
         "changes"
       ]
+    },
+    "CardReset": {
+      "type": "object",
+      "description": "Reset to new (Anki's Forget). Competes for the card's latest state like an answer; training restarts the card's history after it unless a reset_undo cancels it.",
+      "properties": {
+        "format_version": {"const": 2},
+        "kind": {"const": "reset"},
+        "id": {"type": "string", "format": "uuid"},
+        "device_id": {"$ref": "#/$defs/Device"},
+        "card_id": {"type": "string", "minLength": 1},
+        "import_id": {"type": "string"},
+        "parent": {"type": "string", "description": "The event whose state this replaces (an answer, reset or undo UUID), or import:<import_id>:<card_id>."},
+        "review_time_ms": {"type": "integer", "minimum": 0},
+        "previous_state": {"$ref": "#/$defs/State", "description": "The card's state before the reset; an undo restores it."},
+        "state": {"$ref": "#/$defs/State", "description": "A new-card state (state 0, queue 0) placed at the end of the new queue by anki_due."}
+      },
+      "required": ["format_version", "kind", "id", "device_id", "card_id", "import_id", "parent", "review_time_ms", "previous_state", "state"]
+    },
+    "CardResetUndo": {
+      "type": "object",
+      "description": "Undoes a reset that was still the card's latest event by restoring the reset's previous_state.",
+      "properties": {
+        "format_version": {"const": 2},
+        "kind": {"const": "reset_undo"},
+        "id": {"type": "string", "format": "uuid"},
+        "device_id": {"$ref": "#/$defs/Device"},
+        "card_id": {"type": "string", "minLength": 1},
+        "import_id": {"type": "string"},
+        "parent": {"type": "string", "description": "The reset undone; equal to undoes."},
+        "undoes": {"type": "string", "format": "uuid"},
+        "review_time_ms": {"type": "integer", "minimum": 0},
+        "state": {"$ref": "#/$defs/State"}
+      },
+      "required": ["format_version", "kind", "id", "device_id", "card_id", "import_id", "parent", "undoes", "review_time_ms", "state"]
     }
   }
 }

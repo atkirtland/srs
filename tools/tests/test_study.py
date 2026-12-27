@@ -280,6 +280,25 @@ class StudyTests(unittest.TestCase):
         self.write_events([answer('child','missing',first)])
         with self.assertRaisesRegex(ValueError,'Missing parent'):training.prepare(self.data,self.study,'vocab')
 
+    def test_training_restarts_history_after_a_reset_unless_it_was_undone(self):
+        events=self.training_fixture();first=events[-1]['review_time_ms']+86400000
+        root='import:original:card-0'
+        def answer(id,parent,time,rating=3,was_new=False):return dict(kind='answer',format_version=2,id=id,card_id='card-0',import_id='original',parent=parent,review_time_ms=time,rating=rating,was_new=was_new)
+        def reset(id,parent,time):return dict(kind='reset',format_version=2,id=id,card_id='card-0',import_id='original',parent=parent,review_time_ms=time,previous_state={},state={})
+        self.write_events([answer('a1',root,first),reset('r1','a1',first+1000),
+                           answer('a2','r1',first+86400000,rating=1,was_new=True),answer('a3','a2',first+3*86400000,rating=3)])
+        c,m,sequences,stats=training.prepare(self.data,self.study,'vocab')
+        self.assertEqual(sequences[0],[(1,0),(3,2)],'imported and pre-reset reviews are dropped')
+        self.assertEqual(stats['reset_histories_restarted'],1)
+        self.assertEqual(stats['reviews'],54*22+2)
+        # An undone reset leaves the whole history in place.
+        self.write_events([answer('a1',root,first),reset('r1','a1',first+1000),
+                           dict(kind='reset_undo',format_version=2,id='u1',card_id='card-0',import_id='original',parent='r1',undoes='r1',review_time_ms=first+2000,state={}),
+                           answer('a2','u1',first+86400000)])
+        c,m,sequences,stats=training.prepare(self.data,self.study,'vocab')
+        self.assertEqual(len(sequences[0]),22+2)
+        self.assertEqual(stats['reset_histories_restarted'],0)
+
     def test_same_day_reviews_are_history_inputs_but_never_prediction_targets(self):
         from fsrs_rs_python import FSRS, DEFAULT_PARAMETERS, FSRSItem, FSRSReview
         sequence=[(3,0),(3,2),(1,0),(3,0),(4,7)]

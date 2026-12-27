@@ -124,7 +124,8 @@ def read_events(data_dir):
             kind = event.get("kind", "answer")
             if kind == "historical_review":
                 logged.add(event["id"])
-            elif kind == "answer":
+            elif kind in ("answer", "reset", "reset_undo"):
+                # A reset also replaces the imported schedule with a local one.
                 answered.add(event.get("card_id"))
     return logged, answered
 

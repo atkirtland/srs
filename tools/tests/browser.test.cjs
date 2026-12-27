@@ -531,6 +531,45 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   events=logs[0].text.trim().split('\n').map(JSON.parse);
   assert.deepEqual(events[3].changes,{suspended:false});
   assert.equal(events.filter(e=>e.kind==='answer').length,2,'settings do not create answers');
+  // Reset to new from the card editor, then undo it.
+  for(let i=0;i<100&&!button('Reset to new');i++)await tick();
+  const lastAnswer=events.filter(e=>e.kind==='answer'&&e.card_id==='card-1').at(-1);
+  button('Reset to new').onclick();
+  assert.equal(events.length,logs[0].text.trim().split('\n').length,'the first click only asks for confirmation');
+  await button('Confirm reset to new').onclick();
+  events=logs[0].text.trim().split('\n').map(JSON.parse);
+  const resetEvent=events.at(-1);
+  assert.equal(resetEvent.kind,'reset');assert.equal(resetEvent.card_id,'card-1');
+  assert.equal(resetEvent.parent,lastAnswer.id);assert.deepEqual(resetEvent.previous_state,lastAnswer.state);
+  assert.deepEqual([resetEvent.state.state,resetEvent.state.queue,resetEvent.state.reps],[0,0,lastAnswer.state.reps]);
+  assert.equal(root.querySelectorAll('div').find(e=>e.attr?.role==='status'&&/^Reset 1 card to new/.test(e.textContent))?.textContent,'Reset 1 card to new.');
+  for(let i=0;i<100&&!button('Undo reset');i++)await tick();
+  await button('Undo reset').onclick();
+  events=logs[0].text.trim().split('\n').map(JSON.parse);
+  const undoEvent=events.at(-1);
+  assert.equal(undoEvent.kind,'reset_undo');assert.equal(undoEvent.undoes,resetEvent.id);assert.equal(undoEvent.parent,resetEvent.id);
+  assert.deepEqual(undoEvent.state,lastAnswer.state,'undo restores the schedule from before the reset');
+  assert.ok(undoEvent.review_time_ms>resetEvent.review_time_ms);
+  for(let i=0;i<100&&!button('Reset to new');i++)await tick();
+  assert.ok(!button('Undo reset'),'nothing left to undo');
+  // Reset every matching card from the browser, then undo the whole batch.
+  search('');
+  const resetAll=button('Reset to new…');resetAll.onclick();
+  assert.equal(resetAll.textContent,'Confirm: reset 2 cards to new','new cards are left out');
+  assert.match(root.querySelectorAll('div').find(e=>e.className.includes('srs-reset-status')).textContent,/Skipped: 1 already new\.$/);
+  const logLength=events.length;
+  await resetAll.onclick();
+  events=logs[0].text.trim().split('\n').map(JSON.parse);
+  const batch=events.slice(logLength);
+  assert.deepEqual(batch.map(e=>[e.kind,e.card_id]).sort(),[['reset','card-0'],['reset','card-1']]);
+  assert.deepEqual(batch.map(e=>e.state.anki_due).sort(),[day+1,day+2],'reset cards join the end of the new queue');
+  for(let i=0;i<100&&!root.querySelectorAll('span').some(e=>e.textContent.startsWith('Last reset: 2 cards'));i++)await tick();
+  await root.querySelectorAll('div').find(e=>e.className.includes('srs-reset-status')).querySelectorAll('button')[0].onclick();
+  events=logs[0].text.trim().split('\n').map(JSON.parse);
+  const undone=events.slice(logLength+2);
+  assert.deepEqual(undone.map(e=>e.kind),['reset_undo','reset_undo']);
+  for(const e of undone)assert.deepEqual(e.state,batch.find(r=>r.id===e.undoes).previous_state);
+  assert.ok(!root.querySelectorAll('span').some(e=>e.textContent.startsWith('Last reset')),'the batch undo is gone once used');
   assert.deepEqual(JSON.parse(files.get(cardPath).text).map(c=>c.id),priorIds);
   search('is:error');
   const cancelledCheck=button('Check content').onclick();
@@ -2337,4 +2376,72 @@ test('the morning state is the parent of the first answer today',async()=>{
   assert.equal(SRS.morningDueDay(card('card-2'),new Map([['card-2',{unknown:{...t3,early:true}}]]),day,timing),null);
   assert.equal(SRS.morningDueDay(card('card-9'),morning,day,timing),day-1,'no events: the catalog');
   index.close();
+});
+
+// Reset to new (Anki's Forget) and its undo.
+const resetFixture=()=>{
+  const first=answer('11111111-1111-4111-8111-111111111111',now-1000);
+  const card={id:'card-0'},m=manifest();
+  const reset=SRS.resetEvent({card,value:{state:first.state,parent:first.id},position:7,now,deviceId:'computer',manifest:m});
+  return {first,card,m,reset,undo:SRS.resetUndoEvent({reset,now:now-5,deviceId:'computer'})};
+};
+test('reset events carry a new-card state and the state they replace; undos restore it',()=>{
+  const {first,reset,undo}=resetFixture();
+  assert.equal(SRS.validateEvent(reset,'import'),reset);assert.equal(SRS.validateEvent(undo,'import'),undo);
+  assert.deepEqual(reset.previous_state,first.state);assert.equal(reset.parent,first.id);
+  assert.deepEqual([reset.state.state,reset.state.queue,reset.state.anki_due,reset.state.stability,reset.state.reps,reset.state.lapses],
+    [0,0,7,0,first.state.reps,first.state.lapses],'counts are kept, memory is cleared, and the card joins the new queue');
+  assert.ok(!('last_review' in reset.state));
+  assert.deepEqual(undo.state,first.state);assert.equal(undo.parent,reset.id);assert.equal(undo.undoes,reset.id);
+  assert.equal(undo.review_time_ms,reset.review_time_ms+1,'an undo always sorts after its reset, even on a slow clock');
+  assert.throws(()=>SRS.validateEvent({...reset,state:{...reset.state,state:1}},'import'),/must be new/);
+  assert.throws(()=>SRS.validateEvent({...reset,previous_state:undefined},'import'),/Invalid scheduler state/);
+  assert.throws(()=>SRS.validateEvent({...reset,import_id:'other'},'import'),/Invalid card reset/);
+  assert.throws(()=>SRS.validateEvent({...undo,parent:first.id},'import'),/directly follow/);
+  assert.equal(SRS.isAnswerEvent(reset),false);assert.equal(SRS.isStateEvent(reset),true);assert.equal(SRS.isStateEvent(undo),true);
+  assert.equal(SRS.isAnswerEvent({rating:3}),true,'version 1 answers have no kind');
+  assert.equal(SRS.reviewObservation(reset),false,'resets are not recall attempts');
+  assert.match(SRS.reviewHistoryLine(reset),/Reset to new · Local$/);assert.match(SRS.reviewHistoryLine(undo),/Reset undone · Local$/);
+});
+test('planReset skips new and retired cards and appends to the end of the new queue',()=>{
+  const cs=cards([0,2,1,2]);cs[3].retired=true;cs[0].baseline.anki_due=41;
+  const plan=SRS.planReset(cs,states(cs));
+  assert.deepEqual(plan.chosen.map(c=>[c.card.id,c.position]),[['card-1',42],['card-2',43]]);
+  assert.deepEqual([...plan.skipped],[['already new',1],['retired',1]]);
+  assert.deepEqual([...SRS.planReset([{id:'x'}],new Map()).skipped],[['without a schedule',1]]);
+});
+test('a batch of events is written with one read and append per log file, and retries are idempotent',async()=>{
+  const files=new Map();let reads=0,appends=0;
+  const store={read:async p=>{reads++;return files.get(p)??null;},create:async(p,t)=>files.set(p,t),append:async(p,t)=>{appends++;files.set(p,files.get(p)+t);}};
+  const {reset,undo}=resetFixture(),other={...reset,id:'33333333-3333-4333-8333-333333333333',review_time_ms:Date.parse('2026-12-01T00:00:00Z')};
+  await SRS.appendReview(store,'reviews',{...answer(),device_id:'computer'});reads=0;
+  assert.deepEqual(await SRS.appendReviews(store,'reviews',[reset,undo,other]),['reviews/computer-2026-11.jsonl','reviews/computer-2026-12.jsonl']);
+  assert.equal(appends,1,'one append for the November events');
+  assert.deepEqual(files.get('reviews/computer-2026-11.jsonl').trim().split('\n').map(JSON.parse).map(e=>e.kind),['answer','reset','reset_undo']);
+  const before=files.get('reviews/computer-2026-11.jsonl');
+  await SRS.appendReviews(store,'reviews',[reset,undo]);
+  assert.equal(files.get('reviews/computer-2026-11.jsonl'),before,'events already logged are not written twice');
+  await assert.rejects(SRS.appendReviews(store,'reviews',[{...reset,parent:'import:import:card-0'}]),/ID collision/);
+  await assert.rejects(SRS.appendReview(store,'reviews',[reset,other]),/share a log file/);
+});
+test('a reset becomes the latest state, does not count toward daily limits, and its undo restores the state',async()=>{
+  const {first,reset,undo}=resetFixture();
+  const index=await SRS.ReviewIndex.open(`reset-${crypto.randomUUID()}`,'import',timing,indexedDB);
+  const path='reviews/computer-2026-11.jsonl';let text=JSON.stringify(first)+'\n'+JSON.stringify(reset)+'\n';
+  await index.sync([{path,stat:{mtime:1,size:text.length}}],()=>text,new Set(['card-0']));
+  assert.equal((await index.latest()).get('card-0').id,reset.id);
+  assert.equal(await index.introducedToday(now),1,'only the answer introduced the card');
+  assert.deepEqual((await index.reviewsFor('card-0')).map(e=>e.kind),['reset','answer']);
+  const morning=await index.morningLatest(now);
+  assert.equal(morning.get('card-0'),null,'the state before today\'s first event is the imported baseline');
+  text+=JSON.stringify(undo)+'\n';
+  await index.sync([{path,stat:{mtime:2,size:text.length}}],()=>text,new Set(['card-0']));
+  const latest=(await index.latest()).get('card-0');
+  assert.equal(latest.id,undo.id);assert.deepEqual(latest.state,first.state);
+  index.close();
+  // Today's reset uses none of a deck's review or new allowance.
+  const m=studied(manifest()),cs=cards([2,2]);m.study.decks.parent.review_limit=1;
+  const resetToday={...reset,card_id:'card-1',state:{...reset.state},previous_state:cs[1].baseline};
+  assert.equal(deckCounts(cs,m,now,[resetToday]).parent.review,1);
+  assert.equal(SRS.reviewQueueV2(cs,states(cs),[resetToday],m,now,{deckId:'parent'}).review,1);
 });

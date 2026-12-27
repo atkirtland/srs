@@ -29,7 +29,7 @@ def events_from_logs(data):
                 if not isinstance(key,str) or not key:
                     raise ValueError('Missing event identity')
                 kind=event.get('kind','answer')
-                if kind not in ('answer','historical_review','scheduling_baseline','card_settings'):
+                if kind not in ('answer','historical_review','scheduling_baseline','card_settings','reset','reset_undo'):
                     raise ValueError('Unknown event kind')
                 timestamp=event.get('time_ms') if kind=='card_settings' else event.get('review_time_ms')
                 if type(timestamp) is not int or timestamp < 0:
@@ -65,7 +65,24 @@ def study_day(timestamp, timing):
     return local.date() - timedelta(days=int(local.hour < timing['rollover_hour']))
 
 
+STATE_EVENTS = ('answer', 'reset', 'reset_undo')
+
+
+def after_last_reset(chain):
+    """The part of one card's winning chain after its last reset that was not undone,
+    as answers only. Returns (answers, whether a reset cut the history)."""
+    undone = {event['undoes'] for event in chain if event.get('kind') == 'reset_undo'}
+    start, cut = 0, False
+    for index, event in enumerate(chain):
+        if event.get('kind') == 'reset' and event['id'] not in undone:
+            start, cut = index + 1, True
+    return [event for event in chain[start:] if event.get('kind', 'answer') == 'answer'], cut
+
+
 def histories(events, known_cards, import_id):
+    """Each card's training history: imported observations, then the winning chain of
+    local answers. A reset (not undone) starts the history afresh after it, like Anki's
+    Forget. Also returns losing-branch answer counts and the cards a reset cut."""
     imported, answers = defaultdict(list), defaultdict(dict)
     for event in events:
         kind = event.get('kind', 'answer')
@@ -76,11 +93,11 @@ def histories(events, known_cards, import_id):
         if kind == 'historical_review':
             if event.get('review_type') in (0, 1, 2, 3) and event.get('rating') in (1, 2, 3, 4):
                 imported[event['card_id']].append(event)
-        elif kind == 'answer':
-            if event.get('rating') not in (1, 2, 3, 4) or event.get('import_id') != import_id:
+        elif kind in STATE_EVENTS:
+            if kind == 'answer' and event.get('rating') not in (1, 2, 3, 4) or event.get('import_id') != import_id:
                 raise ValueError('Invalid or incompatible answer in training history')
             answers[event['card_id']][event['id']] = event
-    result, branches = {}, {}
+    result, branches, reset = {}, {}, set()
     for cid in known_cards:
         observations = sorted(imported[cid], key=lambda e:(e['review_time_ms'], e['id']))
         nodes = answers[cid]
@@ -102,11 +119,16 @@ def histories(events, known_cards, import_id):
                     raise ValueError('Answer history goes backwards in time')
                 cursor = prior
             branch.reverse()
-            branches[cid] = len(nodes) - len(branch)
+            in_branch = {event['id'] for event in branch}
+            branches[cid] = sum(1 for event in nodes.values() if event['id'] not in in_branch and event.get('kind', 'answer') == 'answer')
             if observations and branch[0]['review_time_ms'] < observations[-1]['review_time_ms']:
                 raise ValueError('Local answer predates imported history')
+            branch, cut = after_last_reset(branch)
+            if cut:
+                observations = []
+                reset.add(cid)
         result[cid] = observations + branch
-    return result, branches
+    return result, branches, reset
 
 
 def prepare(data, study_path, profile, vault=None):
@@ -121,7 +143,7 @@ def prepare(data, study_path, profile, vault=None):
     elif any('properties' in srs.canonical(r['filter']) or 'tags' in srs.canonical(r['filter']) or 'tag_prefixes' in srs.canonical(r['filter']) for r in config.get('profile_rules', [])):
         raise ValueError('--vault is required for property/tag profile rules')
     selected = {c['id'] for c in cards if study.profile_id(c, config, manifest) == profile}
-    history, branches = histories(events, {c['id'] for c in cards}, manifest['import_id'])
+    history, branches, reset = histories(events, {c['id'] for c in cards}, manifest['import_id'])
     sequences, incomplete, count = [], 0, 0
     for cid in sorted(selected):
         values = history[cid]
@@ -141,7 +163,8 @@ def prepare(data, study_path, profile, vault=None):
             reviews.append((event['rating'], delta)); previous = today
         sequences.append(reviews); count += len(reviews)
     return config, manifest, sequences, {'cards':len(sequences), 'reviews':count,
-                                        'incomplete_histories_excluded':incomplete, 'losing_branch_answers_excluded':sum(branches.get(cid,0) for cid in selected)}
+                                        'incomplete_histories_excluded':incomplete, 'losing_branch_answers_excluded':sum(branches.get(cid,0) for cid in selected),
+                                        'reset_histories_restarted':len(reset & selected)}
 
 
 def training_items(sequences):
