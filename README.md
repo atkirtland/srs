@@ -1,10 +1,38 @@
 # Obsidian SRS
 
-Review cards from your Obsidian notes, CSV files, and callouts on desktop or
-Android. Requires Obsidian and Dataview with JavaScript queries enabled.
-Python and Node are only needed for desktop tools.
+Spaced-repetition review for the cards in your Obsidian vault: Markdown notes, CSV
+files, and callouts, scheduled with FSRS. It runs inside Obsidian and works the same
+on desktop and Android.
 
-## Open the reviewer
+![Reviewing an image-occlusion card](docs/images/review-screen.png)
+
+## Features
+
+- **The same reviewer on desktop and Android.** Every screen and feature works on
+  both, and your study data travels with your vault sync. Python and Node are only
+  needed for the optional desktop tools.
+- **Cards from your notes.** Markdown notes, CSV rows, and `[!srs]` callouts become
+  cards through templates you define. Sync keeps them matched to your notes and
+  keeps their review history.
+- **FSRS scheduling** with per-profile weights you can
+  [train on your own history](#train-fsrs).
+- **Cards browser** with one search language for decks and searches, previews,
+  tags, suspension, review history, and on-demand sessions.
+- **Analytics** for recall, time spent, and repeated Again answers.
+- **Keyboard and gamepad** review, with buttons you can remap on each device.
+- **Add notes from forms** that append to your CSV files and warn about duplicates.
+- **[Import from Anki](#import-from-anki)** with schedules and review history.
+
+![Deck list with new, learning, and review counts](docs/images/deck-screen.png)
+
+## Requirements
+
+- Obsidian with the Dataview plugin, with JavaScript queries enabled
+- Python and Node only for the desktop tools (Anki import, FSRS training)
+
+## Quick start
+
+### 1. Open the reviewer
 
 Put this folder at `srs/` in your vault and add this to a note:
 
@@ -14,30 +42,10 @@ await dv.view("srs", { root: "srs" });
 ```
 ````
 
-Use your folder name for both paths. The reviewer's code lives in `tools/browser/`, so keep
-that folder alongside `view.js` on every device. Select a deck to study.
-**Bury** skips a card for the session; **Suspend** removes it from review until
-unsuspended in **Cards** (Undo appears right after); **Undo review** reverses the latest answer
-when it is still the card's latest state and the last event in that device's log.
-**Cards** provides search, previews, suspension, tags, and review history.
-Filter by note to see the cards from one vault file. **Review these cards** starts
-an on-demand session with the due cards among the current results, in the current
-sort order. Toggles beside the button add new, not-yet-due, or suspended cards;
-**Review now** reviews one card whatever its status. Suspended cards stay suspended
-after an answer. Answers reschedule normally; early
-answers don't use up the daily review limit and are left out of recall analytics.
-**Reset to new** (like Anki's Forget) returns cards to the end of the new queue, so
-cards you have lost come back at each deck's daily new-card pace. Use it on one card
-in the card editor, or on every result of a search with **Reset to new…** above the
-results; both ask for a second click. Review history and repetition and lapse counts
-are kept, and **Undo reset** restores the earlier schedule exactly as long as the card
-hasn't been answered since.
-**Analytics** shows recall, time spent, and repeated Again answers.
-While reviewing, Space or Enter shows the answer, then 1–4 rate it (Space or Enter = Good).
-A standard gamepad works too: A shows the answer then rates Good, B Again, X Hard, Y Easy.
-**Tools → Review buttons** sets other keys or controller buttons (including Undo) for each device.
+Use your folder name for both paths. The reviewer's code lives in `tools/browser/`,
+so keep that folder alongside `view.js` on every device.
 
-## Set up
+### 2. Set up
 
 From this folder, copy the local settings without overwriting existing files:
 
@@ -49,10 +57,10 @@ Set `vault` to your vault directory, or leave it null to use this folder's paren
 Leave `timezone` null to use the system timezone. Local configuration and study
 data are ignored by Git; only synthetic `*.example.json` files are tracked.
 
-Choose one starting point:
+### 3. Add cards
 
-- **Anki:** follow the import commands below.
-- **Without Anki:** copy `sources`, `cards`, `decks`, and `profile-rules` examples
+- **Coming from Anki:** follow [Import from Anki](#import-from-anki).
+- **Starting fresh:** copy `sources`, `cards`, `decks`, and `profile-rules` examples
   from `config/*.example.json` to matching `.json` filenames. Create `data/` and
   copy `config/profiles.example.json` to `config/profiles.json` and
   `config/weights.example.json` to `data/weights.json`. Supply
@@ -60,50 +68,9 @@ Choose one starting point:
   the source rules. The example weights are synthetic; train or supply your own
   profile before using them for study.
 
-## Add and update cards
-
-Edit `config/sources.json` for source paths and fields, `config/cards.json` for
-templates, and `config/decks.json` for deck filters. **Sources** shows the current
-rules; **New deck** and **Edit** change deck membership. Decks and the Cards screen
-use one search language; [QUERY.md](QUERY.md) lists its terms.
-
-- **Sources → Sync all / Sync** (per source rule or file, also in the card menu):
-  match cards to your notes and templates. Sync adds new cards, retires cards
-  that are no longer generated, and restores retired cards that are generated
-  again, keeping schedules and history. It asks before retiring, then a popup lists what changed.
-- **Sources → Delete retired…** (all, or per source rule): permanently delete
-  retired cards after a preview. Cards whose notes were deleted from the vault are
-  selected by default; notes still in the vault and cards with review history are
-  opt-in. Review logs are not changed.
-- **Tools → Check content:** find missing fields, sources, and template errors.
-- **Reload reviewer:** reload existing data without discovering new cards.
-
-### CSV notes
-
-You don't need to edit CSV files by hand:
-
-- **Add note** (in the top bar, or beside a CSV file in **Sources**) opens a form
-  with a box per column. Columns that a required field reads are marked `*`.
-  Saving appends the row with a new `srs_note_id` and syncs that file, so the new
-  cards are in the catalog and decks at once (as new cards, under the usual
-  new-card limits). The form stays open for the next note. Choosing another file
-  clears the form; if you've typed anything, it asks first.
-- **Note fields** in the card editor edits a CSV card's row in place, then syncs the
-  file. Only that row changes; the rest of the file keeps its quoting and line endings.
-- Both forms warn about possible duplicates: rows in any configured CSV file with
-  the same text in the rule's key column (by default, the column its first required
-  field reads), ignoring case, spacing and HTML tags. Set `duplicate_fields` on a
-  source rule to choose other columns. The warning doesn't block saving.
-
-To enroll a Markdown note, add a blank `srs_note_id:` frontmatter field.
-CSV rows and `[!srs]` / `[!anki]` blocks enroll automatically under matching source
-rules. Sync fills missing IDs. Keep IDs, source-rule keys, and template keys
-stable when editing. When moving a note between source rules, sync all and map its
-old templates to destination templates in the dialog to preserve card history.
-
-Run maintenance on one syncing device at a time. Choose a distinct **Device**
-value on each device, sync the vault, `config/`, and all of `data/`, and let syncing
-finish before switching devices. **Tools → Rebuild local index** rebuilds caches.
+Then open the reviewer, run **Sources → Sync all**, and pick a deck.
+[USAGE.md](USAGE.md) covers reviewing, the Cards browser, keys and controllers,
+and keeping cards in sync with your notes.
 
 ## Import from Anki
 
@@ -162,5 +129,7 @@ The first command previews; `--apply` updates the profile for future answers.
 Existing due dates and history stay intact. Training needs 1,000 eligible
 long-term examples by default.
 
-[Architecture and configuration](ARCHITECTURE.md) · [Data formats](DATA_FORMAT.md) ·
+## More
+
+[Usage](USAGE.md) · [Architecture and configuration](ARCHITECTURE.md) · [Data formats](DATA_FORMAT.md) ·
 [Development commands](tools/README.md) · [TODO](TODO.md)
