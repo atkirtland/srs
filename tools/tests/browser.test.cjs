@@ -351,6 +351,61 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   const button=text=>root.querySelectorAll('button').find(b=>b.textContent===text);
   for(let i=0;i<100&&!button('Review');i++)await tick();
   assert.ok(button('Review'),'default deck homepage appears');
+  {
+  const copies=new Map(), folders=new Set();
+  const paths=()=>[...files.keys(),...copies.keys()];
+  const adapter=vault.adapter={
+    list:async p=>{
+      const children=paths().filter(k=>k.startsWith(p+'/'));
+      const direct=children.filter(k=>!k.slice(p.length+1).includes('/'));
+      return {files:direct,folders:[...new Set(children.filter(k=>!direct.includes(k)).map(k=>k.slice(0,k.indexOf('/',p.length+1))))]};
+    },
+    stat:async p=>({type:'file',...files.get(p).stat}),
+    exists:async p=>folders.has(p)||copies.has(p),mkdir:async p=>folders.add(p),
+    rename:async(a,b)=>{copies.set(b,copies.get(a));copies.delete(a);},
+    remove:async p=>copies.delete(p),
+    readBinary:async p=>copies.get(p)??new TextEncoder().encode(files.get(p).text).buffer,
+    writeBinary:async(p,b)=>copies.set(p,b.slice(0)),write:async(p,t)=>copies.set(p,t)
+  };
+  const backup=button('Backup');
+  await backup.onclick();
+  const archives=()=>[...copies.keys()].filter(k=>k.endsWith('.zip'));
+  assert.equal(copies.size,1);
+  const path=archives()[0];
+  assert.match(path,/^srs\/\.backups\/srs-2026-11-14T16-00-00\.000Z-[a-f0-9]{8}\.zip$/);
+  const zip=Buffer.from(copies.get(path));
+  const extracted=new Map();
+  let pos=0;
+  while(zip.readUInt32LE(pos)===0x04034b50){
+    const size=zip.readUInt32LE(pos+18),nameLength=zip.readUInt16LE(pos+26);
+    const key=zip.toString('utf8',pos+30,pos+30+nameLength);
+    pos+=30+nameLength+zip.readUInt16LE(pos+28);
+    extracted.set(key,require('node:zlib').inflateRawSync(zip.subarray(pos,pos+size)).toString());
+    pos+=size;
+  }
+  assert.equal(zip.readUInt32LE(pos),0x02014b50);
+  assert.equal(zip.readUInt32LE(zip.length-22),0x06054b50);
+  assert.equal(zip.readUInt16LE(zip.length-12),extracted.size);
+  for(const [key,file] of files)if(key.startsWith('srs/'))
+    assert.equal(extracted.get(key.slice(4)),file.text);
+  assert.equal(extracted.size,files.size,'excludes external CSV and adds one completion marker');
+  assert.equal(JSON.parse(extracted.get('complete.json')).created,new Date(now).toISOString());
+  const write=adapter.writeBinary;
+  adapter.writeBinary=async(p,b)=>{await write(p,b);new Uint8Array(copies.get(p))[0]^=1;};
+  await backup.onclick();
+  assert.equal(copies.size,1);
+  assert.ok(root.querySelectorAll('div').some(e=>e.textContent.includes('verification failed')));
+  adapter.writeBinary=async(p,b)=>{await write(p,b);files.get(cardPath).stat.mtime++;};
+  await backup.onclick();
+  assert.equal(copies.size,1);
+  assert.ok(root.querySelectorAll('div').some(e=>e.textContent.includes('changed during backup')));
+  assert.equal(backup.disabled,false);
+  adapter.writeBinary=write;
+  await backup.onclick();
+  assert.equal(archives().length,2);
+  assert.deepEqual(Buffer.from(copies.get(path)),zip);
+  }
+
   assert.equal(reads.filter(p=>p==='vocab.csv').length,0,'homepage does not read or render source content');
   assert.ok(root.querySelectorAll('div').some(e=>e.textContent.includes('3 unchecked')));
   for(const cleanup of cleanups.splice(0))cleanup();root.empty();

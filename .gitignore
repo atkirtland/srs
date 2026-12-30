@@ -17,3 +17,6 @@ temp/
 /anki-review-import.json
 
 /training.json
+
+/backups/
+/.backups/

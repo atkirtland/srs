@@ -33,6 +33,8 @@ export function install(ctx) {
     const deviceSelect = toolBody.createEl("select",{attr:{"aria-label":"This device"}});Object.assign(ctx,{deviceSelect});
     const refresh = toolBody.createEl("button",{text:"Reload reviewer"});Object.assign(ctx,{refresh});
     const rebuild = toolBody.createEl("button",{text:"Rebuild local index"});Object.assign(ctx,{rebuild});
+    ctx.backup = toolBody.createEl("button",{text:"Backup",attr:{title:"Save SRS data and configuration as a timestamped ZIP in .backups. Excludes external notes and media."}});
+    ctx.backupStatus = toolBody.createDiv({attr:{role:"status"}});
     const content = host.createDiv({cls:"srs-content"});Object.assign(ctx,{content});
     const context = content.createDiv({cls:"srs-context"});Object.assign(ctx,{context});
     const counts = content.createDiv({cls:"srs-counts"}), homepage = content.createDiv();Object.assign(ctx,{counts,homepage});

@@ -150,3 +150,22 @@ You don't need to edit CSV files by hand:
 Run maintenance on one syncing device at a time. Choose a distinct **Device**
 value on each device, sync the vault, `config/`, and all of `data/`, and let syncing
 finish before switching devices. **Tools → Rebuild local index** rebuilds caches.
+
+## Backups
+
+After sync finishes, choose **Tools → Backup** and keep the reviewer open.
+Each run creates one ZIP in `<SRS root>/.backups/`. Enable **Show hidden files**
+in your file manager to see it. The filename includes the UTC creation time
+and a random suffix, for example `srs-2026-12-30T18-05-09.123Z-a1b2c3d4.zip`.
+The archive contains `data/`, `config/` and a timestamped `complete.json` inventory. This includes review history, cards, weights, settings and any local
+configuration files in those directories. External Markdown notes, CSV sources,
+media, unsaved edits and device preferences are separate.
+
+The reviewer verifies the saved archive and checks for source changes before
+renaming the temporary file to `.zip`. Ignore leftover `.partial` files.
+Hidden folders may be skipped by sync tools. Keep a copy outside the vault.
+
+To restore, close the reviewer on all devices and pause sync. Extract the ZIP outside
+the vault. Move the current `data/` and `config/` aside and copy both extracted folders
+into the SRS root. Reopen the reviewer and choose **Tools → Rebuild local index**.
+Check the restored decks and history before resuming sync.
