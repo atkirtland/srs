@@ -14,19 +14,18 @@ export function installBackupManager(ctx,clearIndexes) {
   const backup = title.createEl("button",{text:"Backup",attr:{title:"Save an increment or create a full ZIP if a matching base is unavailable."}});
   const fullBackup = title.createEl("button",{text:"Full backup",attr:{title:"Create a standalone ZIP of all saved SRS data and configuration."}});
   const refresh=title.createEl("button",{text:"Refresh list"});
-  const close=title.createEl("button",{text:"Close"});
   function showManager(open) {
     panel.hidden=!open;
+    ctx.syncToolbar();
     ctx.host.setAttribute("data-backups",String(open));
     if (open) {
       panel.scrollTop=0;
-      close.focus?.();
+      refresh.focus?.();
     } else {
       generation++;
-      ctx.toolBody.parentElement?.querySelector("summary")?.focus();
     }
   }
-  close.onclick=()=>showManager(false);
+  ctx.leaveBackups=()=>{if(!panel.hidden)showManager(false);};
   const saveStatus=panel.createDiv({attr:{role:"status"}});
   const status=panel.createDiv({attr:{role:"status"}});
   const rows=panel.createDiv();
@@ -90,7 +89,7 @@ export function installBackupManager(ctx,clearIndexes) {
     }
     ctx.busy=true;
     ctx.host.inert=true;
-    ctx.backupManager.disabled=close.disabled=refresh.disabled=true;
+    ctx.backupManager.disabled=refresh.disabled=true;
     const progress=(n,total,label)=>{result.textContent=label+" "+n+" of "+total+"…";};
     try {
       await withStoreLock(identity,async()=>{
@@ -130,7 +129,7 @@ export function installBackupManager(ctx,clearIndexes) {
       if (!ctx.disposed) {
         ctx.host.inert=false;
         ctx.busy=false;
-        ctx.backupManager.disabled=close.disabled=refresh.disabled=false;
+        ctx.backupManager.disabled=refresh.disabled=false;
         if (ctx.pending) ctx.scheduleRefresh();
       }
     }
@@ -145,7 +144,8 @@ export function installBackupManager(ctx,clearIndexes) {
     if(ctx.busy)return;
     const status=saveStatus;
     ctx.busy=true;
-    refresh.disabled=close.disabled=fullBackup.disabled=backup.disabled=true;
+    ctx.host.inert=true;
+    refresh.disabled=fullBackup.disabled=backup.disabled=true;
     status.textContent="Checking saved SRS files…";
     try {
       const path=await withStoreLock(identity,()=>backupStore(adapter(),root,(done,total,label="Backing up")=>{
@@ -156,7 +156,8 @@ export function installBackupManager(ctx,clearIndexes) {
     } catch(error) {
       status.textContent=`Backup failed. ${error.message||error}`;
     } finally {
-      refresh.disabled=close.disabled=fullBackup.disabled=backup.disabled=false;
+      ctx.host.inert=false;
+      refresh.disabled=fullBackup.disabled=backup.disabled=false;
       ctx.busy=false;
     }
   }

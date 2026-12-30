@@ -473,9 +473,12 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   await button('Full backup').onclick();
   assert.equal(archives().length,5);
   assert.ok(!archives()[4].includes('-inc-'));
-  await button('Close').onclick();
+  assert.ok(!manager.querySelectorAll('button').some(b=>b.textContent==='Close'));
+  assert.equal(button('Decks').attr['aria-pressed'],'false');
+  button('Decks').onclick();
   assert.equal(manager.hidden,true);
   assert.equal(reviewer.attr['data-backups'],'false');
+  for(let i=0;i<100&&!button('New deck');i++)await tick();
   files.delete(history);
   }
 

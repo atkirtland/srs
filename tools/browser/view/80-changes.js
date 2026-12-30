@@ -40,8 +40,14 @@ export function install(ctx) {
         if(paths.some(path=>!path.startsWith(`${dataRoot}/reviews/`))){invalidateScanProgress();ctx.sourceGeneration++;ctx.operation++;ctx.checking=false;candidateSources.clear();ctx.taxonomy=null;ctx.presidents=null;resetQueues();}
         return true;
     }
-    home.onclick=()=>{ctx.operation++;ctx.checking=false;if(!leaveEditor())return;ctx.onDemand=null;ctx.panel="";ctx.managing=false;ctx.managerDirty=false;ctx.reviewing=false;ctx.selectedDeck=null;guardedDraw();};
-    manage.onclick=()=>{ctx.operation++;ctx.checking=false;if(!leaveEditor())return;ctx.onDemand=null;ctx.panel="";ctx.managing=true;ctx.managerDirty=false;guardedDraw();};
+    function navigate(){
+      ctx.leaveBackups();
+      ctx.operation++;
+      ctx.checking=false;
+      return leaveEditor();
+    }
+    home.onclick=()=>{if(!navigate())return;ctx.onDemand=null;ctx.panel="";ctx.managing=false;ctx.managerDirty=false;ctx.reviewing=false;ctx.selectedDeck=null;guardedDraw();};
+    manage.onclick=()=>{if(!navigate())return;ctx.onDemand=null;ctx.panel="";ctx.managing=true;ctx.managerDirty=false;guardedDraw();};
     refresh.onclick=()=>{if(ctx.managerDirty){notice.textContent="Save or discard changes before refreshing.";return;}ctx.reviewFiles=null;cache.clear();ctx.contentCache.clear();ctx.metadataCache.clear();candidateSources.clear();ctx.taxonomy=null;ctx.presidents=null;ctx.runtimeDirty=true;ctx.catalogDirty=true;ctx.indexDirty=true;invalidateScanProgress();ctx.sourceGeneration++;ctx.operation++;ctx.checking=false;resetQueues();guardedDraw();};
     async function clearIndexes(){
       sessionCache.invalidate();
@@ -53,8 +59,8 @@ export function install(ctx) {
     }
     installBackupManager(ctx,clearIndexes);
     rebuild.onclick=async()=>{if(ctx.busy)return;ctx.busy=true;try{await withStoreLock(identity,clearIndexes);}catch(e){message(e);}finally{ctx.busy=false;await guardedDraw();}};
-    addNoteButton.onclick=()=>{ctx.operation++;ctx.checking=false;if(!leaveEditor())return;ctx.onDemand=null;ctx.managing=false;ctx.panel="add";guardedDraw();};
-    analyticsButton.onclick=()=>{ctx.operation++;ctx.checking=false;if(!leaveEditor())return;ctx.onDemand=null;ctx.managing=false;ctx.panel="analytics";guardedDraw();};
-    profilesButton.onclick=()=>{ctx.operation++;ctx.checking=false;if(!leaveEditor())return;ctx.onDemand=null;ctx.managing=false;ctx.panel="profiles";guardedDraw();};
-    sourcesButton.onclick=()=>{ctx.operation++;ctx.checking=false;if(!leaveEditor())return;ctx.onDemand=null;ctx.managing=false;ctx.panel="sources";guardedDraw();};
+    addNoteButton.onclick=()=>{if(!navigate())return;ctx.onDemand=null;ctx.managing=false;ctx.panel="add";guardedDraw();};
+    analyticsButton.onclick=()=>{if(!navigate())return;ctx.onDemand=null;ctx.managing=false;ctx.panel="analytics";guardedDraw();};
+    profilesButton.onclick=()=>{if(!navigate())return;ctx.onDemand=null;ctx.managing=false;ctx.panel="profiles";guardedDraw();};
+    sourcesButton.onclick=()=>{if(!navigate())return;ctx.onDemand=null;ctx.managing=false;ctx.panel="sources";guardedDraw();};
 }

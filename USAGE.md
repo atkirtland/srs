@@ -178,7 +178,7 @@ restorable. Ignore unfinished `.partial` files.
 
 **Tools → Backup manager** opens a separate screen. Each row shows the backup
 type, local creation time, filename and size, with **Verify**, **Restore** and
-**Delete** on the right. **Close** returns to the previous screen. Keep the original filenames. **Refresh list**
+**Delete** on the right. Use the top toolbar to switch screens. Keep the original filenames. **Refresh list**
 rescans the folder and clears previous results. **Delete** asks for confirmation
 and is disabled for full ZIPs that still have dependent increments.
 

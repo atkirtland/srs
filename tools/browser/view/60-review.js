@@ -87,12 +87,7 @@ export function install(ctx) {
       }
       sizeReviewer();
       content.scrollTop=0;
-      home.setAttribute("aria-pressed",String(!ctx.panel && !ctx.managing && !ctx.reviewing));
-      profilesButton.setAttribute("aria-pressed",String(ctx.panel==="profiles"));
-      sourcesButton.setAttribute("aria-pressed",String(ctx.panel==="sources"));
-      analyticsButton.setAttribute("aria-pressed",String(ctx.panel==="analytics"));
-      addNoteButton.setAttribute("aria-pressed",String(ctx.panel==="add"));
-      manage.setAttribute("aria-pressed",String(ctx.managing));
+      ctx.syncToolbar();
       const {snapshot,available}=await ctx.prepareRuntime();
       if(ctx.panel==="analytics")await loadAnalytics();
       if(ctx.panel==="analytics"){showAnalytics(available);return;}
@@ -205,4 +200,12 @@ export function install(ctx) {
       }catch(e){clearCard();message(e);notice.textContent+=" — review paused. Refresh to retry.";}
       finally{ctx.busy=false;if(ctx.pending){ctx.pending=false;ctx.scheduleRefresh();}}
     }
+    ctx.syncToolbar=()=>{
+      home.setAttribute("aria-pressed",String(ctx.backupPanel.hidden && !ctx.panel && !ctx.managing && !ctx.reviewing));
+      profilesButton.setAttribute("aria-pressed",String(ctx.backupPanel.hidden && ctx.panel==="profiles"));
+      sourcesButton.setAttribute("aria-pressed",String(ctx.backupPanel.hidden && ctx.panel==="sources"));
+      analyticsButton.setAttribute("aria-pressed",String(ctx.backupPanel.hidden && ctx.panel==="analytics"));
+      addNoteButton.setAttribute("aria-pressed",String(ctx.backupPanel.hidden && ctx.panel==="add"));
+      manage.setAttribute("aria-pressed",String(ctx.backupPanel.hidden && ctx.managing));
+    };
 }
