@@ -153,19 +153,33 @@ finish before switching devices. **Tools → Rebuild local index** rebuilds cach
 
 ## Backups
 
-After sync finishes, choose **Tools → Backup** and keep the reviewer open.
-Each run creates one ZIP in `<SRS root>/.backups/`. Enable **Show hidden files**
-in your file manager to see it. The filename includes the UTC creation time
-and a random suffix, for example `srs-2026-12-30T18-05-09.123Z-a1b2c3d4.zip`.
-The archive contains `data/`, `config/` and a timestamped `complete.json` inventory. This includes review history, cards, weights, settings and any local
-configuration files in those directories. External Markdown notes, CSV sources,
-media, unsaved edits and device preferences are separate.
+Wait for sync to finish and keep the reviewer open while saving. ZIPs go in
+`<SRS root>/.backups/`. Enable **Show hidden files** in your file manager.
+Hidden folders may be skipped by sync tools. Keep a separate copy outside the vault.
 
-The reviewer verifies the saved archive and checks for source changes before
-renaming the temporary file to `.zip`. Ignore leftover `.partial` files.
-Hidden folders may be skipped by sync tools. Keep a copy outside the vault.
+- **Tools → Backup** creates a full ZIP the first time. Later runs check the
+  newest full ZIP and the contents of the imported Anki review logs. If either
+  check fails, the reviewer starts a new full backup. With no imported logs,
+  every backup is full.
+- **Tools → Full backup** always creates a standalone ZIP of saved `data/` and
+  `config/`, including any local configuration. External notes, CSV sources,
+  media, unsaved edits and device preferences are separate.
 
-To restore, close the reviewer on all devices and pause sync. Extract the ZIP outside
-the vault. Move the current `data/` and `config/` aside and copy both extracted folders
-into the SRS root. Reopen the reviewer and choose **Tools → Rebuild local index**.
-Check the restored decks and history before resuming sync.
+The full filename contains its UTC timestamp and two checksum prefixes.
+Each increment uses the same stem plus `-inc-<UTC timestamp>-<unique ID>.zip`.
+Its `complete.json` records the exact base filename and SHA-256 checksum.
+Keep that full ZIP for as long as you need any matching increments. Each
+increment is independent of earlier increments. Older standalone ZIPs remain
+restorable. Ignore unfinished `.partial` files.
+
+### Restore
+
+1. Extract the selected ZIP into an empty folder outside the vault.
+2. For an increment, extract **only** the matching full ZIP's
+   `data/reviews/anki-*.jsonl` files into the extracted `data/reviews/` folder.
+   Create that folder if needed. All other files come from the increment.
+   Overlaying the whole base could bring back deleted files.
+3. Close the reviewer on all devices and pause sync. Move the current `data/`
+   and `config/` aside and copy both restored folders into the SRS root.
+4. Reopen the reviewer and choose **Tools → Rebuild local index**. Confirm the
+   restored decks and history before resuming sync.

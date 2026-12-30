@@ -367,13 +367,16 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
     readBinary:async p=>copies.get(p)??new TextEncoder().encode(files.get(p).text).buffer,
     writeBinary:async(p,b)=>copies.set(p,b.slice(0)),write:async(p,t)=>copies.set(p,t)
   };
+  const history='srs/data/reviews/anki-2020-01.jsonl';
+  put(history,'original');
   const backup=button('Backup');
   await backup.onclick();
   const archives=()=>[...copies.keys()].filter(k=>k.endsWith('.zip'));
   assert.equal(copies.size,1);
   const path=archives()[0];
-  assert.match(path,/^srs\/\.backups\/srs-2026-11-14T16-00-00\.000Z-[a-f0-9]{8}\.zip$/);
+  assert.match(path,/^srs\/\.backups\/srs-full-2026-11-14T16-00-00\.000Z-[a-f0-9]{16}-[a-f0-9]{16}\.zip$/);
   const zip=Buffer.from(copies.get(path));
+  function unpack(zip){
   const extracted=new Map();
   let pos=0;
   while(zip.readUInt32LE(pos)===0x04034b50){
@@ -386,6 +389,9 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.equal(zip.readUInt32LE(pos),0x02014b50);
   assert.equal(zip.readUInt32LE(zip.length-22),0x06054b50);
   assert.equal(zip.readUInt16LE(zip.length-12),extracted.size);
+  return extracted;
+  }
+  const extracted=unpack(zip);
   for(const [key,file] of files)if(key.startsWith('srs/'))
     assert.equal(extracted.get(key.slice(4)),file.text);
   assert.equal(extracted.size,files.size,'excludes external CSV and adds one completion marker');
@@ -404,6 +410,27 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   await backup.onclick();
   assert.equal(archives().length,2);
   assert.deepEqual(Buffer.from(copies.get(path)),zip);
+  const increment=archives()[1];
+  assert.ok(increment.startsWith(path.slice(0,-4)+'-inc-'));
+  const delta=unpack(Buffer.from(copies.get(increment)));
+  assert.equal(delta.has(history.slice(4)),false);
+  assert.equal(delta.get(cardPath.slice(4)),files.get(cardPath).text);
+  assert.equal(JSON.parse(delta.get('complete.json')).base,path.split('/').pop());
+  copies.delete(increment);
+  await backup.onclick();
+  assert.ok(archives()[1].startsWith(path.slice(0,-4)+'-inc-'));
+  new Uint8Array(copies.get(path))[0]^=1;
+  await backup.onclick();
+  assert.equal(archives().length,3);
+  assert.ok(!archives()[2].includes('-inc-'));
+  files.get(history).text='modified';
+  await backup.onclick();
+  assert.equal(unpack(Buffer.from(copies.get(archives()[3]))).get(history.slice(4)),'modified');
+  files.get(history).stat.mtime++;
+  await button('Full backup').onclick();
+  assert.equal(archives().length,5);
+  assert.ok(!archives()[4].includes('-inc-'));
+  files.delete(history);
   }
 
   assert.equal(reads.filter(p=>p==='vocab.csv').length,0,'homepage does not read or render source content');

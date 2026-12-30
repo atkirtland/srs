@@ -43,21 +43,23 @@ export function install(ctx) {
     home.onclick=()=>{ctx.operation++;ctx.checking=false;if(!leaveEditor())return;ctx.onDemand=null;ctx.panel="";ctx.managing=false;ctx.managerDirty=false;ctx.reviewing=false;ctx.selectedDeck=null;guardedDraw();};
     manage.onclick=()=>{ctx.operation++;ctx.checking=false;if(!leaveEditor())return;ctx.onDemand=null;ctx.panel="";ctx.managing=true;ctx.managerDirty=false;guardedDraw();};
     refresh.onclick=()=>{if(ctx.managerDirty){notice.textContent="Save or discard changes before refreshing.";return;}ctx.reviewFiles=null;cache.clear();ctx.contentCache.clear();ctx.metadataCache.clear();candidateSources.clear();ctx.taxonomy=null;ctx.presidents=null;ctx.runtimeDirty=true;ctx.catalogDirty=true;ctx.indexDirty=true;invalidateScanProgress();ctx.sourceGeneration++;ctx.operation++;ctx.checking=false;resetQueues();guardedDraw();};
-    ctx.backup.onclick=async()=>{
+    ctx.backup.onclick=()=>runBackup(false);
+    ctx.fullBackup.onclick=()=>runBackup(true);
+    async function runBackup(full){
       if(ctx.busy)return;
       const status=ctx.backupStatus;
       ctx.busy=true;
-      ctx.backup.disabled=true;
+      ctx.fullBackup.disabled=ctx.backup.disabled=true;
       status.textContent="Checking saved SRS files…";
       try {
-        const path=await withStoreLock(identity,()=>backupStore(api.vault.adapter,root,(done,total)=>{
-          status.textContent=`Backing up ${done} of ${total} files…`;
-        }));
-        status.textContent=`Backup verified at ${path}`;
+        const path=await withStoreLock(identity,()=>backupStore(api.vault.adapter,root,(done,total,label="Backing up")=>{
+          status.textContent=`${label} ${done} of ${total} files…`;
+        },full));
+        status.textContent=`${path.includes("-inc-")?"Incremental":"Full"} backup verified at ${path}`;
       } catch(error) {
         status.textContent=`Backup failed. ${error.message||error}`;
       } finally {
-        ctx.backup.disabled=false;
+        ctx.fullBackup.disabled=ctx.backup.disabled=false;
         ctx.busy=false;
       }
     };
