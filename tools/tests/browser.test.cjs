@@ -379,6 +379,8 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.equal(manager.hidden,true);
   await button('Backup manager').onclick();
   assert.equal(manager.hidden,false);
+  const reviewer=root.querySelectorAll('div').find(e=>e.className==='ankobs-srs');
+  assert.equal(reviewer.attr['data-backups'],'true');
   const backup=button('Backup');
   for(const label of ['Backup','Full backup']){
     assert.deepEqual(root.querySelectorAll('button').filter(b=>b.textContent===label),[button(label)]);
@@ -431,6 +433,12 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.equal(delta.has(history.slice(4)),false);
   assert.equal(delta.get(cardPath.slice(4)),files.get(cardPath).text);
   assert.equal(JSON.parse(delta.get('complete.json')).base,path.split('/').pop());
+  const rows=manager.querySelectorAll('div').filter(e=>e.className==='srs-backup-row');
+  assert.equal(rows.length,2);
+  for(const row of rows){
+    assert.deepEqual(row.children.map(e=>e.className),['srs-backup-details','srs-backup-actions']);
+    assert.deepEqual(row.children[1].children.map(e=>e.textContent),['Verify','Restore','Delete']);
+  }
   const verifyButtons=root.querySelectorAll('button').filter(b=>b.textContent==='Verify');
   assert.equal(verifyButtons.length,2);
   for(const verify of verifyButtons)await verify.onclick();
@@ -467,6 +475,7 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.ok(!archives()[4].includes('-inc-'));
   await button('Close').onclick();
   assert.equal(manager.hidden,true);
+  assert.equal(reviewer.attr['data-backups'],'false');
   files.delete(history);
   }
 

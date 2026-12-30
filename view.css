@@ -261,10 +261,20 @@
 .ankobs-srs .srs-review-buttons th { text-align: left; white-space: nowrap; padding-right: 1rem; }
 .ankobs-srs .srs-review-buttons td { padding: .25rem .5rem .25rem 0; }
 .ankobs-srs .srs-review-buttons td button { margin: 0 .25rem 0 0; }
-.ankobs-srs .srs-backups { border: 1px solid var(--srs-border); border-radius: .5rem; padding: .8rem; overflow-wrap: anywhere; max-height: 60vh; overflow-y: auto; }
-.ankobs-srs .srs-backup-title, .ankobs-srs .srs-backup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
-.ankobs-srs .srs-backup-title strong { margin-right: auto; }
-.ankobs-srs .srs-backup-row { border-top: 1px solid var(--srs-border); padding-block: .7rem; margin-top: .5rem; display: grid; gap: .4rem; font-size: .9em; }
+.ankobs-srs[data-backups="true"] > :not(.srs-backups, .srs-backup-confirm) { display: none !important; }
+.ankobs-srs .srs-backups { container-type: inline-size; overflow-wrap: anywhere; }
+.ankobs-srs[data-reviewing="true"] > .srs-backups { min-height: 0; overflow-y: auto; }
+.ankobs-srs .srs-backup-title, .ankobs-srs .srs-backup-actions { display: flex; align-items: center; gap: .5rem; }
+.ankobs-srs .srs-backup-title { flex-wrap: wrap; margin-bottom: 1rem; }
+.ankobs-srs .srs-backup-title strong { margin-right: auto; font-size: 1.2em; }
+.ankobs-srs .srs-backup-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 1rem; border-top: 1px solid var(--srs-border); padding-block: .85rem; font-size: .9em; }
+.ankobs-srs .srs-backup-row:first-child { margin-top: 1rem; }
+.ankobs-srs .srs-backup-details { display: grid; gap: .25rem; }
+.ankobs-srs .srs-backup-details .srs-muted { font-size: .9em; }
+@container (max-width: 36rem) {
+  .ankobs-srs .srs-backup-actions { flex-direction: column; align-items: stretch; }
+  .ankobs-srs .srs-backup-title strong { width: 100%; }
+}
 .ankobs-srs .srs-backup-confirm { width: min(32rem, 90vw); max-height: 85vh; overflow: auto; overflow-wrap: anywhere; border: 1px solid var(--srs-border); border-radius: .5rem; background: var(--background-primary); color: var(--text-normal); }
 .ankobs-srs .srs-backup-confirm::backdrop { background: #0006; }
 .ankobs-srs .srs-backup-confirm button { margin: .25rem; }

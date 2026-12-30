@@ -15,11 +15,22 @@ export function installBackupManager(ctx,clearIndexes) {
   const fullBackup = title.createEl("button",{text:"Full backup",attr:{title:"Create a standalone ZIP of all saved SRS data and configuration."}});
   const refresh=title.createEl("button",{text:"Refresh list"});
   const close=title.createEl("button",{text:"Close"});
-  close.onclick=()=>{panel.hidden=true;};
+  function showManager(open) {
+    panel.hidden=!open;
+    ctx.host.setAttribute("data-backups",String(open));
+    if (open) {
+      panel.scrollTop=0;
+      close.focus?.();
+    } else {
+      generation++;
+      ctx.toolBody.parentElement?.querySelector("summary")?.focus();
+    }
+  }
+  close.onclick=()=>showManager(false);
   const saveStatus=panel.createDiv({attr:{role:"status"}});
   const status=panel.createDiv({attr:{role:"status"}});
   const rows=panel.createDiv();
-  ctx.backupManager.onclick=()=>{ctx.closeTools();panel.hidden=false;return render();};
+  ctx.backupManager.onclick=()=>{ctx.closeTools();showManager(true);return render();};
   refresh.onclick=()=>{if(!ctx.busy)return render();};
   let generation=0;
   async function render() {
@@ -34,16 +45,17 @@ export function installBackupManager(ctx,clearIndexes) {
         const stat=await adapter().stat(root+"/.backups/"+item.name);
         if (token!==generation) return;
         const row=rows.createDiv({cls:"srs-backup-row"});
-        row.createEl("strong",{text:(item.base?"Incremental":"Full")+" · "+time(item.created)+(stat?" · "+size(stat.size):"")});
-        row.createDiv({text:item.name});
-        const result=row.createDiv({attr:{role:"status"},text:"Not checked"});
+        const details=row.createDiv({cls:"srs-backup-details"});
+        details.createEl("strong",{text:(item.base?"Incremental":"Full")+" · "+time(item.created)+(stat?" · "+size(stat.size):"")});
+        details.createDiv({cls:"srs-muted",text:item.name});
+        const result=details.createDiv({attr:{role:"status"},text:"Not checked"});
         const actions=row.createDiv({cls:"srs-backup-actions"});
         for (const action of ["Verify","Restore","Delete"]) {
           const button=actions.createEl("button",{text:action});
           if (action==="Delete" && items.some(other=>other.base===item.name)) {
             button.disabled=true;
             button.title="Required by incremental backups";
-            row.createDiv({text:"Keep this full ZIP for its increments."});
+            details.createDiv({text:"Keep this full ZIP for its increments."});
           }
           button.onclick=()=>run(action,item,result);
         }

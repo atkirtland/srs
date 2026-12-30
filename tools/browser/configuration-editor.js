@@ -151,6 +151,7 @@ export function sourceEditor(ctx,id){
   const kind=field(form,"Read from",rule.kind||"notes",[["notes","Markdown properties or CSV rows"],["block","Markdown blocks"]]);
   const paths=field(form,"Vault paths, one per line",rule.sources?.join("\n"),"textarea");
   fieldHint(form,"Use vault-relative folders, Markdown files or individual CSV files. Blocks use $front and $back. Markdown notes need srs_note_id or an Anki ID.");
+  fieldHint(form,"Create your own Markdown notes, Markdown blocks, or CSV files at the paths you enter. For CSV files, include a header row with the column names used in the field mappings below.");
   const recursive=field(form,"Include subfolders",rule.recursive,"checkbox");
   const profile=field(form,"Initial profile",settings?.profile??ctx.configuration.default_profile,profileChoices(ctx));
   const more=form.createEl("details");

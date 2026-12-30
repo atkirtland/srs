@@ -25,6 +25,7 @@ export function install(ctx) {
         const filters=homepage.createDiv({cls:"srs-card-filters"});
         const search=filters.createEl("input",{type:"search",value:sourceSearchQuery,placeholder:"Search source files or rules…",attr:{"aria-label":"Search source files or rules"}});
         homepage.createEl("p",{text:"Sync matches cards to your notes and templates: it adds new cards, retires cards that are no longer generated, and restores retired cards that are generated again. Schedules and review history are kept.",cls:"srs-muted"});
+        homepage.createEl("p",{text:"Create your own Markdown notes, Markdown blocks, or CSV files in your vault at the paths you configure here.",cls:"srs-muted"});
         const results=homepage.createDiv({attr:{role:"status"}}),rulesList=homepage.createDiv({cls:"srs-source-rules"});
         let choices;
         const getChoices=()=>{

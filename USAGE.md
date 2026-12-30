@@ -176,8 +176,9 @@ restorable. Ignore unfinished `.partial` files.
 
 ### Backup manager
 
-Open **Tools → Backup manager** to see full and incremental ZIPs, their local
-creation times, filenames and sizes. Keep the original filenames. **Refresh list**
+**Tools → Backup manager** opens a separate screen. Each row shows the backup
+type, local creation time, filename and size, with **Verify**, **Restore** and
+**Delete** on the right. **Close** returns to the previous screen. Keep the original filenames. **Refresh list**
 rescans the folder and clears previous results. **Delete** asks for confirmation
 and is disabled for full ZIPs that still have dependent increments.
 

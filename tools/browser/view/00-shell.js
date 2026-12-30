@@ -74,7 +74,7 @@ export function install(ctx) {
     try{const saved=JSON.parse(localStorage.getItem(reviewBindingsKey)||"null");if(saved&&typeof saved==="object"&&!Array.isArray(saved))reviewBindings=saved;}catch{}
     function saveReviewBindings(next){reviewBindings=next;try{localStorage.setItem(reviewBindingsKey,JSON.stringify(next));}catch{}}
     function reviewInputReady(){
-      if(!ctx.reviewInput||ctx.busy||!host.isConnected||host.getAttribute("data-reviewing")!=="true"||globalThis.document?.visibilityState==="hidden")return false;
+      if(!ctx.backupPanel.hidden||!ctx.reviewInput||ctx.busy||!host.isConnected||host.getAttribute("data-reviewing")!=="true"||globalThis.document?.visibilityState==="hidden")return false;
       const leaf=api.workspace?.activeLeaf?.view?.containerEl;
       return !leaf||leaf.contains(host);
     }
