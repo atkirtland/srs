@@ -1,12 +1,12 @@
-import { canonical, withStoreLock } from "../browser-core.js";
-import { matchesStudyFilter, splitProfiles, validateStudy } from "../browser-study.js";
+import { field, profileManager, saveDocuments, sourceEditor } from "../configuration-editor.js";
+import { matchesStudyFilter, validateStudyFilter } from "../browser-study.js";
 import { filterToQuery, parseQuery, queryToFilter } from "../browser-query.js";
 import { maintenanceFileChoices } from "../browser-maintenance.js";
 
 export function install(ctx) {
     const {
-      api, dataRoot, homepage, identity, notice, root, resetQueues, runMaintenance,
-      runtimeConfiguration, message, browserStudyCard, frontmatterCache, queryHelp, queryInput,
+      api, homepage, notice, root, runMaintenance,
+      message, browserStudyCard, frontmatterCache, queryHelp, queryInput,
       addNoteTo
     } = ctx;
     Object.assign(ctx, {showConfiguration});
@@ -19,6 +19,7 @@ export function install(ctx) {
       homepage.createEl("button",{text:ctx.panel==="profiles"?"Open scheduling profiles":"Open source rules"}).onclick=()=>api.workspace.openLinkText(`${root}/${ctx.panel==="profiles"?"config/profiles.json":"config/sources.json"}`,"","tab");
       if(section==="sources"){
         const actions=homepage.createDiv({cls:"srs-source-actions"});
+        actions.createEl("button",{text:"New source"}).onclick=()=>sourceEditor(ctx);
         actions.createEl("button",{text:"Sync all",attr:{title:SYNC_TOOLTIP}}).onclick=()=>runMaintenance('sync');
         actions.createEl("button",{text:"Delete retired…",attr:{"aria-label":"Delete retired cards in all sources",title:DELETE_RETIRED_TOOLTIP}}).onclick=()=>runMaintenance('delete');
         const filters=homepage.createDiv({cls:"srs-card-filters"});
@@ -71,6 +72,7 @@ export function install(ctx) {
               if(filled)return;filled=true;
               body.createEl("p",{text:rule.sources.join(", ")});body.createEl("p",{text:`Templates: ${rule.templates.join(", ")}`});
               body.createEl("p",{text:`New cards use: ${ctx.configuration.profiles[rule.profile].name||rule.profile}`});
+              body.createEl("button",{text:"Edit source and templates"}).onclick=()=>sourceEditor(ctx,id);
               const selected=selectedFiles();
               body.createEl("p",{text:`${selected.length} source files`,cls:"srs-muted"});fileRows(body,selected);
             };
@@ -80,54 +82,11 @@ export function install(ctx) {
         }
         search.oninput=()=>{sourceSearchQuery=search.value;renderSources();};renderSources();return;
       }
-      homepage.createEl("p",{text:"Changes apply to future answers. Current memory states and due dates are preserved. Daily limits are set on study decks."});
-      const profileForms=[];
-      for(const [id,profile] of Object.entries(ctx.configuration.profiles)){
-        const row=homepage.createEl("details",{cls:"srs-profile"});row.createEl("summary",{text:profile.name||id});
-        row.createEl("p",{text:`Train on desktop from tools/: uv run python srs.py train --profile ${id} --apply`});
-        const fields={};profileForms.push(row);
-        for(const [key,label,value,type] of [["name","Name",profile.name,"text"],["desired_retention","Desired retention (0–1)",profile.settings.desired_retention,"number"],
-          ["learning_steps","Learning steps in minutes",profile.settings.learning_steps.join(", "),"text"],["relearning_steps","Relearning steps in minutes",profile.settings.relearning_steps.join(", "),"text"]]){
-          const labelEl=row.createEl("label",{text:label});fields[key]=labelEl.createEl("input",{type,value:String(value),attr:{"aria-label":`${profile.name||id}: ${label}`}});
-          fields[key].oninput=()=>{ctx.managerDirty=true;for(const other of profileForms)if(other!==row){other.querySelectorAll("input").forEach(e=>e.disabled=true);other.querySelectorAll("button").forEach(e=>e.disabled=true);}notice.textContent="Unsaved profile changes. Save or discard before navigating.";};
-        }
-        const weights=row.createEl("details");weights.createEl("summary",{text:`${profile.settings.weights.length} FSRS parameters`});weights.createEl("pre",{text:JSON.stringify(profile.settings.weights)});
-        row.createEl("button",{text:"Save profile",cls:"mod-cta"}).onclick=async()=>{
-          if(ctx.busy)return;ctx.busy=true;
-          try{
-            const replacement=JSON.parse(JSON.stringify(ctx.configuration)),next=replacement.profiles[id];
-            next.name=fields.name.value.trim()||id;next.settings.desired_retention=Number(fields.desired_retention.value);
-            for(const key of ["learning_steps","relearning_steps"])next.settings[key]=fields[key].value.trim()?fields[key].value.split(",").map(x=>Number(x.trim())):[];
-            validateStudy(replacement);
-            await commitStudy(replacement);
-            ctx.managerDirty=false;await ctx.draw();notice.textContent="Profile saved. Existing due dates are preserved.";
-          }catch(e){message(e);}finally{ctx.busy=false;}
-        };
-        row.createEl("button",{text:"Discard profile changes"}).onclick=()=>{ctx.managerDirty=false;ctx.guardedDraw();};
-      }
+      profileManager(ctx,available);
     }
-    async function commitStudy(replacement){
-      validateStudy(replacement);
-      await withStoreLock(identity,async()=>{
-        const latest=await runtimeConfiguration();
-        if(canonical(latest.study)!==ctx.configurationKey)throw Error("Configuration changed; discard changes, Refresh and retry");
-        const changed=[];
-        const profileDocs=splitProfiles(replacement.profiles,replacement.default_profile);
-        if(canonical(profileDocs.profiles)!==canonical(ctx.configFiles.profiles))
-          changed.push({path:`${root}/config/profiles.json`,before:ctx.configFiles.profiles,after:profileDocs.profiles});
-        if(canonical(profileDocs.weights)!==canonical(ctx.configFiles.weights))
-          changed.push({path:`${dataRoot}/weights.json`,before:ctx.configFiles.weights,after:profileDocs.weights});
-        if(canonical(replacement.decks)!==canonical(ctx.configuration.decks))
-          changed.push({path:`${root}/config/decks.json`,before:ctx.configFiles.decks,after:{format_version:1,decks:replacement.decks}});
-        if(canonical(replacement.source_rules)!==canonical(ctx.configuration.source_rules)||canonical(replacement.profile_rules)!==canonical(ctx.configuration.profile_rules))throw Error("Edit source and assignment rules in config/");
-        if(!changed.length)return;if(changed.length!==1)throw Error("Save one configuration document at a time");
-        const [{path,before,after}]=changed;
-        const file=api.vault.getAbstractFileByPath(path);
-        const update=text=>{if(canonical(JSON.parse(text))!==canonical(before))throw Error("Configuration changed; discard changes, Refresh and retry");return JSON.stringify(after,null,2)+"\n";};
-        if(api.vault.process)await api.vault.process(file,update);
-        else await api.vault.modify(file,update(await api.vault.read(file)));
-        ctx.runtimeDirty=true;resetQueues();
-      });
+    async function saveDecks(decks){
+      await saveDocuments(ctx,{...ctx.configFiles,decks:{...ctx.configFiles.decks,decks}});
+      ctx.managerDirty=false;ctx.panel="";ctx.reviewing=false;ctx.selectedDeck=null;await ctx.draw();
     }
     function showDeckEditor(available=[]){
       const previous=ctx.editingDeckId && ctx.configuration.decks[ctx.editingDeckId];frontmatterCache.clear();
@@ -154,21 +113,40 @@ export function install(ctx) {
           const sorted=set=>[...set].filter(Boolean).sort();
           return {tag:sorted(tags),group:sorted(groups),rule:sorted(groups),template:sorted(templates),path:sorted(paths)};
         }});
-      query.disabled=Boolean(unwritable);
+      const advanced=field(form,"Use advanced JSON filter",!!unwritable,"checkbox");
+      const raw=field(form,"Deck filter JSON",JSON.stringify(previous?.filter??{groups:[]},null,2),"textarea");
+      const showMode=()=>{raw.disabled=!advanced.checked;query.disabled=advanced.checked;if(raw.parentElement)raw.parentElement.hidden=!advanced.checked;};
+      showMode();
+      advanced.onchange=()=>{
+        try{
+          if(advanced.checked){
+            const filter=previous&&query.value===initial?previous.filter:queryToFilter(parseQuery(query.value));
+            raw.value=JSON.stringify(filter,null,2);
+          }else{
+            const filter=JSON.parse(raw.value);validateStudyFilter(filter,{deck:true});
+            query.value=filterToQuery(filter);
+          }
+          showMode();change();preview();
+        }catch(e){advanced.checked=!advanced.checked;message(e);}
+      };
+      raw.oninput=()=>{change();preview();};
       const queryInfo=form.createEl("p",{cls:"srs-muted",attr:{role:"status"}});
       form.createEl("p",{text:"Blank selects no cards of its own, so the deck shows only its children's cards. * selects every card. Decks can't use terms that read card text or change as you review.",cls:"srs-muted"});
       queryHelp(form,true);
       // The filter the box describes, or an error message.
       const compiled=()=>{
         // An untouched query keeps the stored filter exactly as written.
-        if(unwritable||previous&&query.value===initial)return {filter:previous.filter};
+        if(advanced.checked){
+          try{const filter=JSON.parse(raw.value);validateStudyFilter(filter,{deck:true});return {filter};}
+          catch(e){return {error:e.message};}
+        }
+        if(previous&&query.value===initial)return {filter:previous.filter};
         try{
           const tree=parseQuery(query.value);
           return {filter:tree?queryToFilter(tree):{groups:[]}};
         }catch(e){return {error:e.message};}
       };
       function preview(){
-        if(unwritable){queryInfo.textContent=`${unwritable}. Saving keeps the stored filter.`;return;}
         const {filter,error}=compiled();
         if(error){queryInfo.textContent=error;queryInfo.className="srs-error";return;}
         queryInfo.className="srs-muted";
@@ -184,18 +162,27 @@ export function install(ctx) {
         if(ctx.busy)return;ctx.busy=true;
         try{
           if(!name.value.trim())throw Error("Give the deck a name");
-          const replacement=JSON.parse(JSON.stringify(ctx.configuration)),id=ctx.editingDeckId||name.value.trim().toLocaleLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")||crypto.randomUUID();
-          if(!ctx.editingDeckId && replacement.decks[id])throw Error("A deck with that ID already exists; choose another name");
+          const decks={...ctx.configuration.decks},id=ctx.editingDeckId||name.value.trim().toLocaleLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")||crypto.randomUUID();
+          if(!ctx.editingDeckId && decks[id])throw Error("A deck with that ID already exists; choose another name");
           const {filter,error}=compiled();if(error)throw Error(error);
-          const deck={name:name.value.trim(),parent_id:parent.value||null,filter};
+          const deck={...previous,name:name.value.trim(),parent_id:parent.value||null,filter};
           for(const [key,field] of Object.entries(limits)){
-            const raw=field.value.trim();if(!raw)continue;
+            const raw=String(field.value).trim();if(!raw){delete deck[key];continue;}
             const value=Number(raw);if(!Number.isSafeInteger(value)||value<0)throw Error("Daily limits must be whole numbers, 0 or more");
             deck[key]=value;
           }
-          replacement.decks[id]=deck;
-          await commitStudy(replacement);ctx.managerDirty=false;ctx.panel="";ctx.reviewing=false;ctx.selectedDeck=null;await ctx.draw();notice.textContent="Study deck saved.";
+          decks[id]=deck;
+          await saveDecks(decks);notice.textContent="Study deck saved.";
         }catch(e){message(e);}finally{ctx.busy=false;}
+      };
+      if(previous)form.createEl("button",{text:"Delete deck",cls:"mod-warning"}).onclick=async()=>{
+        if(ctx.busy)return;
+        const decks={...ctx.configuration.decks};
+        if(Object.values(decks).some(d=>d.parent_id===ctx.editingDeckId)){notice.textContent="Move or delete child decks first.";return;}
+        if(!globalThis.confirm("Delete deck "+previous.name+"? Cards and review history will stay in place."))return;
+        ctx.busy=true;
+        try{delete decks[ctx.editingDeckId];await saveDecks(decks);notice.textContent="Deck deleted.";}
+        catch(e){message(e);}finally{ctx.busy=false;}
       };
       form.createEl("button",{text:"Discard deck changes"}).onclick=()=>{ctx.managerDirty=false;ctx.panel="";ctx.guardedDraw();};
     }

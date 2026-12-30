@@ -134,8 +134,11 @@ splits until that distinction is defined. New cards always appear in **All cards
 **New deck** and a deck’s **Edit** button edit the filter as a query (see
 [QUERY.md](QUERY.md)): `tools/browser/browser-query.js` parses queries into these
 filters and prints filters back as queries, and the card browser uses the same
-language, adding terms for card text and other review state that decks can't use. Source
-rules are edited in `config/sources.json`. **Sources** summarizes the configured paths, templates and initial profiles.
+language, adding terms for card text and other review state that decks can't use. **Sources** edits paths, mappings, templates and initial profiles together.
+**Profiles** manages scheduling profiles and ordered profile assignment rules.
+`tools/browser/configuration-editor.js` checks the complete configuration under the
+store lock before writing changed documents. A failed multi-file save attempts to
+restore earlier writes after checking for concurrent edits.
 See [schemas/config.schema.json](schemas/config.schema.json).
 
 ## Card discovery

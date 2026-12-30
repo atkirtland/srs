@@ -75,9 +75,36 @@ for each device.
 
 ## Add and update cards
 
-Edit `config/sources.json` for source paths and fields, `config/cards.json` for
-templates, and `config/decks.json` for deck filters. **Sources** shows the current
-rules; **New deck** and **Edit** change deck membership.
+1. Choose **Sources → New source**, or expand a rule and choose **Edit source and
+   templates**. Enter a stable source ID such as `personal` and one vault path per
+   line. Use individual CSV paths or Markdown files and folders. Check existing
+   rules first so two rules do not generate duplicate cards from the same notes.
+2. Select **Markdown blocks** for `$front` and `$back`, or map Markdown properties
+   or CSV columns to named fields. **Source conditions and duplicate checks** can
+   narrow the selection with a [query](QUERY.md) such as `tag:personal`.
+3. Set the initial profile and edit each template. Use a stable lowercase key
+   such as `basic`, `{{Front}}` on the front and `{{Back}}` on the back. **Generate
+   when** accepts a query such as `prop:reverse=true`, or `*` for every note.
+4. **Save source and templates**, then **Sync** the source. To retire a template's
+   cards, uncheck **Generate for this source**, save and sync. Remove the template
+   or source only after it has no active cards.
+5. Choose **New deck** or **Edit**. Enter `group:personal` to include cards from
+   that source. Check the match count and save. **Delete deck** leaves cards and
+   history intact. Move or delete child decks first.
+
+### Scheduling profiles
+
+**Profiles → New profile** copies an existing profile's settings and weights.
+Expand a profile to edit retention, steps, maximum interval and short-term scheduling,
+or make it the default. Daily limits belong to decks. The reviewer keeps fuzz off.
+Deletion requires a non-default profile with no source, assignment or card references.
+
+Under **Profiles → Assignment rules**, add a query and choose the profile for
+matching cards. Use **Move up** to set priority. The first match wins unless the
+card has an explicit override. Source, template and assignment filters also accept
+JSON filter objects. Only deck filters can use due dates.
+
+### Sync and maintenance
 
 - **Sources → Sync all / Sync** (per source rule or file, also in the card menu):
   match cards to your notes and templates. Sync adds new cards, retires cards

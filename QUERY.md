@@ -106,5 +106,6 @@ The **Cards** box shows the deck's stored filter as a query and counts the cards
 selects. Leaving the query unchanged keeps the stored JSON exactly as written. A blank
 query selects no cards of its own, so the deck shows only its children's cards; it is
 stored as `{"groups": []}`. Property values that are lists or objects can't be written
-as queries. Such a filter is shown read-only and kept; edit `config/decks.json` to
-change it.
+as queries. The editor opens these in **Use advanced JSON filter** mode. You can
+also switch to this mode to edit any filter directly. The preview validates the
+filter and counts matching cards before you save.

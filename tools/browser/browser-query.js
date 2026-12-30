@@ -253,7 +253,7 @@ export const queryValue=value=>queryBare(value)?value:queryQuote(value);
 function queryPropertyValue(name,value){
   if(value===null||typeof value==="boolean")return String(value);
   if(typeof value==="number"){if(!Number.isFinite(value))throw Error(`Property ${name} has a value queries can't write`);return String(value);}
-  if(typeof value!=="string")throw Error(`Property ${name} compares a list or object, which queries can't write; edit config/decks.json`);
+  if(typeof value!=="string")throw Error(`Property ${name} compares a list or object, which queries can't write. Use the advanced JSON filter`);
   return queryBare(value)&&!QUERY_NUMBER.test(value)&&!["true","false","null"].includes(value)?value:queryQuote(value);
 }
 
