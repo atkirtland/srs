@@ -306,6 +306,9 @@ test('adding card settings upgrades the local database without rebuilding histor
 test('reviewer scopes content errors, reuses resolved content, and Bury writes nothing; live edits preserve identity',async t=>{
   class Element {
     addEventListener(){}
+    showModal(){this.open=true;}
+    close(){this.open=false;}
+    remove(){this.removed=true;}
     constructor(tag='div',options={}) {this.style={setProperty(){}};this.tag=tag;this.children=[];this.textContent=options.text||'';this.value=options.value||'';this.type=options.type;this.attr=options.attr||{};this.className=options.cls||'';}
     createEl(tag,options){const e=new Element(tag,options);this.children.push(e);return e;}
     setAttribute(key,value){this.attr[key]=value;}
@@ -360,19 +363,31 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
       const direct=children.filter(k=>!k.slice(p.length+1).includes('/'));
       return {files:direct,folders:[...new Set(children.filter(k=>!direct.includes(k)).map(k=>k.slice(0,k.indexOf('/',p.length+1))))]};
     },
-    stat:async p=>({type:'file',...files.get(p).stat}),
+    stat:async p=>({type:'file',...(copies.has(p)?{size:copies.get(p).byteLength}:files.get(p).stat)}),
     exists:async p=>folders.has(p)||copies.has(p),mkdir:async p=>folders.add(p),
     rename:async(a,b)=>{copies.set(b,copies.get(a));copies.delete(a);},
     remove:async p=>copies.delete(p),
+    rmdir:async p=>{
+      for(const entries of [folders,copies])for(const k of entries.keys())if(k===p||k.startsWith(p+'/'))entries.delete(k);
+    },
     readBinary:async p=>copies.get(p)??new TextEncoder().encode(files.get(p).text).buffer,
     writeBinary:async(p,b)=>copies.set(p,b.slice(0)),write:async(p,t)=>copies.set(p,t)
   };
   const history='srs/data/reviews/anki-2020-01.jsonl';
-  put(history,'original');
+  put(history,JSON.stringify(answer()));
+  const manager=root.querySelectorAll('div').find(e=>e.className==='srs-backups');
+  assert.equal(manager.hidden,true);
+  await button('Backup manager').onclick();
+  assert.equal(manager.hidden,false);
   const backup=button('Backup');
+  for(const label of ['Backup','Full backup']){
+    assert.deepEqual(root.querySelectorAll('button').filter(b=>b.textContent===label),[button(label)]);
+    assert.ok(manager.querySelectorAll('button').includes(button(label)));
+  }
   await backup.onclick();
   const archives=()=>[...copies.keys()].filter(k=>k.endsWith('.zip'));
   assert.equal(copies.size,1);
+  assert.ok(manager.querySelectorAll('div').some(e=>e.textContent.includes('Full backup saved')));
   const path=archives()[0];
   assert.match(path,/^srs\/\.backups\/srs-full-2026-11-14T16-00-00\.000Z-[a-f0-9]{16}-[a-f0-9]{16}\.zip$/);
   const zip=Buffer.from(copies.get(path));
@@ -416,6 +431,26 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   assert.equal(delta.has(history.slice(4)),false);
   assert.equal(delta.get(cardPath.slice(4)),files.get(cardPath).text);
   assert.equal(JSON.parse(delta.get('complete.json')).base,path.split('/').pop());
+  const verifyButtons=root.querySelectorAll('button').filter(b=>b.textContent==='Verify');
+  assert.equal(verifyButtons.length,2);
+  for(const verify of verifyButtons)await verify.onclick();
+  assert.equal(root.querySelectorAll('div').filter(e=>e.textContent.startsWith('Verified ')).length,2);
+  assert.ok(root.querySelectorAll('button').some(b=>b.textContent==='Delete'&&b.disabled));
+  const restoreRequest=button('Restore').onclick();
+  for(let i=0;i<100&&!button('Restore backup');i++)await tick();
+  const preview=root.querySelectorAll('dialog').find(d=>d.open);
+  assert.ok(preview);
+  assert.ok(preview.querySelectorAll('p').some(p=>p.textContent.includes('3 cards')));
+  preview.querySelectorAll('button').find(b=>b.textContent==='Cancel').onclick();
+  await restoreRequest;
+  assert.equal(copies.size,2);
+  const deleteRequest=root.querySelectorAll('button').find(b=>b.textContent==='Delete'&&!b.disabled).onclick();
+  for(let i=0;i<20&&!button('Delete backup');i++)await tick();
+  const dialog=root.querySelectorAll('dialog').find(d=>d.open);
+  assert.ok(dialog);
+  dialog.querySelectorAll('button').find(b=>b.textContent==='Cancel').onclick();
+  await deleteRequest;
+  assert.equal(archives().length,2);
   copies.delete(increment);
   await backup.onclick();
   assert.ok(archives()[1].startsWith(path.slice(0,-4)+'-inc-'));
@@ -423,13 +458,15 @@ test('reviewer scopes content errors, reuses resolved content, and Bury writes n
   await backup.onclick();
   assert.equal(archives().length,3);
   assert.ok(!archives()[2].includes('-inc-'));
-  files.get(history).text='modified';
+  put(history,'modified');
   await backup.onclick();
   assert.equal(unpack(Buffer.from(copies.get(archives()[3]))).get(history.slice(4)),'modified');
   files.get(history).stat.mtime++;
   await button('Full backup').onclick();
   assert.equal(archives().length,5);
   assert.ok(!archives()[4].includes('-inc-'));
+  await button('Close').onclick();
+  assert.equal(manager.hidden,true);
   files.delete(history);
   }
 
@@ -2655,4 +2692,91 @@ test('a reset becomes the latest state, does not count toward daily limits, and 
   const resetToday={...reset,card_id:'card-1',state:{...reset.state},previous_state:cs[1].baseline};
   assert.equal(deckCounts(cs,m,now,[resetToday]).parent.review,1);
   assert.equal(SRS.reviewQueueV2(cs,states(cs),[resetToday],m,now,{deckId:'parent'}).review,1);
+});
+
+test('backup manager stages and restores a complete snapshot and recovers interrupted swaps',async t=>{
+  const {backupStore}=require('../browser/backup.js');
+  const {verifyBackup}=require('../browser/backup-reader.js');
+  const {restoreBackup,recoverRestore,deleteBackup}=require('../browser/backup-restore.js');
+  const f=fs.promises, path=require('node:path');
+  const root=await f.mkdtemp(path.join(require('node:os').tmpdir(),'srs-test-'));
+  t.after(()=>f.rm(root,{recursive:true,force:true}));
+  const adapter={
+    list:async p=>{
+      const all=await f.readdir(p,{withFileTypes:true});
+      return {files:all.filter(e=>e.isFile()).map(e=>p+'/'+e.name),folders:all.filter(e=>e.isDirectory()).map(e=>p+'/'+e.name)};
+    },
+    stat:async p=>{const s=await f.stat(p);return {type:'file',size:s.size,mtime:s.mtimeMs};},
+    exists:async p=>fs.existsSync(p),mkdir:p=>f.mkdir(p),rename:f.rename,remove:f.unlink,
+    rmdir:(p,recursive)=>f.rm(p,{recursive}),
+    readBinary:async p=>Uint8Array.from(await f.readFile(p)).buffer,
+    writeBinary:(p,b)=>f.writeFile(p,new Uint8Array(b))
+  };
+  async function put(p,value){
+    await f.mkdir(path.dirname(root+'/'+p),{recursive:true});
+    await f.writeFile(root+'/'+p,JSON.stringify(value));
+  }
+  const history='data/reviews/anki-2020-01.jsonl';
+  await put(history,answer());
+  await put('data/manifest.json',{...manifest(),partition_count:1,catalog_layout:'flat'});
+  await put('data/cards/cards-00000.json',[{id:'card-0'}]);
+  const profiles=SRS.splitProfiles({main:{settings:options}},'main');
+  await put('config/profiles.json',profiles.profiles);
+  await put('data/weights.json',profiles.weights);
+  for(const [key,value] of Object.entries({cards:{groups:{},rules:{}},decks:{decks:{}},sources:{rules:{}},'profile-rules':{rules:[]}}))
+    await put('config/'+key+'.json',{format_version:1,...value});
+  const progress=()=>{};
+  const decompress=globalThis.DecompressionStream;
+  let full;
+  try{
+    globalThis.DecompressionStream=undefined;
+    full=await backupStore(adapter,root,progress);
+  } finally {globalThis.DecompressionStream=decompress;}
+  await put('config/local.json',{version:1});
+  const increment=await backupStore(adapter,root,progress);
+  const name=path.basename(increment);
+  const verify=()=>verifyBackup(adapter,root,name);
+  assert.equal((await verify()).cards,1);
+  await assert.rejects(deleteBackup(adapter,root,path.basename(full)),/depend/);
+  await f.rename(full,full+'.missing');
+  await assert.rejects(verify(),/Missing backup/);
+  await f.rename(full+'.missing',full);
+  const bytes=await f.readFile(increment);
+  await f.writeFile(increment,bytes.subarray(0,bytes.length-1));
+  await assert.rejects(verify(),/ZIP/);
+  const corrupt=Buffer.from(bytes);
+  corrupt[30+bytes.readUInt16LE(26)+2]^=128;
+  await f.writeFile(increment,corrupt);
+  await assert.rejects(verify(),/config/);
+  await f.writeFile(increment,bytes);
+  await put('config/local.json',{version:2});
+  await put('data/new.json',{extra:true});
+  const current=async()=>JSON.parse(await f.readFile(root+'/config/local.json','utf8')).version;
+  const restore=(overrides={},confirm=()=>true)=>restoreBackup({...adapter,...overrides},root,name,{progress,confirm,invalidate:async()=>{}});
+  assert.equal(await restore({},()=>false),null);
+  assert.equal(await current(),2);
+  assert.equal((await f.readdir(root+'/.backups')).length,2);
+  await assert.rejects(restore({writeBinary:async(p,b)=>adapter.writeBinary(p,b.slice(1))}),/Staged file differs/);
+  await assert.rejects(restore({rename:async(a,b)=>{
+    if(a.endsWith('/next/data'))throw Error('simulated failure');
+    await f.rename(a,b);
+  }}),/Original data restored/);
+  assert.equal(await current(),2);
+  assert.ok(await adapter.exists(root+'/data/new.json'));
+  await assert.rejects(restore({rename:async(a,b)=>{
+    if(a.endsWith('/next/data')||a.endsWith('/old/data'))throw Error('interrupted');
+    await f.rename(a,b);
+  }}),/Restore interrupted/);
+  assert.equal(await recoverRestore(adapter,root),true);
+  assert.equal(await recoverRestore(adapter,root),false);
+  assert.equal(await current(),2);
+  const {safety}=await restore();
+  assert.equal(await current(),1);
+  assert.equal(await adapter.exists(root+'/data/new.json'),false);
+  assert.deepEqual(JSON.parse(await f.readFile(root+'/'+history,'utf8')),answer());
+  await restoreBackup(adapter,root,path.basename(safety),{progress,confirm:()=>true,invalidate:async()=>{}});
+  assert.equal(await current(),2);
+  assert.ok(await adapter.exists(root+'/data/new.json'));
+  await deleteBackup(adapter,root,name);
+  await deleteBackup(adapter,root,path.basename(full));
 });

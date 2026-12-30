@@ -157,11 +157,13 @@ Wait for sync to finish and keep the reviewer open while saving. ZIPs go in
 `<SRS root>/.backups/`. Enable **Show hidden files** in your file manager.
 Hidden folders may be skipped by sync tools. Keep a separate copy outside the vault.
 
-- **Tools → Backup** creates a full ZIP the first time. Later runs check the
+Open **Tools → Backup manager** to create a backup.
+
+- **Backup** creates a full ZIP the first time. Later runs check the
   newest full ZIP and the contents of the imported Anki review logs. If either
   check fails, the reviewer starts a new full backup. With no imported logs,
   every backup is full.
-- **Tools → Full backup** always creates a standalone ZIP of saved `data/` and
+- **Full backup** always creates a standalone ZIP of saved `data/` and
   `config/`, including any local configuration. External notes, CSV sources,
   media, unsaved edits and device preferences are separate.
 
@@ -172,7 +174,41 @@ Keep that full ZIP for as long as you need any matching increments. Each
 increment is independent of earlier increments. Older standalone ZIPs remain
 restorable. Ignore unfinished `.partial` files.
 
-### Restore
+### Backup manager
+
+Open **Tools → Backup manager** to see full and incremental ZIPs, their local
+creation times, filenames and sizes. Keep the original filenames. **Refresh list**
+rescans the folder and clears previous results. **Delete** asks for confirmation
+and is disabled for full ZIPs that still have dependent increments.
+
+Saving records SHA-256 checksums and checks that the ZIP was written correctly.
+Saving and listing do not decompress anything. Choose **Verify** on a row to
+decompress and check the files, ZIP headers, inventory, checksums, configuration,
+catalog and review records. An increment also needs its exact full ZIP. The
+reviewer checks that ZIP's hash and extracts only the imported history from it.
+Verification compares against the saved snapshot, so later reviews do not cause
+a mismatch. Older archives without individual SHA-256 checksums get a limited
+check using ZIP CRCs, file sizes and any available archive or history hashes.
+
+### Restore from the manager
+
+1. Pause sync, close other reviewers and finish any edits. Leave enough space for
+   an uncompressed copy of the snapshot and a new full ZIP. Keep Obsidian open.
+2. Choose **Restore** on the desired row. This repeats verification, writes the
+   files into a temporary folder and checks the written bytes. Review the time,
+   base, file count, card count and size. **Cancel** leaves live files untouched.
+3. **Restore backup** saves a full safety ZIP of the current store, clears local
+   indexes and replaces both `config/` and `data/`. Later reviews and edits
+   are in the safety ZIP. External notes, CSV files and media stay unchanged.
+4. Restart Obsidian and open the reviewer to rebuild indexes. Check the restored
+   decks and reviews before resuming sync. To undo, restore the safety ZIP.
+
+If the folder swap fails, the reviewer attempts rollback. If interrupted during
+the swap, keep sync paused and reopen the reviewer to retry rollback. Preserve
+`.backups/.srs-restore` if recovery reports a conflict. If the current files are
+too damaged to create a safety backup, use the manual procedure below.
+
+### Manual restore
 
 1. Extract the selected ZIP into an empty folder outside the vault.
 2. For an increment, extract **only** the matching full ZIP's

@@ -56,7 +56,7 @@ async function zipEntry(path, bytes, modified, offset) {
 }
 
 async function archive(adapter, root, files, created, progress, metadata) {
-  const parts = [], directory = [];
+  const parts = [], directory = [], records = [];
   let offset = 0, directorySize = 0;
   if (files.length + 1 >= 65535) throw Error("Too many files for ZIP32");
   async function add(path, bytes, mtime) {
@@ -70,10 +70,11 @@ async function archive(adapter, root, files, created, progress, metadata) {
   for (const file of files) {
     const bytes = await adapter.readBinary(`${root}/${file.path}`);
     if (bytes.byteLength !== file.size) throw Error(`File changed during backup: ${file.path}`);
+    records.push({...file,sha256:await digest(bytes)});
     await add(file.path,bytes,file.mtime);
     progress(directory.length,files.length);
   }
-  await add("complete.json",new TextEncoder().encode(JSON.stringify({created,...metadata,files},null,2)),created);
+  await add("complete.json",new TextEncoder().encode(JSON.stringify({created,...metadata,version:2,files:records},null,2)),created);
   const end = new DataView(new ArrayBuffer(22));
   end.setUint32(0,0x06054b50,true);
   end.setUint16(8,directory.length,true);
@@ -85,8 +86,8 @@ async function archive(adapter, root, files, created, progress, metadata) {
 
 // Only the imported review logs are shared. Every other file is replaced
 // wholesale on restore, so deletions never require replaying earlier increments.
-const imported = file => /^data\/reviews\/anki-.*\.jsonl$/.test(file.path);
-async function digest(bytes) {
+export const imported = file => /^data\/reviews\/anki-.*\.jsonl$/.test(file.path);
+export async function digest(bytes) {
   const hash = await crypto.subtle.digest("SHA-256",bytes);
   return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,"0")).join("");
 }
@@ -112,7 +113,7 @@ async function findBase(adapter,parent,historyHash) {
   return name.endsWith(`-${sha256.slice(0,16)}.zip`) ? {name,sha256} : null;
 }
 
-export async function backupStore(adapter, root, progress, full = false) {
+export async function backupStore(adapter, root, progress, full = false, safety = false) {
   if (!globalThis.CompressionStream) throw Error("ZIP backups require browser compression support");
   const files = await inventory(adapter, root);
   for (const required of ["data/manifest.json", "data/weights.json", "config/profiles.json",
@@ -126,7 +127,7 @@ export async function backupStore(adapter, root, progress, full = false) {
   const historyHash = await historyDigest(adapter,root,history,progress);
   const base = full || !history.length ? null : await findBase(adapter,parent,historyHash);
   const included = base ? files.filter(file=>!imported(file)) : files;
-  const metadata = {kind:base?"increment":"full",base:base?.name ?? null,
+  const metadata = {...(safety ? {before_restore:crypto.randomUUID()} : {}),kind:base?"increment":"full",base:base?.name ?? null,
     base_sha256:base?.sha256 ?? null,history_sha256:historyHash};
   const bytes = await archive(adapter,root,included,created,progress,metadata);
   const time = created.replace(/:/g,"-");
@@ -140,7 +141,7 @@ export async function backupStore(adapter, root, progress, full = false) {
     await adapter.writeBinary(temp,bytes);
     const saved = new Uint8Array(await adapter.readBinary(temp));
     if (saved.length !== bytes.byteLength || !new Uint8Array(bytes).every((byte,i)=>byte===saved[i]))
-      throw Error("Backup verification failed");
+      throw Error("Backup write verification failed");
     if (JSON.stringify(files) !== JSON.stringify(await inventory(adapter, root)))
       throw Error("SRS files changed during backup. Wait for sync to finish and retry.");
     if (base && !await adapter.exists(`${parent}/${base.name}`))

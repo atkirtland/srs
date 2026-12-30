@@ -1,4 +1,4 @@
-import { backupStore } from "../backup.js";
+import { installBackupManager } from "../backup-manager.js";
 import { withStoreLock } from "../browser-core.js";
 import { cardDependsOnPath, changedPathEffects } from "../browser-review.js";
 import { MaintenanceCache } from "../browser-maintenance.js";
@@ -43,27 +43,16 @@ export function install(ctx) {
     home.onclick=()=>{ctx.operation++;ctx.checking=false;if(!leaveEditor())return;ctx.onDemand=null;ctx.panel="";ctx.managing=false;ctx.managerDirty=false;ctx.reviewing=false;ctx.selectedDeck=null;guardedDraw();};
     manage.onclick=()=>{ctx.operation++;ctx.checking=false;if(!leaveEditor())return;ctx.onDemand=null;ctx.panel="";ctx.managing=true;ctx.managerDirty=false;guardedDraw();};
     refresh.onclick=()=>{if(ctx.managerDirty){notice.textContent="Save or discard changes before refreshing.";return;}ctx.reviewFiles=null;cache.clear();ctx.contentCache.clear();ctx.metadataCache.clear();candidateSources.clear();ctx.taxonomy=null;ctx.presidents=null;ctx.runtimeDirty=true;ctx.catalogDirty=true;ctx.indexDirty=true;invalidateScanProgress();ctx.sourceGeneration++;ctx.operation++;ctx.checking=false;resetQueues();guardedDraw();};
-    ctx.backup.onclick=()=>runBackup(false);
-    ctx.fullBackup.onclick=()=>runBackup(true);
-    async function runBackup(full){
-      if(ctx.busy)return;
-      const status=ctx.backupStatus;
-      ctx.busy=true;
-      ctx.fullBackup.disabled=ctx.backup.disabled=true;
-      status.textContent="Checking saved SRS files…";
-      try {
-        const path=await withStoreLock(identity,()=>backupStore(api.vault.adapter,root,(done,total,label="Backing up")=>{
-          status.textContent=`${label} ${done} of ${total} files…`;
-        },full));
-        status.textContent=`${path.includes("-inc-")?"Incremental":"Full"} backup verified at ${path}`;
-      } catch(error) {
-        status.textContent=`Backup failed. ${error.message||error}`;
-      } finally {
-        ctx.fullBackup.disabled=ctx.backup.disabled=false;
-        ctx.busy=false;
-      }
-    };
-    rebuild.onclick=async()=>{if(ctx.busy)return;ctx.busy=true;try{await withStoreLock(identity,async()=>{sessionCache.invalidate();await ctx.index.clear();await ctx.catalogCache?.clear();const maintenanceCache=await MaintenanceCache.open(identity);try{await maintenanceCache.cache.clear();}finally{maintenanceCache.close();}});}catch(e){message(e);}finally{ctx.busy=false;await guardedDraw();}};
+    async function clearIndexes(){
+      sessionCache.invalidate();
+      invalidateScanProgress();
+      await ctx.index?.clear();
+      await ctx.catalogCache?.clear();
+      const maintenanceCache=await MaintenanceCache.open(identity);
+      try{await maintenanceCache.cache.clear();}finally{maintenanceCache.close();}
+    }
+    installBackupManager(ctx,clearIndexes);
+    rebuild.onclick=async()=>{if(ctx.busy)return;ctx.busy=true;try{await withStoreLock(identity,clearIndexes);}catch(e){message(e);}finally{ctx.busy=false;await guardedDraw();}};
     addNoteButton.onclick=()=>{ctx.operation++;ctx.checking=false;if(!leaveEditor())return;ctx.onDemand=null;ctx.managing=false;ctx.panel="add";guardedDraw();};
     analyticsButton.onclick=()=>{ctx.operation++;ctx.checking=false;if(!leaveEditor())return;ctx.onDemand=null;ctx.managing=false;ctx.panel="analytics";guardedDraw();};
     profilesButton.onclick=()=>{ctx.operation++;ctx.checking=false;if(!leaveEditor())return;ctx.onDemand=null;ctx.managing=false;ctx.panel="profiles";guardedDraw();};

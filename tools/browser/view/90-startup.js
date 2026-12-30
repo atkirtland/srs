@@ -1,3 +1,4 @@
+import { recoverRestore } from "../backup-restore.js";
 import { canonical, withStoreLock } from "../browser-core.js";
 import { ReviewIndex } from "../browser-review-index.js";
 import { dayNumber } from "../browser-v2.js";
@@ -33,7 +34,10 @@ export async function install(ctx) {
       ctx.baseManifest=value;ctx.rawCards=nextCards;ctx.noteBindings=nextNotes;ctx.cards=hydrated;ctx.knownCardIds=new Set(ctx.cards.map(c=>c.id));
     }
     try {
-      await withStoreLock(identity,()=>new CatalogPublisher(store,dataRoot).recover());
+      await withStoreLock(identity,async()=>{
+        if(await recoverRestore(api.vault.adapter,ctx.root))sessionCache.invalidate();
+        await new CatalogPublisher(store,dataRoot).recover();
+      });
       ctx.manifest=await json(`${dataRoot}/manifest.json`);if(![1,2].includes(ctx.manifest.format_version))throw Error("Unsupported store format");
       if(ctx.manifest.partition_count!==undefined && (!Number.isSafeInteger(ctx.manifest.partition_count)||ctx.manifest.partition_count<0))throw Error("Invalid card partition count");
       ctx.catalogCache=await CatalogCache.open(identity);
